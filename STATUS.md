@@ -22,4 +22,4 @@
 - [x] Asset browser
 - [x] Lazy loading and cache
 - [x] Streaming for large files
-- [ ] Update detection and schema diff
+- [x] Update detection and schema diff

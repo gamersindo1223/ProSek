@@ -93,6 +93,9 @@ class GameConfig:
     def master_dir(self) -> Path:
         return self.resolve_path(self.raw["paths"]["master_dir"])
 
+    def artifact_path(self, key: str) -> Path:
+        return self.resolve_path(self.raw["client"]["artifacts"][key]["relpath"])
+
     def require_secret_bytes(self, env_key: str, expected_len: int | None = None) -> bytes:
         hex_val = self.env_get(env_key).strip()
         if not hex_val:

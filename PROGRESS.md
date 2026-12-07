@@ -169,3 +169,19 @@
 
 ### Next Step
 - **Phase 6: Update Handling** — implement `src/core/schema_diff.py` and `tools/re/update_check.py` (version bump detection against last run manifest, isolated `staging/<version>/` pipeline execution, schema & format signal diffing, parser impact flagging, staging test run, and `reports/update-<version>.md` without auto-promotion) plus automated simulation tests (`tests/test_update_handling.py`).
+
+## 2026-12-07 — Phase 6: Update Detection, Staging Pipeline & Schema/Signal Diffing
+
+### What Was Done
+1. **Schema & Format Signal Diff Engine (`src/core/schema_diff.py`)**:
+   - Implemented `diff_schema_snapshots` comparing `schema_snapshot.json` across client versions: detects added/removed target types, added/removed/renamed (identical non-null offset & type)/retyped fields, shifted field offsets, changed MessagePack `[Key]` indices, added/removed/changed enum values, and added/removed/changed protocol constants.
+   - Implemented `extract_format_signals`, `diff_format_signals`, and `map_impacted_formats_and_parsers` comparing binary container flags, XOR protection window, inner `UnityFS` header signals, and `AssetBundleInfo` MessagePack layout, mapping diffs directly to affected `docs/formats/*.md` specs and Python/C# parser classes.
+2. **Update Checker & Staging Runner (`tools/re/update_check.py`, `tools/re/run.py`)**:
+   - Compares candidate client/data versions and dump SHA-256 against `dump_kit/re_run_manifest.json` and `games/pjsekai.yaml`.
+   - Executes `run_pipeline` (`dump` -> `codegen`) in an isolated `staging/<version>/` directory (`sync_unity=False`), runs baseline golden parser tests plus candidate manifest/bundle compatibility checks, and writes `reports/update-<version>.md` with `Auto-Promoted: False`.
+3. **Automated Tests & Simulated Bump Report (`tests/test_update_handling.py`, `reports/update-7.2.0-sim.md`)**:
+   - Verified `7.1.0` -> `7.2.0-sim` simulated update end-to-end: detects added field (`cdnSignature`), removed field (`isRelocate`), renamed field (`parentNodeName` -> `attachBoneName`), retyped field (`crc`: `uint` -> `ulong`), shifted offset (`fileSize`: `0x40` -> `0x44`), changed protocol constant (`CRYPT_BUFFER_SIZE`: `128` -> `256`), breaking container header flag (`0x10000002`), loud `AssetParseError` on incompatible candidate bundle, and SHA-256 invariance of `games/pjsekai.yaml` and `generated/schema_snapshot.json`.
+
+### Status
+- **Phases 0 through 6 complete (`PLAN.md` MVP + Performance + Update Handling all met and verified).**
+- Ready for optional **Phase 7 (Post-MVP)** extensions (full 3D scenes, UI layouts, and particle/post-FX timelines) gated by the same RE -> parser -> tests -> viewer workflow.

@@ -203,7 +203,10 @@ def stage_dump(
     """Run Il2CppDumper (if needed) and parse `dump.cs` into structured `schema.json`."""
     artifacts = cfg.raw["client"]["artifacts"]
     dump_cs_meta = artifacts["il2cpp_dump_cs"]
-    dump_cs_path = cfg.resolve_path(dump_cs_meta["relpath"])
+    if staging_dir is not None and (staging_dir / "dump.cs").is_file():
+        dump_cs_path = staging_dir / "dump.cs"
+    else:
+        dump_cs_path = cfg.resolve_path(dump_cs_meta["relpath"])
     dumper_exe = cfg.resolve_path(
         cfg.env_get("PROSEK_IL2CPPDUMPER", "tools/Il2CppDumper/Il2CppDumper.exe")
     )
@@ -256,7 +259,7 @@ def stage_dump(
     }
 
 
-def stage_decrypt(cfg: GameConfig) -> dict[str, Any]:
+def stage_decrypt(cfg: GameConfig, *, staging_dir: Path | None = None) -> dict[str, Any]:
     """Verify manifest, master-data AES-128-CBC decryption, and sample bundle UnityFS decompression."""
     import msgpack
     import UnityPy
@@ -265,7 +268,10 @@ def stage_decrypt(cfg: GameConfig) -> dict[str, Any]:
 
     # 1. Verify AssetBundleInfo MessagePack manifest
     manifest_meta = cfg.raw["client"]["artifacts"]["asset_bundle_info"]
-    manifest_path = cfg.resolve_path(manifest_meta["relpath"])
+    if staging_dir is not None and (staging_dir / "AssetBundleInfo").is_file():
+        manifest_path = staging_dir / "AssetBundleInfo"
+    else:
+        manifest_path = cfg.resolve_path(manifest_meta["relpath"])
     if not manifest_path.is_file():
         raise PipelineStageError("decrypt", f"Manifest not found at {manifest_path}")
     manifest_doc = msgpack.unpackb(manifest_path.read_bytes(), raw=False, strict_map_key=False)
@@ -430,7 +436,7 @@ def run_pipeline(
         elif st == "dump":
             results[st] = stage_dump(cfg, staging_dir=staging_dir, force_dumper=force_dumper)
         elif st == "decrypt":
-            results[st] = stage_decrypt(cfg)
+            results[st] = stage_decrypt(cfg, staging_dir=staging_dir)
         elif st == "codegen":
             results[st] = stage_codegen(cfg, staging_dir=staging_dir)
         timings_ms[st] = round((time.perf_counter() - t0) * 1000.0, 2)
