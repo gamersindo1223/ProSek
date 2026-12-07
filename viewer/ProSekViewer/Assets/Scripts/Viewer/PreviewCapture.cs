@@ -1,0 +1,332 @@
+using System;
+using System.Collections;
+using System.IO;
+using UnityEngine;
+using ProSek.Core;
+
+namespace ProSek.Viewer
+{
+    /// <summary>
+    /// Headless self-check: renders the stage through the real camera timeline and
+    /// writes PNGs, then exits. Started with <c>ProSekViewer.exe --preview [id]</c>.
+    ///
+    /// This exists because the game's shaders are shipped precompiled with no
+    /// source, so they only work in a built player — the editor cannot compile
+    /// them. Rendering a frame from the player is the only honest test of whether
+    /// the stage actually draws.
+    /// </summary>
+    public class PreviewCapture : MonoBehaviour
+    {
+        private LivePvPlayer _player;
+        private PjskBundleLoader _loader;
+        private string _outDir;
+
+        public static bool Requested(out int musicId)
+        {
+            musicId = 1;
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (args[i] == "--preview")
+                {
+                    if (i + 1 < args.Length && int.TryParse(args[i + 1], out int id))
+                    {
+                        musicId = id;
+                    }
+                    return true;
+                }
+            }
+            // A device has no command line to edit, so the Live2D marker file is
+            // what starts the same self-check there.
+            return !string.IsNullOrEmpty(Live2DBundle());
+        }
+
+        /// <summary>
+        /// The bundle named by PROSEK_PREVIEW_LIVE2D, by a <c>--live2d</c> argument,
+        /// or by a <c>preview_live2d.txt</c> marker in the writable folder. Desktop
+        /// runs use the environment; a player launched from the device's home screen
+        /// has neither environment nor arguments, so it uses the marker.
+        /// </summary>
+        private static string Live2DBundle()
+        {
+            string bundle = Environment.GetEnvironmentVariable("PROSEK_PREVIEW_LIVE2D");
+            if (!string.IsNullOrEmpty(bundle))
+            {
+                return bundle.Trim();
+            }
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (args[i] == "--live2d")
+                {
+                    return args[i + 1].Trim();
+                }
+            }
+            try
+            {
+                string marker = Path.Combine(Application.persistentDataPath, "preview_live2d.txt");
+                if (File.Exists(marker))
+                {
+                    return File.ReadAllText(marker).Trim();
+                }
+            }
+            catch (IOException)
+            {
+                // An unreadable marker simply means no device preview.
+            }
+            return null;
+        }
+
+        public void Begin(PjskBundleLoader loader, string outDir)
+        {
+            _loader = loader;
+            _outDir = outDir;
+            StartCoroutine(Run());
+        }
+
+        private IEnumerator Run()
+        {
+            Directory.CreateDirectory(_outDir);
+            int musicId = 1;
+            Requested(out musicId);
+
+            // PROSEK_PREVIEW_LIVE2D=<bundle> exercises the Live2D path headlessly:
+            // it loads one live2d/model bundle, renders the model with its idle
+            // animation from an orthographic camera, and dumps frames.
+            string live2dBundle = Live2DBundle();
+            if (!string.IsNullOrEmpty(live2dBundle))
+            {
+                yield return RunLive2D(live2dBundle);
+                yield break;
+            }
+
+            // PROSEK_PREVIEW_VIDEO=<id> exercises the 2D MV path headlessly, which
+            // is the only way to check the desktop VideoPlayer without GUI focus.
+            string videoId = Environment.GetEnvironmentVariable("PROSEK_PREVIEW_VIDEO");
+            int parsed;
+            if (!string.IsNullOrEmpty(videoId) && int.TryParse(videoId, out parsed))
+            {
+                yield return RunVideo(parsed);
+                yield break;
+            }
+
+            _player = gameObject.AddComponent<LivePvPlayer>();
+            _player.Initialize(_loader);
+
+            SongInfo song = FindSong(musicId);
+            int stageId = song != null && song.stageId > 0 ? song.stageId : 1;
+            GameObject stage = _player.LoadStage(stageId);
+            Debug.Log($"[ProSek] stage loaded: {(stage != null ? stage.name : "null")}");
+
+            // The bootstrap picks its own song, so without this the preview would
+            // render whichever dancers that selection loaded, not this song's.
+            var dancers = gameObject.AddComponent<CharacterPlayer>();
+            dancers.Initialize(_loader);
+            int loaded = dancers.LoadDancers(
+                musicId, song != null ? song.mvCharacters : null);
+            Debug.Log($"[ProSek] dancers loaded: {loaded}");
+
+            int shaderCount = 0;
+            int unsupported = 0;
+            if (stage != null)
+            {
+                foreach (Renderer r in stage.GetComponentsInChildren<Renderer>(true))
+                {
+                    foreach (Material m in r.sharedMaterials)
+                    {
+                        if (m == null || m.shader == null)
+                        {
+                            continue;
+                        }
+                        shaderCount++;
+                        if (!m.shader.isSupported)
+                        {
+                            unsupported++;
+                        }
+                    }
+                }
+            }
+            Debug.Log($"[ProSek] stage materials={shaderCount} unsupported={unsupported}");
+
+            _player.BuildRig();
+            if (!_player.PlayCamera(musicId))
+            {
+                Debug.LogError("[ProSek] camera failed: " + _player.LastError);
+                Application.Quit(1);
+                yield break;
+            }
+            _player.AttachCameraToBinding();
+
+            Camera cam = _player.ActiveCamera;
+            cam.fieldOfView = 60f;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.04f, 0.05f, 0.08f);
+
+            var lightGo = new GameObject("KeyLight");
+            var light = lightGo.AddComponent<Light>();
+            light.type = LightType.Directional;
+            light.intensity = 1.2f;
+            lightGo.transform.rotation = Quaternion.Euler(45f, -30f, 0f);
+            RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
+            RenderSettings.ambientLight = new Color(0.3f, 0.32f, 0.38f);
+
+            yield return null;
+
+            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGB32);
+            rt.Create();
+            cam.targetTexture = rt;
+            var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);
+
+            foreach (float t in new[] { 0f, 6f, 20f, 45f, 75f, 105f })
+            {
+                _player.SampleCamera(t);
+                yield return null;
+                cam.Render();
+
+                RenderTexture.active = rt;
+                tex.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0);
+                tex.Apply();
+                RenderTexture.active = null;
+
+                string file = Path.Combine(_outDir, $"player_{musicId:0000}_{t:000}.png");
+                File.WriteAllBytes(file, tex.EncodeToPNG());
+                Debug.Log($"[ProSek] wrote {file} cam={cam.transform.position}");
+            }
+
+            Debug.Log("[ProSek] preview complete");
+            Application.Quit(0);
+        }
+
+        /// <summary>Load one Live2D model and dump frames of its idle animation.</summary>
+        private IEnumerator RunLive2D(string bundleName)
+        {
+            var camGo = new GameObject("Live2DCamera");
+            var cam = camGo.AddComponent<Camera>();
+            cam.orthographic = true;
+            cam.orthographicSize = 1.35f;
+            cam.nearClipPlane = 0.01f;
+            cam.farClipPlane = 50f;
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = new Color(0.08f, 0.09f, 0.12f);
+            camGo.transform.position = new Vector3(0f, 0f, -5f);
+            camGo.transform.rotation = Quaternion.identity;
+
+            var viewer = gameObject.AddComponent<Live2DViewer>();
+            viewer.DebugFlat = !string.IsNullOrEmpty(
+                Environment.GetEnvironmentVariable("PROSEK_PREVIEW_LIVE2D_FLAT"));
+            if (!viewer.Load(_loader, bundleName))
+            {
+                Debug.LogError("[ProSek] live2d failed: " + viewer.LastError);
+                Application.Quit(1);
+                yield break;
+            }
+            Debug.Log($"[ProSek] live2d: {viewer.DrawableCount} drawables, " +
+                      $"{viewer.MaskedDrawableCount} masked, {viewer.TextureCount} textures, " +
+                      $"moc v{viewer.MocVersion}, {viewer.ParameterCount} parameters");
+
+            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGB32);
+            rt.Create();
+            cam.targetTexture = rt;
+            var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);
+
+            foreach (float t in new[] { 0f, 0.7f, 1.6f })
+            {
+                // Let LateUpdate advance the idle animation before sampling.
+                yield return new WaitForSeconds(t == 0f ? 0.1f : 0.7f);
+                cam.Render();
+
+                RenderTexture.active = rt;
+                tex.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0);
+                tex.Apply();
+                RenderTexture.active = null;
+
+                // Bundle names carry slashes (live2d/model/...), which would turn the
+                // file name into a directory path.
+                string safeName = bundleName.Replace('/', '_');
+                string suffix = viewer.DebugFlat ? "_flat" : string.Empty;
+                string file = Path.Combine(_outDir, $"live2d_{safeName}{suffix}_{t:0.0}.png");
+                File.WriteAllBytes(file, tex.EncodeToPNG());
+                Debug.Log($"[ProSek] wrote {file}");
+            }
+
+            Debug.Log("[ProSek] live2d preview complete");
+            Application.Quit(0);
+        }
+
+        /// <summary>The master row for one song, or null when the table has no such id.</summary>
+        private static SongInfo FindSong(int musicId)
+        {
+            try
+            {
+                foreach (SongInfo song in PjskMaster.Load().Songs)
+                {
+                    if (song.id == musicId)
+                    {
+                        return song;
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[ProSek] song table unavailable: " + e.Message);
+            }
+            return null;
+        }
+
+        /// <summary>Play a converted 2D MV and dump frames from its RenderTexture.</summary>
+        private IEnumerator RunVideo(int musicId)
+        {
+            var store = new PjskStore();
+            string path = PjskVideoPlayer.Find(store.Root, musicId);
+            if (path == null)
+            {
+                Debug.LogError($"[ProSek] no converted 2D MV for {musicId} under {store.Root}");
+                Application.Quit(1);
+                yield break;
+            }
+
+            var video = gameObject.AddComponent<PjskVideoPlayer>();
+            if (!video.Play(path))
+            {
+                Debug.LogError("[ProSek] video failed: " + video.LastError);
+                Application.Quit(1);
+                yield break;
+            }
+            Debug.Log($"[ProSek] playing {path}");
+
+            // Prepare() completes asynchronously; the RenderTexture stays blank
+            // until the first frame arrives, so wait for a non-zero duration.
+            for (int i = 0; i < 600 && video.Length <= 0d; i++)
+            {
+                yield return null;
+            }
+            Debug.Log($"[ProSek] video length {video.Length:F1}s");
+
+            RenderTexture rt = video.Image as RenderTexture;
+            if (rt == null)
+            {
+                Debug.LogError("[ProSek] video has no RenderTexture");
+                Application.Quit(1);
+                yield break;
+            }
+
+            var tex = new Texture2D(rt.width, rt.height, TextureFormat.RGB24, false);
+            for (int i = 0; i < 3; i++)
+            {
+                yield return new WaitForSeconds(4f);
+                RenderTexture.active = rt;
+                tex.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+                tex.Apply();
+                RenderTexture.active = null;
+
+                string file = Path.Combine(_outDir, $"video_{musicId:0000}_{i:000}.png");
+                File.WriteAllBytes(file, tex.EncodeToPNG());
+                Debug.Log($"[ProSek] wrote {file} at {video.Time:F1}s");
+            }
+
+            video.Stop();
+            Debug.Log("[ProSek] video preview complete");
+            Application.Quit(0);
+        }
+    }
+}

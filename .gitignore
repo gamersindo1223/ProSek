@@ -1,0 +1,85 @@
+# Raw game files & client packages
+/apk/
+*.apk
+*.aab
+*.obb
+*.xapk
+
+# IL2CPP / binary dumps & metadata
+/dump_kit/
+/dumps/
+dump.cs
+global-metadata*.dat
+libil2cpp.so
+metadata_mem.bin
+*.idb
+*.i64
+
+# Asset stores, caches, catalogs & extracted game content
+/cache/
+/catalog/
+/decoded/
+/extracted/
+/staging/
+viewer/ProSekViewer/Assets/StreamingAssets/prosek/*.json
+viewer/ProSekViewer/Assets/StreamingAssets/prosek/*.json.meta
+*.bundle
+*.unity3d
+*.acb
+*.awb
+*.usm
+*.hca
+*.moc3
+
+# Secrets, keys & local environment
+.env
+.env.*
+!.env.example
+/keys/
+*.key
+*.pem
+*.keystore
+*secrets*
+
+# Build outputs
+/viewer/Build/
+/build/
+/dist/
+/tools/dlopen_test
+
+# Downloaded third-party tool binaries
+/tools/Il2CppDumper/Il2CppDumper.exe
+/tools/Il2CppDumper/dump.cs
+/tools/bin/
+/tools/dnspy/
+/tools/ilspy/
+
+# Unity generated / cache directories
+viewer/ProSekViewer/[Ll]ibrary/
+viewer/ProSekViewer/[Tt]emp/
+viewer/ProSekViewer/[Oo]bj/
+viewer/ProSekViewer/[Bb]uild/
+viewer/ProSekViewer/[Bb]uilds/
+viewer/ProSekViewer/[Ll]ogs/
+viewer/ProSekViewer/[Uu]ser[Ss]ettings/
+viewer/ProSekViewer/[Mm]emoryCaptures/
+*.csproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Python & test caches / logs
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.log
