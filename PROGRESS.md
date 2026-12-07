@@ -129,3 +129,23 @@
 
 ### Next Step
 - **Phase 4: Viewer MVP** — implement glTF 2.0 (`.glb`) and Binary FBX (`7400`) exporters (with re-import verification tests), plus full MVP viewer features: manifest-driven asset browser with search + type/category filters, standalone model animation controls (play/pause/scrub/loop/speed/clip selector), standalone audio browser & on-demand decode, camera pan/reset/presets/adjustable lighting/background color, and in-viewer glTF/FBX export buttons.
+
+## 2026-12-07 — Phase 4: Viewer MVP & Exporters (`v0.3-mvp`)
+
+### What Was Done
+1. **glTF 2.0 (`.glb`) & Binary FBX (`7400`) Exporters + Re-Import Verification**:
+   - Implemented Python exporters in `src/core/exporters/gltf_exporter.py` and `src/core/exporters/fbx_exporter.py`, CLI exporter `tools/export_asset.py`, and in-viewer Unity C# runtime exporter `viewer/ProSekViewer/Assets/Scripts/Viewer/PjskExporter.cs` exporting full mesh, merged body+face skeleton, 4-bone skin weights, materials, embedded PNG textures, and skeletal animation curves.
+   - Added `tests/test_exporters.py` verifying binary re-import counts (`read_glb_summary` and `read_fbx_summary`) on both synthetic rigs and real Character 21 Miku (`38,397` vertices, `33,477` triangles, `430` bones, `12` PNG textures, `125.017 s` `motion_0001` clip).
+2. **Viewer MVP Features (`viewer/ProSekViewer/Assets/Scripts/Viewer/`)**:
+   - **Asset Browser (`PjskAssetBrowser.cs`)**: lazy background loader for `manifest_index.json` (`39,111` bundles), virtualized scroll list, search + type/category filters, async bundle object inspector with Cancel, and routing to Model/Texture/Live2D/Audio viewers.
+   - **Standalone Audio Browser & Transport (`PjskAssetBrowser.cs` + `PjskAudio.cs`)**: lists all ACB/WAV bundles, decodes CRI ACB -> PCM WAV on demand via `vgmstream`, and plays with Play/Pause/Stop, seek scrubber, and volume slider.
+   - **Model & Animation Controls (`CharacterPlayer.cs`)**: merged body+face character viewer and arbitrary 3D model bundle loader, timeline/bundle clip selector, Play/Pause, time scrubber, Loop toggle, and `0.1x..3.0x` playback speed.
+   - **Texture Channel & Export (`CardBrowser.cs`)**: `RGBA` / `RGB` / `Alpha` channel view modes, mipmap readout, arbitrary texture bundle inspection, and PNG export.
+   - **Camera, Lighting, Background & Export UI (`ViewerBootstrap.cs`)**: orbit + middle/shift-right pan + zoom + Reset + `Front`/`Face`/`3-4`/`Stage` camera presets, adjustable `Cam/Light` panel (directional yaw/pitch/intensity, ambient intensity, RGB background color), async progress/cancel banner, and `Export glTF` / `Export FBX` buttons.
+3. **Build & Runtime Verification**:
+   - `python -I -m unittest discover -s G:\R\ProSek\tests -t G:\R\ProSek -v`: **10/10 tests passed**.
+   - Built standalone Windows player (`ProSekTools.BuildPlayer`): `result: Succeeded  size=77452118  errors=0  time=00:00:10.72`.
+   - Smoke-ran `ProSekViewer.exe --preview 1` for both 3D MV (`[ProSek] preview complete`, 6 PNG frames) and Live2D (`[ProSek] live2d preview complete`, 3 PNG frames, 212 drawables, 24 masked, 134 parameters).
+
+### Next Step
+- **Phase 5: Performance** — implement disk cache keyed by `bundle_hash + pipeline_version` with `max_disk_mb` eviction, in-memory LRU (`memory_lru_entries`), lazy `LazyCatalog` metadata-first reader, background worker loader with progress/cancel, unit tests (`tests/test_cache_and_streaming.py`), and benchmark suite generating `reports/perf.md`.

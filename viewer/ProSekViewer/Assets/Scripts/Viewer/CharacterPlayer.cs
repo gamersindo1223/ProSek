@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using UnityEngine;
@@ -26,10 +27,20 @@ namespace ProSek.Viewer
         private readonly List<GameObject> _attachments = new List<GameObject>();
         private readonly List<PlayableGraph> _graphs = new List<PlayableGraph>();
         private readonly List<AnimationClipPlayable> _playables = new List<AnimationClipPlayable>();
+        private readonly List<AnimationClip> _availableClips = new List<AnimationClip>();
         private AnimationClip _motion;
+        private int _selectedClipIndex = -1;
+        private bool _standaloneMode;
 
         public bool HasDancer => _dancers.Count > 0;
         public float MotionDuration => _motion != null ? _motion.length : 0f;
+        public AnimationClip ActiveClip => _motion;
+        public IReadOnlyList<AnimationClip> AvailableClips => _availableClips;
+        public int SelectedClipIndex => _selectedClipIndex;
+        public bool StandalonePlaying { get; set; }
+        public bool StandaloneLoop { get; set; } = true;
+        public float PlaybackSpeed { get; set; } = 1f;
+        public float StandaloneTime { get; private set; }
         public string LastError { get; private set; }
         public int DancerCount => _dancers.Count;
 
@@ -65,6 +76,7 @@ namespace ProSek.Viewer
         public int LoadDancers(int musicId, IReadOnlyList<int> characterIds, bool withMotion)
         {
             Clear();
+            _standaloneMode = !withMotion;
             if (characterIds == null || characterIds.Count == 0)
             {
                 return 0;
@@ -519,7 +531,114 @@ namespace ProSek.Viewer
             }
         }
 
-        public void Clear()
+        public bool LoadArbitraryModelBundle(string bundleName)
+        {
+            Clear();
+            _standaloneMode = true;
+            try
+            {
+                AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
+                GameObject prefab = PickBodyPrefab(bundle);
+                if (prefab == null)
+                {
+                    LastError = $"no GameObject prefab in '{bundleName}'";
+                    return false;
+                }
+                GameObject instance = Instantiate(prefab);
+                instance.name = Path.GetFileName(bundleName);
+                if (RemapShaders)
+                {
+                    PjskMaterialRemap.Apply(instance);
+                }
+                _dancers.Add(instance);
+                LastError = null;
+                return true;
+            }
+            catch (Exception e)
+            {
+                LastError = e.Message;
+                return false;
+            }
+        }
+
+        public int LoadAnimationBundle(string bundleName)
+        {
+            _availableClips.Clear();
+            _selectedClipIndex = -1;
+            try
+            {
+                AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
+                AnimationClip[] clips = bundle.LoadAllAssets<AnimationClip>()
+                    .OrderByDescending(c => c.name.StartsWith("motion_", StringComparison.Ordinal) ? 1 : 0)
+                    .ThenByDescending(c => c.length)
+                    .ToArray();
+                _availableClips.AddRange(clips);
+                if (_availableClips.Count > 0)
+                {
+                    SelectClip(0);
+                }
+                LastError = null;
+                return _availableClips.Count;
+            }
+            catch (Exception e)
+            {
+                LastError = e.Message;
+                return 0;
+            }
+        }
+
+        public void SelectClip(int index)
+        {
+            if (index < 0 || index >= _availableClips.Count)
+            {
+                return;
+            }
+            DestroyGraphs();
+            _selectedClipIndex = index;
+            _motion = _availableClips[index];
+            _standaloneMode = true;
+            StandaloneTime = 0f;
+            foreach (GameObject dancer in _dancers)
+            {
+                if (dancer != null && _motion != null)
+                {
+                    Play(dancer, _motion);
+                }
+            }
+            StandalonePlaying = true;
+        }
+
+        public void SeekStandalone(float time)
+        {
+            float dur = Mathf.Max(0.001f, MotionDuration);
+            StandaloneTime = Mathf.Clamp(time, 0f, dur);
+            Sample(StandaloneTime);
+        }
+
+        private void Update()
+        {
+            if (!_standaloneMode || !StandalonePlaying || _motion == null || _graphs.Count == 0)
+            {
+                return;
+            }
+            StandaloneTime += Time.deltaTime * Mathf.Max(0f, PlaybackSpeed);
+            float dur = Mathf.Max(0.01f, _motion.length);
+            if (StandaloneTime >= dur)
+            {
+                if (StandaloneLoop)
+                {
+                    StandaloneTime = Mathf.Repeat(StandaloneTime, dur);
+                }
+                else
+                {
+                    StandaloneTime = dur;
+                    StandalonePlaying = false;
+                }
+            }
+            Sample(StandaloneTime);
+        }
+
+        private void DestroyGraphs()
         {
             foreach (PlayableGraph graph in _graphs)
             {
@@ -530,6 +649,15 @@ namespace ProSek.Viewer
             }
             _graphs.Clear();
             _playables.Clear();
+        }
+
+        public void Clear()
+        {
+            DestroyGraphs();
+            _availableClips.Clear();
+            _selectedClipIndex = -1;
+            StandalonePlaying = false;
+            StandaloneTime = 0f;
 
             foreach (GameObject dancer in _dancers)
             {
