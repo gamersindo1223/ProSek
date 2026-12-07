@@ -9,6 +9,7 @@ game:
 client:
   pinned_version: "7.1.0"
   pinned_data_version: "7.1.0.92"
+  pinned_release_timestamp: "2026-11-28T00:00:00Z"
   apk_dir: apk
   dump_dir: dump_kit
   artifacts:

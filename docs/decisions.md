@@ -27,3 +27,8 @@
 - **Date**: 2026-12-07
 - **Context**: `PLAN.md` Section 8 requires glTF as the primary export and FBX as secondary, covering mesh, skeleton, skin weights, materials, textures, and animations, verified by re-importing and matching vertex counts, bone counts, and animation lengths.
 - **Decision**: Implement deterministic, dependency-light glTF 2.0 (`.glb`/`.gltf`) and Binary FBX (7400) exporters in `src/core/exporters/` backed by real Unity bundle extraction (including body+face skeleton merge and animation curve sampling), callable both from the CLI/tests and directly from the Unity viewer UI ("Export glTF" / "Export FBX" actions).
+
+## D-006: Commit Deterministic `/generated/` Output & Pin Header Timestamp
+- **Date**: 2026-12-07
+- **Context**: `PLAN.md` Section 3 allows `/generated/` to be committed or ignored as decided, while Section 5 requires both a header (`generator version, source dump hash, timestamp`) and byte-identical determinism for identical inputs.
+- **Decision**: Commit `/generated/` so schema changes are reviewable in `git diff`, and populate the generated header timestamp from `SOURCE_DATE_EPOCH` or `client.pinned_release_timestamp` in `games/<game>.yaml` while recording wall-clock execution timestamps and durations in the per-run manifest.

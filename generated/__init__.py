@@ -1,0 +1,4 @@
+# AUTO-GENERATED FILE — DO NOT EDIT BY HAND
+# Generator-Version: 1.0.0
+# Source-Dump-SHA256: ecbdf46da13cb3d02fd884b118ed4d062531abccd668470c2d540073f599ae4e
+# Timestamp: 2026-11-28T00:00:00Z

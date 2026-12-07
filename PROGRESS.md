@@ -92,3 +92,20 @@
 
 ### Next Step
 - **Phase 2: Reproducible RE Pipeline** (`tools/re/run.py --game pjsekai` implementing `fetch -> dump -> decrypt -> codegen` with deterministic `/generated/` output and run manifest).
+
+## 2026-12-07 — Phase 2: Reproducible RE Pipeline (`v0.2-pipeline`)
+
+### What Was Done
+1. **Config & Error Infrastructure (`src/core/config.py`, `src/core/errors.py`)**:
+   - Implemented `GameConfig` + `.env` loader resolving all paths, hashes, container parameters, and secrets without hardcoding.
+   - Added `AssetParseError` (`file`, `offset`, `expected`, `actual`) and `PipelineStageError`.
+2. **IL2CPP Dump Parser (`tools/re/dump_parser.py`) & Deterministic Codegen (`tools/codegen/generate.py`)**:
+   - Parsed all 85 MB of `dump_kit/dump.cs` (`22,600+` total types; extracted game types, field offsets, `[Key]` attributes, constants, enums, and method RVAs into `dump_kit/schema.json`).
+   - Generated `/generated/pjsekai_types.py`, `/generated/PjskGeneratedTypes.cs` (synced to `Assets/Scripts/Generated/PjskGeneratedTypes.cs`), and `/generated/schema_snapshot.json` with deterministic headers (`Generator-Version: 1.0.0`, `Source-Dump-SHA256`, `Timestamp`).
+   - Replaced hand-typed `PjskEffectTimeline.cs` and `PjskLightTimeline.cs` with dump-generated definitions.
+3. **Single-Command Pipeline (`tools/re/run.py --game pjsekai`)**:
+   - Chained `fetch -> dump -> decrypt -> codegen` (`10.3 s` end-to-end) with individual `--stage` execution, `--staging-dir` isolation, loud error exits, and `dump_kit/re_run_manifest.json`.
+   - Verified byte-for-byte determinism across repeated runs (`pjsekai_types.py` `1cbdf478...`, `PjskGeneratedTypes.cs` `d1ae1ad8...`, `schema_snapshot.json` `628141fc...`).
+
+### Next Step
+- **Phase 3: Parsers and Tests** — finish Unity asset parser (`src/core/unity_assets.py`), refactor existing `tools/*.py`, `mcp/prosek_mcp.py`, and Unity C# scripts to remove all hardcoded keys/paths/literals, add hardcode lint, golden tests (`tests/golden/`), round-trip tests, and end-to-end smoke test.
