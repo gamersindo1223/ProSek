@@ -67,3 +67,28 @@
 
 ### Next Step
 - Commit Phase 0 bootstrap on `dev`, then immediately execute **Phase 1: Reverse engineering** (document every format in `docs/formats/` with layout, header, compression, encryption, versioning, quirks, and verification against `dump.cs` / `libil2cpp.so` + real bundles, and verify end-to-end script parsing of every MVP asset type).
+
+## 2026-12-07 — Phase 1: Reverse Engineering & Format Documentation (`v0.1-re-done`)
+
+### What Was Done
+1. **Verified Exact Client & Dump Layout in `dump_kit/dump.cs`**:
+   - Confirmed `AssetBundleManager` (`TypeDefIndex: 4471`) defines `CRYPT_HEADER_SIZE = 4`, `CRYPT_INVERSE_BIT_ON = 16` (`0x10`), `CRYPT_INVERSE_BIT_OFF = 32` (`0x20`), and `CRYPT_BUFFER_SIZE = 128`.
+   - Confirmed `Sekai.AssetBundleStream` (`TypeDefIndex: 4482`, RVA `0x622952C`/`0x62296F8`) + `CP.SystemUtility.InvertedBytesAB` (RVA `0x5DC6EE0`), `Sekai.AssetBundleInfo` (`2935`), `Sekai.AssetBundleElement` (`2936`), `Sekai.AssetBundleNames` (`4481`), `Sekai.Sandbox.EditorAssetBundleNames` (`20678`), `Sekai.MasterDataManager` (`5371`), `CP.FastAESCrypt` (`21439`), and timeline/lighting MonoBehaviours (`LiveEffectBehaviour`, `LiveEffectClip`, `LiveEffectTrack`, `SekaiAmbientLight`, `SekaiDirectionalLight`, `SekaiCharacterAmbientLight`, `SekaiCharacterRimLight`).
+2. **Verified End-to-End Parsing Across Every MVP Format**:
+   - Located, decrypted, decompressed, and parsed real bundles for 3D character body (`5,359` verts), face (`1,765` / `1,737` verts), ASTC textures (`1024x1024`, `2048x2048`, `2520x1440` fmt `48`/`50`), generic dance/face animations (`125.017s` / `126.600s` @ `60fps`), CRI ACB audio (`0001_01.acb`, `1,946,496 B`, magic `@UTF`), Live2D (`21miku_normal`, magic `MOC3` v2), `AssetBundleInfo` (`39,111` entries), and master data (`396` tables).
+3. **Documented All Formats in `docs/formats/`**:
+   - `docs/formats/bundle_container.md`
+   - `docs/formats/manifest_assetbundleinfo.md`
+   - `docs/formats/master_data.md`
+   - `docs/formats/models_and_skeletons.md`
+   - `docs/formats/textures.md`
+   - `docs/formats/animations_and_timelines.md`
+   - `docs/formats/audio_cri_acb.md`
+   - `docs/formats/live2d_and_usm.md`
+
+### What Was Learned
+- `AssetBundleManager` explicitly supports both `CRYPT_INVERSE_BIT_ON = 16` (`0x10000000`, XOR-obfuscated 128-byte header) and `CRYPT_INVERSE_BIT_OFF = 32` (`0x20000000`, plain UnityFS after 4-byte header); parsers must honor both flags rather than assuming `16` unconditionally.
+- Every bundle strips its UnityFS revision string to `"0.0.0"`, making the config-pinned `unity_version` (`2022.3.62f2`) mandatory for type-tree-less deserialization.
+
+### Next Step
+- **Phase 2: Reproducible RE Pipeline** (`tools/re/run.py --game pjsekai` implementing `fetch -> dump -> decrypt -> codegen` with deterministic `/generated/` output and run manifest).

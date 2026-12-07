@@ -64,6 +64,7 @@ formats:
     prefix_hex: "10000000"
     prefix_size: 4
     header_value_le: 16
+    plain_header_value_le: 32
     protected_bytes: 128
     xor_group_size: 8
     xor_group_active: 5
@@ -210,8 +211,14 @@ performance_targets:
 
 codegen:
   target_types:
-    - CP.AssetBundleStream
-    - CP.InvertedBytesAB
+    - AssetBundleManager
+    - Sekai.AssetBundleStream
+    - Sekai.AssetBundleInfo
+    - Sekai.AssetBundleElement
+    - Sekai.AssetBundleNames
+    - Sekai.Sandbox.EditorAssetBundleNames
+    - CP.SystemUtility
+    - CP.FastAESCrypt
     - Sekai.MasterDataManager
     - LiveEffectBehaviour
     - LiveEffectClip
@@ -220,4 +227,3 @@ codegen:
     - Sekai.SekaiDirectionalLight
     - Sekai.Core.SekaiCharacterAmbientLight
     - Sekai.Core.SekaiCharacterRimLight
-    - LiveAssetBundleNames
