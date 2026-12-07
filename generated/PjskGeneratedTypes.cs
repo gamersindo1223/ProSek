@@ -51,6 +51,8 @@ namespace ProSek.Generated
         public const int MemoryLruCapacity = 64;
         public const int StreamChunkBytes = 262144;
         public const string PipelineVersion = "1.0.0";
+        public const string DiskCacheRelPath = "cache/decoded_cache";
+        public const int MaxDiskCacheMb = 2048;
 
         public const string HeadBoneName = "Head";
         public const string NeckBoneName = "Neck";

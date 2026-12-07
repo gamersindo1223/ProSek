@@ -20,6 +20,6 @@
 - [x] glTF export
 - [x] FBX export
 - [x] Asset browser
-- [ ] Lazy loading and cache
-- [ ] Streaming for large files
+- [x] Lazy loading and cache
+- [x] Streaming for large files
 - [ ] Update detection and schema diff

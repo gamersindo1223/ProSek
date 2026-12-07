@@ -154,6 +154,93 @@ namespace ProSek.Core
             return true;
         }
 
+        public static long DecryptStreamToStream(Stream input, Stream output, string source = "<stream>")
+        {
+            long totalLen = input.Length - input.Position;
+            if (totalLen <= SizePrefix)
+            {
+                throw new InvalidDataException($"[{source}@0x0] stream too small ({totalLen} <= {SizePrefix})");
+            }
+
+            byte[] prefixCheck = new byte[Math.Min((int)totalLen, SizePrefix + ObfuscatedPrefix)];
+            ReadExact(input, prefixCheck, 0, prefixCheck.Length);
+
+            long written = 0;
+            if (StartsWithMagic(prefixCheck, 0))
+            {
+                output.Write(prefixCheck, 0, prefixCheck.Length);
+                written += prefixCheck.Length;
+            }
+            else
+            {
+                int flags = BitConverter.ToInt32(prefixCheck, 0);
+                if (flags != HeaderValue && flags != PlainHeaderValue)
+                {
+                    throw new InvalidDataException(
+                        $"[{source}@0x0] unexpected crypt_flags 0x{flags:X8} (expected 0x{HeaderValue:X8} or 0x{PlainHeaderValue:X8})");
+                }
+                int headCount = prefixCheck.Length - SizePrefix;
+                if (flags == HeaderValue)
+                {
+                    InvertObfuscation(prefixCheck, SizePrefix, headCount);
+                }
+                if (!StartsWithMagic(prefixCheck, SizePrefix))
+                {
+                    throw new InvalidDataException(
+                        $"[{source}@0x{SizePrefix:X}] bundle payload does not start with '{PjskGeneratedConfig.InnerBundleMagic}'");
+                }
+                output.Write(prefixCheck, SizePrefix, headCount);
+                written += headCount;
+            }
+
+            byte[] chunkBuf = new byte[PjskGeneratedConfig.StreamChunkBytes];
+            while (true)
+            {
+                int got = input.Read(chunkBuf, 0, chunkBuf.Length);
+                if (got <= 0)
+                {
+                    break;
+                }
+                output.Write(chunkBuf, 0, got);
+                written += got;
+            }
+            return written;
+        }
+
+        public static string Sha256FileHex(string filePath)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(
+                       filePath,
+                       FileMode.Open,
+                       FileAccess.Read,
+                       FileShare.ReadWrite,
+                       PjskGeneratedConfig.StreamChunkBytes,
+                       FileOptions.SequentialScan))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                return ToLowerHex(hash);
+            }
+        }
+
+        public static string Sha256Hex(string text)
+        {
+            using (var sha = SHA256.Create())
+            {
+                return ToLowerHex(sha.ComputeHash(Encoding.UTF8.GetBytes(text)));
+            }
+        }
+
+        private static string ToLowerHex(byte[] hash)
+        {
+            var sb = new StringBuilder(hash.Length * 2);
+            foreach (byte b in hash)
+            {
+                sb.Append(b.ToString("x2"));
+            }
+            return sb.ToString();
+        }
+
         public static byte[] Md5(byte[] data)
         {
             using (var md5 = MD5.Create())

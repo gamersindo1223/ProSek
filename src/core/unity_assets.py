@@ -104,7 +104,6 @@ class TransformNode:
     world_matrix: np.ndarray  # 4x4 float64
 
 
-@dataclass
 class ParsedTexture:
     name: str
     width: int
@@ -113,7 +112,39 @@ class ParsedTexture:
     format_name: str
     mip_count: int
     rgba_bytes: bytes
-    png_bytes: bytes
+    _png_bytes: bytes | None = None
+
+    def __init__(
+        self,
+        name: str,
+        width: int,
+        height: int,
+        format_id: int,
+        format_name: str,
+        mip_count: int,
+        rgba_bytes: bytes,
+        png_bytes: bytes | None = None,
+    ) -> None:
+        self.name = name
+        self.width = width
+        self.height = height
+        self.format_id = format_id
+        self.format_name = format_name
+        self.mip_count = mip_count
+        self.rgba_bytes = rgba_bytes
+        self._png_bytes = png_bytes
+
+    @property
+    def png_bytes(self) -> bytes:
+        if self._png_bytes is None:
+            from PIL import Image
+
+            buf = io.BytesIO()
+            Image.frombytes("RGBA", (self.width, self.height), self.rgba_bytes).save(
+                buf, format="PNG", compress_level=1
+            )
+            self._png_bytes = buf.getvalue()
+        return self._png_bytes
 
 
 @dataclass
@@ -203,8 +234,9 @@ class UnityAssetParser:
         env = self._load_env(path, source=path)
         return list(self._extract_textures_from_env(env, source=path).values())
 
-    def _extract_textures_from_env(self, env: Any, *, source: str | Path) -> dict[str, ParsedTexture]:
+    def _extract_textures_with_pids(self, env: Any, *, source: str | Path) -> tuple[dict[str, ParsedTexture], dict[int, str]]:
         out: dict[str, ParsedTexture] = {}
+        pid_map: dict[int, str] = {}
         for obj in env.objects:
             if obj.type.name != "Texture2D":
                 continue
@@ -219,9 +251,8 @@ class UnityAssetParser:
             rgba = img.tobytes()
             if len(rgba) != w * h * 4:
                 raise AssetParseError("Texture2D.rgba_len", file=source, expected=w * h * 4, actual=len(rgba))
-            png_buf = io.BytesIO()
-            img.save(png_buf, format="PNG")
             name = str(tex.m_Name or f"tex_{obj.path_id}")
+            pid_map[obj.path_id] = name
             out[name] = ParsedTexture(
                 name=name,
                 width=w,
@@ -230,9 +261,13 @@ class UnityAssetParser:
                 format_name=TEXTURE_FORMAT_NAMES.get(fmt_id, f"Format_{fmt_id}"),
                 mip_count=mips,
                 rgba_bytes=rgba,
-                png_bytes=png_buf.getvalue(),
+                png_bytes=None,
             )
-        return out
+        return out, pid_map
+
+    def _extract_textures_from_env(self, env: Any, *, source: str | Path) -> dict[str, ParsedTexture]:
+        textures, _ = self._extract_textures_with_pids(env, source=source)
+        return textures
 
     @staticmethod
     def _unpack_mesh_vertex_data(mesh_tt: dict[str, Any], env: Any, *, source: str | Path) -> dict[int, np.ndarray]:
@@ -249,11 +284,18 @@ class UnityAssetParser:
             spath = str(sdata.get("path", "")).rsplit("/", 1)[-1]
             off = int(sdata.get("offset", 0))
             sz = int(sdata.get("size", 0))
-            for fname, fobj in env.file.files.items():
-                if fname.endswith(spath) and hasattr(fobj, "stream"):
-                    fobj.stream.seek(off)
-                    raw_data = fobj.stream.read(sz)
-                    break
+            if spath and sz > 0:
+                for fname, fobj in env.file.files.items():
+                    if fname.endswith(spath):
+                        if hasattr(fobj, "view"):
+                            raw_data = bytes(fobj.view[off : off + sz])
+                        elif hasattr(fobj, "read_bytes") and hasattr(fobj, "Position"):
+                            fobj.Position = off
+                            raw_data = bytes(fobj.read_bytes(sz))
+                        elif hasattr(fobj, "stream"):
+                            fobj.stream.seek(off)
+                            raw_data = fobj.stream.read(sz)
+                        break
         if not raw_data:
             raise AssetParseError("Mesh.vertex_buffer", file=source, expected="non-empty vertex data", actual=0)
 
@@ -307,12 +349,7 @@ class UnityAssetParser:
 
     def _extract_scene_from_env(self, env: Any, *, source: str | Path, is_character: bool = False) -> ParsedModel:
         by_pid = {obj.path_id: obj for obj in env.objects}
-        textures = self._extract_textures_from_env(env, source=source)
-        tex_by_pid: dict[int, str] = {}
-        for obj in env.objects:
-            if obj.type.name == "Texture2D":
-                t = obj.read()
-                tex_by_pid[obj.path_id] = str(t.m_Name or f"tex_{obj.path_id}")
+        textures, tex_by_pid = self._extract_textures_with_pids(env, source=source)
 
         # Parse Materials using config shader rules
         sh_cfg = self.cfg.raw["shaders"]
@@ -530,28 +567,36 @@ class UnityAssetParser:
         """Load character body + face bundles and perform config-driven skeleton merge."""
         cid = costume_id or int(self.cfg.raw["bundles"]["default_costume_id"])
         tmpl = self.cfg.raw["bundles"]["templates"]
-        body_model: ParsedModel | None = None
+        body_path: Path | None = None
         for variant in self.cfg.raw["bundles"]["body_variants"]:
             bname = tmpl["character_body_v2"].format(character_id=character_id, costume_id=cid, variant=variant)
             bpath = resolve_store_file(bname, self.cfg)
             if bpath.is_file():
-                body_model = self.parse_model_bundle(bpath, is_character=True)
+                body_path = bpath
                 break
-        if body_model is None:
+        if body_path is None:
             raise FileNotFoundError(f"No character body bundle found in store for character_id={character_id}")
 
         face_candidates = [
             tmpl["character_face_v2"].format(character_id=character_id, face_name=f"{cid:04d}"),
             tmpl["character_face_common"],
         ]
-        face_model: ParsedModel | None = None
+        face_path: Path | None = None
         for fb in face_candidates:
             fpath = resolve_store_file(fb, self.cfg)
             if fpath.is_file():
-                face_model = self.parse_model_bundle(fpath, is_character=True)
+                face_path = fpath
                 break
-        if face_model is None:
-            return body_model
+        if face_path is None:
+            return self.parse_model_bundle(body_path, is_character=True)
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_body = pool.submit(self.parse_model_bundle, body_path, is_character=True)
+            f_face = pool.submit(self.parse_model_bundle, face_path, is_character=True)
+            body_model = f_body.result()
+            face_model = f_face.result()
 
         skel_cfg = self.cfg.raw["skeleton"]
         head_name = str(skel_cfg["head_bone"])

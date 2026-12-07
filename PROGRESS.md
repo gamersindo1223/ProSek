@@ -149,3 +149,23 @@
 
 ### Next Step
 - **Phase 5: Performance** — implement disk cache keyed by `bundle_hash + pipeline_version` with `max_disk_mb` eviction, in-memory LRU (`memory_lru_entries`), lazy `LazyCatalog` metadata-first reader, background worker loader with progress/cancel, unit tests (`tests/test_cache_and_streaming.py`), and benchmark suite generating `reports/perf.md`.
+
+## 2026-12-07 — Phase 5: Performance, Caching, Streaming & Benchmarks
+
+### What Was Done
+1. **Two-Tier Asset Cache, Lazy Catalog & Async Batch Loader (`src/core/cache.py`)**:
+   - Implemented `MemoryLRUCache` (thread-safe `OrderedDict` bounded by `memory_lru_entries = 64`), `DiskAssetCache` (keyed by `sha256(namespace + bundle_sha256 + pipeline_version)` with atomic writes and `max_disk_mb = 2048` LRU size eviction), `LazyCatalog` (`39,111` bundle entries loaded in `164.38 ms`, filtered search in `1.72 ms` without opening bundles), and `CachedAssetLoader` (`load_batch_async` with worker threads, progress callbacks, and cooperative `cancel_event` raising `AssetLoadCancelledError`).
+2. **Streaming & Asset Decode Optimizations (`src/core/unity_assets.py`, `PjskCrypto.cs`, `PjskStore.cs`, `PjskBundleLoader.cs`)**:
+   - Fixed `.resS` streamed vertex-buffer reading for large stage bundles (`live_pv/model/stage/0001`, `55,436` vertices, `32,401` triangles).
+   - Eliminated duplicate `Texture2D` reads, deferred PNG compression (`ParsedTexture.png_bytes`) until export, and parallelized Character Body + Face decoding across worker threads (`load_merged_character_model`).
+   - Added chunked stream-to-stream decryption (`PjskCrypto.DecryptStreamToStream`) and disk-cached UnityFS streaming (`PjskStore.ResolveOrDecodeCachedFile` + `AssetBundle.LoadFromFile` / `LoadFromFileAsync`) to the Unity standalone viewer.
+3. **Tests & Measured Benchmark Report (`tests/test_cache_and_streaming.py`, `tools/benchmark_perf.py`, `reports/perf.md`)**:
+   - Added unit and integration tests for LRU eviction, disk cache keying/invalidation on bundle mutation or `pipeline_version` bump, disk budget eviction, streaming decrypt chunk-size invariance, async batch progress, and cancellation.
+   - Measured all targets in `games/pjsekai.yaml` and generated `reports/perf.md` — **all 4 targets PASS**:
+     - Catalog metadata load: `164.38 ms` (target `<= 500 ms`)
+     - First merged character cold load: `2443.67 ms`, warm disk cache `36.75 ms` (`66.5x` speedup), memory LRU `3.40 ms` (target `<= 3000 ms`)
+     - Peak memory (OS Peak Working Set): `418.14 MB`, Python `tracemalloc` peak `89.75 MB`, Unity allocated `63.56 MB` (target `<= 1024 MB`)
+     - Interactive 3D MV playback FPS (`ProSekViewer.exe`, Stage + 5 Dancers + Camera Timeline): `636.36 FPS` avg / `227.62 FPS` min (target `>= 30 FPS`)
+
+### Next Step
+- **Phase 6: Update Handling** — implement `src/core/schema_diff.py` and `tools/re/update_check.py` (version bump detection against last run manifest, isolated `staging/<version>/` pipeline execution, schema & format signal diffing, parser impact flagging, staging test run, and `reports/update-<version>.md` without auto-promotion) plus automated simulation tests (`tests/test_update_handling.py`).

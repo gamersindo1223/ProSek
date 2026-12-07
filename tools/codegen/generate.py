@@ -321,6 +321,8 @@ def _emit_csharp_types(
         f'        public const int MemoryLruCapacity = {int(cache_cfg["memory_lru_entries"])};',
         f'        public const int StreamChunkBytes = {int(cache_cfg["stream_chunk_bytes"])};',
         f'        public const string PipelineVersion = "{_cs_escape(cache_cfg["pipeline_version"])}";',
+        f'        public const string DiskCacheRelPath = "{_cs_escape(cache_cfg["disk_cache_dir"])}";',
+        f'        public const int MaxDiskCacheMb = {int(cache_cfg["max_disk_mb"])};',
         "",
         f'        public const string HeadBoneName = "{_cs_escape(skel_cfg["head_bone"])}";',
         f'        public const string NeckBoneName = "{_cs_escape(skel_cfg["neck_bone"])}";',

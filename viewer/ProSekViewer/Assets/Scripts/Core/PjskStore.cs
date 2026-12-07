@@ -12,12 +12,33 @@ namespace ProSek.Core
     public class PjskStore
     {
         private readonly string _root;
+        private readonly string _diskCacheRoot;
+        private readonly object _cacheLock = new object();
+
+        public int DiskCacheHits { get; private set; }
+        public int DiskCacheMisses { get; private set; }
 
         public static string AndroidRoot => PjskGeneratedConfig.AndroidViewerStorePath;
 
-        public PjskStore(string root = null)
+        public PjskStore(string root = null, string diskCacheRoot = null)
         {
             _root = string.IsNullOrEmpty(root) ? ResolveRoot() : root;
+            _diskCacheRoot = string.IsNullOrEmpty(diskCacheRoot) ? ResolveDiskCacheRoot() : diskCacheRoot;
+        }
+
+        public static string ResolveDiskCacheRoot()
+        {
+            string envDir = Environment.GetEnvironmentVariable("PROSEK_DISK_CACHE");
+            if (!string.IsNullOrEmpty(envDir))
+            {
+                return envDir;
+            }
+            string repo = FindRepoRoot();
+            if (!string.IsNullOrEmpty(repo))
+            {
+                return Path.Combine(repo, PjskGeneratedConfig.DiskCacheRelPath.Replace('/', Path.DirectorySeparatorChar));
+            }
+            return Path.Combine(Application.persistentDataPath, "decoded_cache");
         }
 
         public static string FindRepoRoot()
@@ -154,6 +175,149 @@ namespace ProSek.Core
                        FileOptions.SequentialScan))
             {
                 return PjskCrypto.DecryptStream(fs, path);
+            }
+        }
+
+        /// <summary>
+        /// Stream-decrypt a bundle into the disk cache keyed by <c>sha256(bundle) + PipelineVersion</c>,
+        /// returning the path to a plain UnityFS file suitable for <c>AssetBundle.LoadFromFile</c>.
+        /// </summary>
+        public string ResolveOrDecodeCachedFile(string bundleName)
+        {
+            string srcPath = PathFor(bundleName);
+            if (string.IsNullOrEmpty(srcPath) || !File.Exists(srcPath))
+            {
+                throw new FileNotFoundException(
+                    $"bundle '{bundleName}' is not in the store (expected {srcPath})", srcPath);
+            }
+            if (string.IsNullOrEmpty(_diskCacheRoot))
+            {
+                return null;
+            }
+
+            try
+            {
+                string bundleHash = PjskCrypto.Sha256FileHex(srcPath);
+                string key = PjskCrypto.Sha256Hex(
+                    "unityfs:" + bundleHash + ":" + PjskGeneratedConfig.PipelineVersion);
+                string bucketDir = Path.Combine(_diskCacheRoot, "unityfs", key.Substring(0, 2));
+                string cachedPath = Path.Combine(bucketDir, key + ".unityfs");
+
+                lock (_cacheLock)
+                {
+                    if (File.Exists(cachedPath) && new FileInfo(cachedPath).Length > 16)
+                    {
+                        try
+                        {
+                            File.SetLastWriteTimeUtc(cachedPath, DateTime.UtcNow);
+                        }
+                        catch (IOException)
+                        {
+                        }
+                        DiskCacheHits++;
+                        return cachedPath;
+                    }
+
+                    Directory.CreateDirectory(bucketDir);
+                    string tmpPath = Path.Combine(bucketDir, ".tmp_" + Guid.NewGuid().ToString("N") + ".unityfs");
+                    try
+                    {
+                        using (var input = new FileStream(
+                                   srcPath,
+                                   FileMode.Open,
+                                   FileAccess.Read,
+                                   FileShare.ReadWrite,
+                                   PjskGeneratedConfig.StreamChunkBytes,
+                                   FileOptions.SequentialScan))
+                        using (var output = new FileStream(
+                                   tmpPath,
+                                   FileMode.Create,
+                                   FileAccess.Write,
+                                   FileShare.None,
+                                   PjskGeneratedConfig.StreamChunkBytes))
+                        {
+                            PjskCrypto.DecryptStreamToStream(input, output, srcPath);
+                        }
+                        if (File.Exists(cachedPath))
+                        {
+                            File.Delete(cachedPath);
+                        }
+                        File.Move(tmpPath, cachedPath);
+                    }
+                    finally
+                    {
+                        if (File.Exists(tmpPath))
+                        {
+                            try
+                            {
+                                File.Delete(tmpPath);
+                            }
+                            catch (IOException)
+                            {
+                            }
+                        }
+                    }
+
+                    DiskCacheMisses++;
+                    EnforceDiskCacheLimit(cachedPath);
+                    return cachedPath;
+                }
+            }
+            catch (IOException e)
+            {
+                Debug.LogWarning($"[ProSek] disk cache fallback for '{bundleName}': {e.Message}");
+                return null;
+            }
+            catch (UnauthorizedAccessException e)
+            {
+                Debug.LogWarning($"[ProSek] disk cache permission fallback for '{bundleName}': {e.Message}");
+                return null;
+            }
+        }
+
+        private void EnforceDiskCacheLimit(string preservePath)
+        {
+            string unityFsRoot = Path.Combine(_diskCacheRoot, "unityfs");
+            if (!Directory.Exists(unityFsRoot))
+            {
+                return;
+            }
+            long maxBytes = (long)PjskGeneratedConfig.MaxDiskCacheMb * 1024L * 1024L;
+            var files = new System.Collections.Generic.List<FileInfo>();
+            long total = 0;
+            foreach (string p in Directory.EnumerateFiles(unityFsRoot, "*.unityfs", SearchOption.AllDirectories))
+            {
+                var fi = new FileInfo(p);
+                if (!fi.Exists) continue;
+                total += fi.Length;
+                files.Add(fi);
+            }
+            if (total <= maxBytes)
+            {
+                return;
+            }
+            files.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
+            string fullPreserve = string.IsNullOrEmpty(preservePath) ? null : Path.GetFullPath(preservePath);
+            foreach (FileInfo victim in files)
+            {
+                if (total <= maxBytes)
+                {
+                    break;
+                }
+                if (fullPreserve != null &&
+                    string.Equals(victim.FullName, fullPreserve, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                try
+                {
+                    long len = victim.Length;
+                    victim.Delete();
+                    total -= len;
+                }
+                catch (IOException)
+                {
+                }
             }
         }
 

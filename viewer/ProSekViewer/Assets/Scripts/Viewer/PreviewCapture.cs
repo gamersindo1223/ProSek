@@ -193,6 +193,41 @@ namespace ProSek.Viewer
                 Debug.Log($"[ProSek] wrote {file} cam={cam.transform.position}");
             }
 
+            string perfEnv = Environment.GetEnvironmentVariable("PROSEK_PERF_FRAMES");
+            if (!string.IsNullOrEmpty(perfEnv) && int.TryParse(perfEnv, out int perfFrames) && perfFrames > 0)
+            {
+                QualitySettings.vSyncCount = 0;
+                Application.targetFrameRate = -1;
+                yield return null;
+                yield return null;
+
+                var swTotal = System.Diagnostics.Stopwatch.StartNew();
+                var swFrame = new System.Diagnostics.Stopwatch();
+                double worstFrameMs = 0.0;
+                for (int f = 0; f < perfFrames; f++)
+                {
+                    swFrame.Restart();
+                    float simTime = 15f + (f / 60f);
+                    _player.SampleCamera(simTime);
+                    cam.Render();
+                    yield return null;
+                    swFrame.Stop();
+                    if (swFrame.Elapsed.TotalMilliseconds > worstFrameMs)
+                    {
+                        worstFrameMs = swFrame.Elapsed.TotalMilliseconds;
+                    }
+                }
+                swTotal.Stop();
+                double elapsedMs = Math.Max(0.001, swTotal.Elapsed.TotalMilliseconds);
+                double avgFps = perfFrames * 1000.0 / elapsedMs;
+                double minFps = worstFrameMs > 0.0 ? (1000.0 / worstFrameMs) : avgFps;
+                double allocMb = UnityEngine.Profiling.Profiler.GetTotalAllocatedMemoryLong() / (1024.0 * 1024.0);
+                Debug.Log(
+                    $"[ProSekPerf] frames={perfFrames} elapsed_ms={elapsedMs:F2} avg_fps={avgFps:F2} " +
+                    $"min_fps={minFps:F2} unity_alloc_mb={allocMb:F2} " +
+                    $"disk_hits={_loader.Store.DiskCacheHits} disk_misses={_loader.Store.DiskCacheMisses}");
+            }
+
             Debug.Log("[ProSek] preview complete");
             Application.Quit(0);
         }

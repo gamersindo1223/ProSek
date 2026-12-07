@@ -112,12 +112,20 @@ namespace ProSek.Core
                 return cached;
             }
 
-            byte[] payload = _store.ReadPayload(bundleName);
-            AssetBundle bundle = AssetBundle.LoadFromMemory(payload);
+            AssetBundle bundle = null;
+            string cachedFile = _store.ResolveOrDecodeCachedFile(bundleName);
+            if (!string.IsNullOrEmpty(cachedFile))
+            {
+                bundle = AssetBundle.LoadFromFile(cachedFile);
+            }
+            else
+            {
+                byte[] payload = _store.ReadPayload(bundleName);
+                bundle = AssetBundle.LoadFromMemory(payload);
+            }
             if (bundle == null)
             {
-                throw new InvalidOperationException(
-                    $"Unity could not open bundle '{bundleName}' ({payload.Length} bytes)");
+                throw new InvalidOperationException($"Unity could not open bundle '{bundleName}'");
             }
 
             _loaded[bundleName] = bundle;
@@ -126,8 +134,8 @@ namespace ProSek.Core
         }
 
         /// <summary>
-        /// Decode container off the main UI thread, then upload via <c>LoadFromMemoryAsync</c>
-        /// so large bundles never freeze the UI (<c>PLAN.md</c> §9).
+        /// Stream-decrypt container into disk cache off the main UI thread, then stream via
+        /// <c>LoadFromFileAsync</c> so large bundles never freeze the UI (<c>PLAN.md</c> §9).
         /// </summary>
         public IEnumerator LoadAsync(
             string bundleName,
@@ -143,7 +151,7 @@ namespace ProSek.Core
                 yield break;
             }
 
-            Task<byte[]> decodeTask = Task.Run(() => _store.ReadPayload(bundleName));
+            Task<string> decodeTask = Task.Run(() => _store.ResolveOrDecodeCachedFile(bundleName));
             while (!decodeTask.IsCompleted)
             {
                 if (isCancelled != null && isCancelled())
@@ -159,7 +167,26 @@ namespace ProSek.Core
                 yield break;
             }
 
-            AssetBundleCreateRequest req = AssetBundle.LoadFromMemoryAsync(decodeTask.Result);
+            AssetBundleCreateRequest req;
+            if (!string.IsNullOrEmpty(decodeTask.Result))
+            {
+                req = AssetBundle.LoadFromFileAsync(decodeTask.Result);
+            }
+            else
+            {
+                Task<byte[]> memTask = Task.Run(() => _store.ReadPayload(bundleName));
+                while (!memTask.IsCompleted)
+                {
+                    if (isCancelled != null && isCancelled()) yield break;
+                    yield return null;
+                }
+                if (memTask.IsFaulted)
+                {
+                    onError?.Invoke(memTask.Exception?.GetBaseException().Message ?? "bundle read failed");
+                    yield break;
+                }
+                req = AssetBundle.LoadFromMemoryAsync(memTask.Result);
+            }
             while (!req.isDone)
             {
                 if (isCancelled != null && isCancelled())
