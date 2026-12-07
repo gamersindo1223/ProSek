@@ -1,0 +1,69 @@
+# Engineering Progress Log
+
+## 2026-12-07 — Phase 0: Bootstrap & Empirical Audit
+
+### What Was Done
+1. **Git Bootstrap (`PLAN.md` §1.1)**:
+   - Created `.gitignore` covering raw APKs (`/apk/`), IL2CPP dumps & metadata (`/dump_kit/`, `dump.cs`, `global-metadata*.dat`, `libil2cpp.so`), asset caches & extracted master data (`/cache/`, `/catalog/`, `/decoded/`, `StreamingAssets/prosek/*.json`), secrets (`.env`), build outputs (`/viewer/Build/`), third-party binaries, and Unity `Library/`/`Temp/`/`Logs/`/`UserSettings/`.
+   - Initialized git repository, committed all pre-existing source code untouched to frozen reference branch `broken` (`a9d3b32`, `"snapshot: previous state (broken)"`), and branched `dev` from `broken`.
+2. **Config & Environment Skeleton (`PLAN.md` §1.2, §3, §10)**:
+   - Created `PLAN.md`, `games/pjsekai.yaml` (all non-secret game metadata, pinned client/dump SHA-256 hashes, container/format specs, bundle templates, skeleton/shader rules, cache and perf targets), `.env.example` (variable names only), gitignored `.env`, `docs/decisions.md`, and `STATUS.md`.
+3. **Empirical Build & Run Audit**:
+   - **Unity Windows Standalone Build** (`ProSekTools.BuildWindows` on Unity `2022.3.62f3`): `result: Succeeded`, `size=71,653,699 bytes`, `errors=0`, build time `9.32s`.
+   - **Headless Runtime Verification** (`ProSekViewer.exe --preview 1` with `PROSEK_STORE=G:\R\ProSek\cache\desktop\data`): rendered 6 timestamps (`0s, 6s, 20s, 45s, 75s, 105s`) of Song `0001` ("Tell Your World") with stage, merged body+face character, camera rig, lighting, and effect timelines; exited cleanly (`[ProSek] preview complete`).
+   - **Python Environment Check**: Python `3.12.10` verified with `UnityPy`, `msgpack`, `cryptography`, `PyYAML`, `numpy`, and `Pillow`.
+
+### Audit Findings
+
+#### What Works
+- **Client & Dump Artifacts Present (gitignored)**: `com.sega.pjsekai` v7.1.0 (`apk/base.apk`, `split_config.arm64_v8a.apk`, `split_UnityDataAssetPack.apk`), `dump_kit/libil2cpp.so`, `global-metadata-decrypted.dat`, `dump_kit/dump.cs` (85 MB), `cache/data/AssetBundleInfo` (39,111 entries), and 29,657 mirrored bundles in `cache/data`.
+- **Decryption & Container Formats Understood**:
+  - Bundle container: 4-byte `10 00 00 00` prefix + UnityFS payload with XOR `0xFF` on bytes `0..4` of each 8-byte group across the first 128 payload bytes (`CP.AssetBundleStream` / `CP.InvertedBytesAB`).
+  - Store addressing: `data/<md5(dirname)[:4]>/<md5(bundleName)>` (verified 100% across 29,657 stored files).
+  - Master data: AES-128-CBC + PKCS#7 MessagePack archive (`Sekai.MasterDataManager`).
+  - Audio: CRI ACB (`@UTF`) with HCA streams inside `music/long/*` TextAssets.
+  - 2D MV video: CRI USM (`CRID` / `@SFV` chunks with 24-byte header + MPEG-1/2 elementary frames) inside `live/2dmode/*`.
+  - Live2D: Cubism `.moc3` v3.3 + `.model3.json` + `.physics3.json` rendered via open-source `PurismCore` (MIT, v6 ABI) on Windows x86_64 and Android arm64-v8a/x86_64.
+- **Viewer Prototype (`viewer/ProSekViewer`)**:
+  - Builds cleanly on Windows x64 and Android (arm64-v8a + x86_64).
+  - Renders 3D MV playback (stage, merged body+face skinned characters, camera/stage/light/effect timelines, Ogg audio sync), static 3D characters, 2D card illustrations, 2D MV videos, and Live2D costumes.
+
+#### What Violates `PLAN.md` / Is Broken
+1. **Hardcoded Secrets & Literals (`§1.2`)**:
+   - `tools/pjsk_master.py` embeds the AES-128-CBC key and IV hex strings directly in Python source.
+   - `PjskStore.cs`, `ProSekTools.cs`, `decode_audio.py`, `extract_usm.py`, `pjsk_fetch.py`, `pjsk_probe.py`, `sync_store.py`, `devmem.py`, and `mcp/prosek_mcp.py` hardcode machine-specific paths (`G:\R\ProSek\...`, `D:\coding-essentials\...`), package IDs, ADB serials, Unity versions (`"2022.3.62f2"`), magic bytes, XOR constants, bone names, and shader names.
+2. **Hand-Typed Dump Structures (`§1.2`, `§1.3`)**:
+   - `PjskEffectTimeline.cs`, `PjskLightTimeline.cs`, and `PjskPaths.cs` were typed by hand rather than generated from `dump.cs`.
+3. **Silent Error Swallowing (`§2`, `§6`)**:
+   - Multiple scripts (`index_bundles.py`, `build_catalog.py`, `export_viewer_data.py`, `export_mv_data.py`, `PjskStore.cs`, `PjskMaster.cs`) catch broad `Exception` without structured error context or warning counters.
+4. **Desktop Bundle Platform Mismatch**:
+   - Interactive Windows viewing requires `make_desktop_bundles.py` pre-conversion unless ASTC/ETC2 texture decoding and platform-independent asset loading/caching are integrated cleanly.
+
+#### What Is Missing
+1. **Format Documentation (`§2`, Phase 1)**: `docs/formats/` is empty.
+2. **One-Command Reproducible RE Pipeline (`§5`, Phase 2)**: No `tools/re/run.py --game pjsekai` chaining `fetch -> dump -> decrypt -> codegen` with a run manifest and `/generated/` output.
+3. **Test Suite & Hardcode Lint (`§6`, Phase 3)**: No `/tests/`, `/tests/golden/`, smoke test, round-trip tests, exporter re-import tests, or hardcode lint.
+4. **MVP Viewer & Exporters (`§8`, Phase 4)**:
+   - No **glTF 2.0** or **FBX** exporter (mesh + skeleton + skin weights + materials + textures + animations).
+   - Character model viewer lacks standalone **animation clip selection, play/pause/scrub/loop, and playback speed control**.
+   - Audio lacks standalone **asset-browser playback / on-demand decode** outside 3D MV playback.
+   - Camera & lighting lack **pan, camera reset, preset cameras, adjustable light controls, and background color selection**.
+   - Asset browser only shows pre-baked `songs.json` tabs rather than a **manifest-driven browser with search and type/category filters**.
+5. **Performance Architecture & Benchmarks (`§9`, Phase 5)**: No lazy catalog paging, no hash+version disk cache, no in-memory LRU, no chunked/mmap streaming, synchronous main-thread bundle reads, no progress/cancel UI, and no `reports/perf.md`.
+6. **Update Handling (`§7`, Phase 6)**: No version bump detector, staging run, schema/format diff, or `reports/update-<version>.md`.
+
+### Phase-by-Phase Assessment Against Exit Criteria
+
+| Phase | Status | Reason Against Real Exit Criteria |
+| :--- | :--- | :--- |
+| **Phase 0: Bootstrap** | `done` | `broken` frozen, `dev` active, `.gitignore`/`.env.example`/`games/pjsekai.yaml`/`STATUS.md`/`docs/decisions.md`/`PROGRESS.md` written, empirical build & run completed. |
+| **Phase 1: Reverse engineering** | `partial` | Client v7.1.0 + IL2CPP dump + asset path reversed on real data, but `docs/formats/` has zero format specs and standalone verification across all MVP asset types needs formalizing. |
+| **Phase 2: Reproducible RE pipeline** | `not started` | No single-command `fetch -> dump -> decrypt -> codegen` runner, no JSON dump schema extractor, no `/generated/` output or run manifest. |
+| **Phase 3: Parsers and tests** | `partial` | Format readers exist in `tools/`, but rely on hardcoded literals/keys instead of config/codegen and have zero golden/smoke/lint tests in `/tests/`. |
+| **Phase 4: Viewer MVP** | `partial` | 3D/Live2D/Card/MV rendering works, but glTF/FBX export, standalone animation controls, standalone audio browser, camera pan/reset/lighting/bg controls, and manifest-driven browser are missing. |
+| **Phase 5: Performance** | `not started` | Eager catalog load, whole-file synchronous reads, unbounded bundle dictionary, no disk/LRU cache, no progress/cancel, no `reports/perf.md`. |
+| **Phase 6: Update handling** | `not started` | No version diffing, staging pipeline run, schema diff, or update report generator. |
+| **Phase 7: Post-MVP** | `partial` | Live stages and timeline effects render in prototype, pending formal parser/test gating after Phases 1–6. |
+
+### Next Step
+- Commit Phase 0 bootstrap on `dev`, then immediately execute **Phase 1: Reverse engineering** (document every format in `docs/formats/` with layout, header, compression, encryption, versioning, quirks, and verification against `dump.cs` / `libil2cpp.so` + real bundles, and verify end-to-end script parsing of every MVP asset type).

@@ -1,0 +1,223 @@
+game:
+  id: pjsekai
+  title: "Project Sekai: Colorful Stage! feat. Hatsune Miku"
+  package_id: com.sega.pjsekai
+  engine: unity
+  unity_version: "2022.3.62f2"
+  viewer_unity_version: "2022.3.62f3"
+
+client:
+  pinned_version: "7.1.0"
+  pinned_data_version: "7.1.0.92"
+  apk_dir: apk
+  dump_dir: dump_kit
+  artifacts:
+    base_apk:
+      relpath: apk/base.apk
+      size: 91411315
+      sha256: "18400ada321bf4a41fa3a6ffdd04d4c10aeff099d54afd36351ad1c080f1d599"
+    split_arm64_apk:
+      relpath: apk/split_config.arm64_v8a.apk
+      size: 67369483
+      sha256: "62479cb76ac7e6322b013a80e8bd66d0947420d87bf7c9eff894101cb1a47678"
+    split_unity_data_apk:
+      relpath: apk/split_UnityDataAssetPack.apk
+      size: 317865049
+      sha256: "5ff9cb1aca75885a755f39a3bf5d830b8cfc5eca8ab5dec6c7b577f298541e17"
+    libil2cpp:
+      relpath: dump_kit/libil2cpp.so
+      size: 199072192
+      sha256: "41e2d8fa0a1b56bcd37f50cfecc28ec7f3abf0d80447ee3ee87183a83723f1d1"
+    global_metadata_encrypted:
+      relpath: dump_kit/global-metadata.dat
+      size: 28305260
+      sha256: "62cd4a724a143ffb542ed522929e28552a0c4ac1b6ba954ef07cf19d827ccc9a"
+    global_metadata_decrypted:
+      relpath: dump_kit/global-metadata-decrypted.dat
+      size: 28307456
+      sha256: "6031b1b031962577a52b55c60fdf4fef3d58769e7a47c291ea733d25140bf48b"
+    il2cpp_dump_cs:
+      relpath: dump_kit/dump.cs
+      size: 85030550
+      sha256: "ecbdf46da13cb3d02fd884b118ed4d062531abccd668470c2d540073f599ae4e"
+    asset_bundle_info:
+      relpath: cache/data/AssetBundleInfo
+      size: 11168660
+      sha256: "306df7dda1596ece1a0340a26391ad67fac2a046bb12d72436e27921f4a39233"
+
+paths:
+  store_root: cache/data
+  desktop_store_root: cache/desktop/data
+  catalog_dir: catalog
+  master_dir: catalog/master
+  mv_data_dir: catalog/mv_data
+  manifest_json: catalog/bundle_manifest.json
+  bundles_index_jsonl: catalog/bundles.jsonl
+  decoded_dir: decoded
+  generated_dir: generated
+  viewer_data_json: viewer/ProSekViewer/Assets/StreamingAssets/prosek/songs.json
+  device_game_store_subdir: files/data
+  android_viewer_store: /storage/emulated/0/ProSek/data
+
+formats:
+  bundle_container:
+    prefix_hex: "10000000"
+    prefix_size: 4
+    header_value_le: 16
+    protected_bytes: 128
+    xor_group_size: 8
+    xor_group_active: 5
+    xor_mask: 255
+    inner_magic_ascii: "UnityFS"
+    inner_magic_nul: true
+    addressing:
+      hash: md5
+      folder_prefix_chars: 4
+  master_data:
+    cipher: AES-128-CBC
+    padding: PKCS7
+    block_size: 16
+    key_env: PROSEK_MASTER_KEY_HEX
+    iv_env: PROSEK_MASTER_IV_HEX
+    serialization: msgpack
+    archive_relpath: cache/master/YUHXZyDBFcwbeeFD
+    snippets_dir: cache/snippets
+  manifest:
+    filename: AssetBundleInfo
+    serialization: msgpack
+    top_keys: ["version", "bundles"]
+  audio:
+    container: CRI_ACB
+    codec: HCA
+    acb_magic_ascii: "@UTF"
+    stream_extension: ".ogg"
+  video_2d_mv:
+    container: CRI_USM
+    magic_ascii: "CRID"
+    video_chunk_magic_ascii: "@SFV"
+    cri_frame_header_size: 24
+    mpeg_start_prefix_hex: "000001"
+    mpeg_frame_codes: [0, 1, 2, 3, 178, 179, 181, 184]
+    default_fps: 30
+    output_extension: ".mp4"
+  live2d:
+    moc_magic_ascii: "MOC3"
+    moc_extension: ".moc3"
+    model_extension: ".model3"
+    physics_extension: ".physics3"
+    core_library: PurismCore
+  unity_platforms:
+    android: 13
+    standalone_windows64: 19
+  textures:
+    rgba32_format_id: 4
+    mobile_compressed_format_ids: [25, 26, 27, 28, 29, 36, 37, 38, 39, 40, 41, 42, 43, 44, 47, 48, 50, 51, 52, 53, 54, 55]
+
+bundles:
+  shader_preload:
+    - shader/common
+    - shader/rp_common
+    - shader/unlit
+    - shader/particles
+    - shader/live
+    - shader/extend_live
+    - shader/sandbox
+  body_variants:
+    - ladies_s
+    - ladies_m
+    - men_s
+    - men_m
+  default_costume_id: 1
+  templates:
+    mv_data: "live_pv/mv_data/{music_id:04d}"
+    timeline: "live_pv/timeline/{music_id:04d}/{kind}"
+    stage: "live_pv/model/stage/{stage_id:04d}"
+    stage_decoration: "live_pv/model/stage_decoration/{id:04d}"
+    penlight: "live_pv/model/penlight/{id:04d}"
+    music_item: "live_pv/model/music_item/{id:04d}"
+    height_fog: "live_pv/model/height_fog/{id:04d}"
+    camera_decoration: "live_pv/model/camera_decoration/{id:04d}"
+    character_body_v2: "live_pv/model/characterv2/body/{character_id}/{costume_id:04d}/{variant}"
+    character_face_v2: "live_pv/model/characterv2/face/{character_id}/{face_name}"
+    character_face_common: "live_pv/model/characterv2/face/common"
+    character_head_optional_v2: "live_pv/model/characterv2/head_optional/{character3d_id:04d}/{variant}"
+    character_head_optional: "live_pv/model/character/head_optional/{character3d_id:04d}/{variant}"
+    water_eye_preset: "live_pv/model/character_settings/water_eye_preset"
+    jacket: "music/jacket/{assetbundle_name}"
+    music_long: "music/long/{assetbundle_name}"
+    music_short: "music/short/{assetbundle_name}"
+    card_member: "character/member/{assetbundle_name}"
+    live2d_model: "live2d/model/{asset_name}"
+    live2d_mv: "live/2dmode/{variant}/{music_id:04d}"
+    scenario_background: "scenario/background/{name}"
+    virtual_live_timeline: "live_pv/virtual_live/timeline/{id}/{kind}"
+
+skeleton:
+  head_bone: Head
+  neck_bone: Neck
+  hair_bone_prefixes: ["EX_"]
+  hair_bone_substrings: ["hair"]
+  camera_rig_candidates:
+    - mainCam
+    - Camera
+    - MainCamera
+    - main_camera
+    - camera
+    - CameraRoot
+    - camera_root
+    - LookTarget
+    - look_target
+    - Target
+    - mainCam/Target
+    - mainCam/LookTarget
+
+shaders:
+  substitutes:
+    opaque: ProSek/Stage
+    additive: ProSek/StageAdd
+    live2d: ProSek/Live2D
+  game_prefixes:
+    - "Sekai/"
+    - "Sandbox/"
+  albedo_properties: ["_MainTex", "_BaseMap", "_BaseColorMap"]
+  lightmap_properties: ["_LightMapTex", "_LightMap", "_BakedLightMap"]
+  emission_properties: ["_EmissionTex", "_EmissionMap"]
+  ambient_global: "_Ambient"
+  face_overlay_tokens: ["eye", "lash", "brow", "mouth"]
+  additive_tokens: ["Add", "Additive", "ehl"]
+  character_tokens: ["Character", "chr", "tex_chr"]
+
+cache:
+  pipeline_version: "1.0.0"
+  disk_cache_dir: cache/decoded_cache
+  max_disk_mb: 2048
+  memory_lru_entries: 64
+  stream_chunk_bytes: 262144
+
+performance_targets:
+  max_catalog_load_ms: 500
+  max_first_model_load_ms: 3000
+  max_peak_memory_mb: 1024
+  min_interactive_fps: 30
+  benchmark_samples:
+    character_body: "live_pv/model/characterv2/body/21/0001/ladies_s"
+    character_face: "live_pv/model/characterv2/face/21/0001"
+    stage: "live_pv/model/stage/0001"
+    card: "character/member/res021_no001"
+    live2d: "live2d/model/21miku_normal"
+    timeline_character: "live_pv/timeline/0001/character"
+    audio: "music/long/0001_01"
+
+codegen:
+  target_types:
+    - CP.AssetBundleStream
+    - CP.InvertedBytesAB
+    - Sekai.MasterDataManager
+    - LiveEffectBehaviour
+    - LiveEffectClip
+    - LiveEffectTrack
+    - Sekai.SekaiAmbientLight
+    - Sekai.SekaiDirectionalLight
+    - Sekai.Core.SekaiCharacterAmbientLight
+    - Sekai.Core.SekaiCharacterRimLight
+    - LiveAssetBundleNames
