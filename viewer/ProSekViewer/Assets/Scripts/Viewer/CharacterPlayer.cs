@@ -6,6 +6,7 @@ using UnityEngine;
 using UnityEngine.Animations;
 using UnityEngine.Playables;
 using ProSek.Core;
+using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
@@ -160,19 +161,16 @@ namespace ProSek.Viewer
 
         private static IEnumerable<string> BodyBundleCandidates(int characterId)
         {
-            // The costume id is normally 0001; the variants are the body type. Only
-            // the ones actually present in the store resolve, and the loader throws
-            // for the rest, so trying a short list is cheaper than a manifest.
-            yield return $"live_pv/model/characterv2/body/{characterId}/0001/ladies_s";
-            yield return $"live_pv/model/characterv2/body/{characterId}/0001/ladies_m";
-            yield return $"live_pv/model/characterv2/body/{characterId}/0001/men_s";
-            yield return $"live_pv/model/characterv2/body/{characterId}/0001/men_m";
+            foreach (string variant in PjskGeneratedConfig.BodyVariants)
+            {
+                yield return PjskPaths.CharacterBodyV2(characterId, PjskGeneratedConfig.DefaultCostumeId, variant);
+            }
         }
 
         private static IEnumerable<string> FaceBundleCandidates(int characterId)
         {
-            yield return $"live_pv/model/characterv2/face/{characterId}/0001";
-            yield return "live_pv/model/characterv2/face/common";
+            yield return PjskPaths.CharacterFaceV2(characterId, $"{PjskGeneratedConfig.DefaultCostumeId:0000}");
+            yield return PjskPaths.CharacterFaceCommon;
         }
 
         /// <summary>
@@ -203,8 +201,8 @@ namespace ProSek.Viewer
                     face.transform.localRotation = Quaternion.identity;
                     face.transform.localScale = Vector3.one;
 
-                    Transform bodyHead = FindDeep(dancer.transform, "Head");
-                    Transform faceHead = FindDeep(face.transform, "Head");
+                    Transform bodyHead = FindDeep(dancer.transform, PjskGeneratedConfig.HeadBoneName);
+                    Transform faceHead = FindDeep(face.transform, PjskGeneratedConfig.HeadBoneName);
 
                     // The face prefab carries its own copy of the upper skeleton,
                     // and that copy is not authored in the body's space: its head
@@ -230,7 +228,7 @@ namespace ProSek.Viewer
                         var orphans = new List<Transform>();
                         foreach (Transform child in faceHead)
                         {
-                            if (child.name.StartsWith("EX_", StringComparison.Ordinal) || child.name.Contains("hair"))
+                            if (IsHairOrExtraBone(child.name))
                             {
                                 orphans.Add(child);
                             }
@@ -291,6 +289,25 @@ namespace ProSek.Viewer
             }
 
             Debug.LogWarning($"[ProSek] no face bundle on disk for character {characterId}");
+        }
+
+        private static bool IsHairOrExtraBone(string boneName)
+        {
+            foreach (string prefix in PjskGeneratedConfig.HairBonePrefixes)
+            {
+                if (boneName.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            foreach (string sub in PjskGeneratedConfig.HairBoneSubstrings)
+            {
+                if (boneName.IndexOf(sub, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static Transform FindDeep(Transform root, string name)

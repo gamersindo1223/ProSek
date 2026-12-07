@@ -529,7 +529,8 @@ namespace ProSek.EditorTools
                 PlayerSettings.SetScriptingBackend(NullTargetGroup(), ScriptingImplementation.Mono2x);
                 PinShaders();
 
-                const string outDir = @"G:\R\ProSek\viewer\Build";
+                string outDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "Build"));
+                Directory.CreateDirectory(outDir);
                 var options = new BuildPlayerOptions
                 {
                     scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray(),
@@ -571,6 +572,7 @@ namespace ProSek.EditorTools
         {
             "Assets/Shaders/ProSekStage.shader",
             "Assets/Shaders/ProSekStageAdd.shader",
+            "Assets/Shaders/ProSekLive2D.shader",
         };
 
         /// <summary>
@@ -690,7 +692,7 @@ namespace ProSek.EditorTools
                     }
                 }
 
-                const string outDir = @"G:\R\ProSek\viewer\Build";
+                string outDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "Build"));
                 Directory.CreateDirectory(outDir);
                 var options = new BuildPlayerOptions
                 {
@@ -761,7 +763,7 @@ namespace ProSek.EditorTools
                     }
                 }
 
-                const string outDir = @"G:\R\ProSek\viewer\Build\Windows";
+                string outDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "Build", "Windows"));
                 Directory.CreateDirectory(outDir);
                 var options = new BuildPlayerOptions
                 {

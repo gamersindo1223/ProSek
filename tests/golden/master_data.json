@@ -1,0 +1,33 @@
+{
+  "compositeSample": [
+    {
+      "groupId": 1,
+      "label": "pair_1_2",
+      "seq": 2
+    }
+  ],
+  "costume2ds": [
+    {
+      "character2dId": 21,
+      "id": 10,
+      "live2dAssetbundleName": "21miku_normal"
+    },
+    {
+      "character2dId": 1,
+      "id": 11,
+      "live2dAssetbundleName": "01ichika_normal"
+    }
+  ],
+  "gameCharacters": [
+    {
+      "givenName": "Ichika",
+      "id": 1,
+      "unit": "light_sound"
+    },
+    {
+      "givenName": "Miku",
+      "id": 21,
+      "unit": "piapro"
+    }
+  ]
+}

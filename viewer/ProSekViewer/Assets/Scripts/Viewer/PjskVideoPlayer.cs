@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 using UnityEngine.Video;
+using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
@@ -63,7 +64,7 @@ namespace ProSek.Viewer
             {
                 return ids;
             }
-            foreach (string file in Directory.GetFiles(dir, "*.mp4"))
+            foreach (string file in Directory.GetFiles(dir, "*" + PjskGeneratedConfig.VideoOutputExtension))
             {
                 string name = System.IO.Path.GetFileNameWithoutExtension(file);
                 int cut = name.IndexOf('_');
@@ -85,7 +86,7 @@ namespace ProSek.Viewer
             }
             foreach (string variant in new[] { "original_mv", "sekai_mv" })
             {
-                string path = System.IO.Path.Combine(root, "video", $"{musicId:0000}_{variant}.mp4");
+                string path = System.IO.Path.Combine(root, "video", $"{musicId:0000}_{variant}{PjskGeneratedConfig.VideoOutputExtension}");
                 if (File.Exists(path))
                 {
                     return path;

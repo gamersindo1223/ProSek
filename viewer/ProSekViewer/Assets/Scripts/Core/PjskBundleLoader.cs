@@ -1,48 +1,39 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using UnityEngine;
+using ProSek.Generated;
 
 namespace ProSek.Core
 {
     /// <summary>
-    /// Loads and caches Project Sekai asset bundles from a <see cref="PjskStore"/>.
-    ///
-    /// Bundles are read from disk, de-obfuscated, and handed to
-    /// <c>AssetBundle.LoadFromMemory</c>. The game's own shader bundles are loaded
-    /// up front so that cross-bundle shader references in stage and character
-    /// materials resolve when those bundles are loaded later.
+    /// Loads and caches Project Sekai asset bundles from a <see cref="PjskStore"/>
+    /// with a config-sized in-memory LRU cache and background decryption support.
     /// </summary>
     public class PjskBundleLoader
     {
-        /// <summary>
-        /// Shader bundles every live model depends on. `live_pv/model/stage/*`
-        /// declares `shader/live` and `shader/sandbox` as dependencies; the rest
-        /// are referenced by materials inside those.
-        /// </summary>
-        public static readonly string[] ShaderBundles =
-        {
-            "shader/common",
-            "shader/rp_common",
-            "shader/unlit",
-            "shader/particles",
-            "shader/live",
-            "shader/extend_live",
-            "shader/sandbox",
-        };
+        public static string[] ShaderBundles => PjskGeneratedConfig.ShaderBundles;
 
         private readonly PjskStore _store;
+        private readonly int _maxLruEntries;
         private readonly Dictionary<string, AssetBundle> _loaded = new Dictionary<string, AssetBundle>();
+        private readonly LinkedList<string> _lruOrder = new LinkedList<string>();
+        private readonly Dictionary<string, LinkedListNode<string>> _lruNodes = new Dictionary<string, LinkedListNode<string>>();
+        private readonly HashSet<string> _pinned = new HashSet<string>();
         private bool _shadersReady;
 
-        public PjskBundleLoader(PjskStore store)
+        public PjskBundleLoader(PjskStore store, int maxLruEntries = 0)
         {
             _store = store;
+            _maxLruEntries = maxLruEntries > 0 ? maxLruEntries : PjskGeneratedConfig.MemoryLruCapacity;
         }
 
         public PjskStore Store => _store;
         public int LoadedCount => _loaded.Count;
+        public int MaxLruEntries => _maxLruEntries;
+        public int EvictionCount { get; private set; }
 
-        /// <summary>Load the shared shader bundles. Safe to call more than once.</summary>
         public void PreloadShaders()
         {
             if (_shadersReady)
@@ -60,6 +51,7 @@ namespace ProSek.Core
                 }
                 try
                 {
+                    _pinned.Add(name);
                     Load(name);
                 }
                 catch (Exception e)
@@ -71,11 +63,52 @@ namespace ProSek.Core
 
         public bool IsLoaded(string bundleName) => _loaded.ContainsKey(bundleName);
 
-        /// <summary>Load a bundle, returning the cached instance when already loaded.</summary>
+        private void TouchLru(string bundleName)
+        {
+            if (_pinned.Contains(bundleName))
+            {
+                return;
+            }
+            if (_lruNodes.TryGetValue(bundleName, out LinkedListNode<string> existing))
+            {
+                _lruOrder.Remove(existing);
+                _lruOrder.AddLast(existing);
+                return;
+            }
+            LinkedListNode<string> node = _lruOrder.AddLast(bundleName);
+            _lruNodes[bundleName] = node;
+            EvictIfNeeded();
+        }
+
+        private void EvictIfNeeded()
+        {
+            while (_lruOrder.Count > _maxLruEntries)
+            {
+                LinkedListNode<string> oldest = _lruOrder.First;
+                if (oldest == null)
+                {
+                    break;
+                }
+                string victim = oldest.Value;
+                _lruOrder.RemoveFirst();
+                _lruNodes.Remove(victim);
+                if (_loaded.TryGetValue(victim, out AssetBundle bundle))
+                {
+                    if (bundle != null)
+                    {
+                        bundle.Unload(false);
+                    }
+                    _loaded.Remove(victim);
+                    EvictionCount++;
+                }
+            }
+        }
+
         public AssetBundle Load(string bundleName)
         {
-            if (_loaded.TryGetValue(bundleName, out AssetBundle cached))
+            if (_loaded.TryGetValue(bundleName, out AssetBundle cached) && cached != null)
             {
+                TouchLru(bundleName);
                 return cached;
             }
 
@@ -88,28 +121,82 @@ namespace ProSek.Core
             }
 
             _loaded[bundleName] = bundle;
+            TouchLru(bundleName);
             return bundle;
         }
 
         /// <summary>
-        /// Load a bundle for rendering, ensuring the shared shader bundles are
-        /// resident first so cross-bundle shader references resolve.
+        /// Decode container off the main UI thread, then upload via <c>LoadFromMemoryAsync</c>
+        /// so large bundles never freeze the UI (<c>PLAN.md</c> §9).
         /// </summary>
+        public IEnumerator LoadAsync(
+            string bundleName,
+            Action<AssetBundle> onLoaded,
+            Action<string> onError = null,
+            Func<bool> isCancelled = null)
+        {
+            PreloadShaders();
+            if (_loaded.TryGetValue(bundleName, out AssetBundle cached) && cached != null)
+            {
+                TouchLru(bundleName);
+                onLoaded?.Invoke(cached);
+                yield break;
+            }
+
+            Task<byte[]> decodeTask = Task.Run(() => _store.ReadPayload(bundleName));
+            while (!decodeTask.IsCompleted)
+            {
+                if (isCancelled != null && isCancelled())
+                {
+                    yield break;
+                }
+                yield return null;
+            }
+            if (decodeTask.IsFaulted)
+            {
+                string msg = decodeTask.Exception?.GetBaseException().Message ?? "bundle decode failed";
+                onError?.Invoke(msg);
+                yield break;
+            }
+
+            AssetBundleCreateRequest req = AssetBundle.LoadFromMemoryAsync(decodeTask.Result);
+            while (!req.isDone)
+            {
+                if (isCancelled != null && isCancelled())
+                {
+                    if (req.assetBundle != null)
+                    {
+                        req.assetBundle.Unload(true);
+                    }
+                    yield break;
+                }
+                yield return null;
+            }
+
+            if (req.assetBundle == null)
+            {
+                onError?.Invoke($"Unity could not open bundle '{bundleName}'");
+                yield break;
+            }
+
+            _loaded[bundleName] = req.assetBundle;
+            TouchLru(bundleName);
+            onLoaded?.Invoke(req.assetBundle);
+        }
+
         public AssetBundle LoadWithDependencies(string bundleName)
         {
             PreloadShaders();
             return Load(bundleName);
         }
 
-        /// <summary>Load a single named asset from a bundle.</summary>
         public UnityEngine.Object LoadAsset(string bundleName, string assetName)
         {
             AssetBundle bundle = LoadWithDependencies(bundleName);
             UnityEngine.Object asset = bundle.LoadAsset(assetName);
             if (asset == null)
             {
-                throw new InvalidOperationException(
-                    $"asset '{assetName}' not found in bundle '{bundleName}'");
+                throw new InvalidOperationException($"asset '{assetName}' not found in bundle '{bundleName}'");
             }
             return asset;
         }
@@ -126,7 +213,6 @@ namespace ProSek.Core
             return asset;
         }
 
-        /// <summary>First asset of the given type in the bundle, or null.</summary>
         public T LoadFirst<T>(string bundleName) where T : UnityEngine.Object
         {
             AssetBundle bundle = LoadWithDependencies(bundleName);
@@ -136,9 +222,17 @@ namespace ProSek.Core
 
         public void Unload(string bundleName, bool unloadAllLoadedObjects = false)
         {
+            if (_lruNodes.TryGetValue(bundleName, out LinkedListNode<string> node))
+            {
+                _lruOrder.Remove(node);
+                _lruNodes.Remove(bundleName);
+            }
             if (_loaded.TryGetValue(bundleName, out AssetBundle bundle))
             {
-                bundle.Unload(unloadAllLoadedObjects);
+                if (bundle != null)
+                {
+                    bundle.Unload(unloadAllLoadedObjects);
+                }
                 _loaded.Remove(bundleName);
             }
         }
@@ -153,6 +247,10 @@ namespace ProSek.Core
                 }
             }
             _loaded.Clear();
+            _lruOrder.Clear();
+            _lruNodes.Clear();
+            _pinned.Clear();
+            _shadersReady = false;
         }
     }
 }

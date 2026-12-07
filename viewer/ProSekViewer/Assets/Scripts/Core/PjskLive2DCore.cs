@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using ProSek.Generated;
 
 namespace ProSek.Core
 {
@@ -21,7 +22,7 @@ namespace ProSek.Core
     public static class PjskLive2DCore
     {
         /// <summary>Library name without extension; Unity resolves .dll / lib*.so.</summary>
-        public const string Library = "PurismCore";
+        public const string Library = PjskGeneratedConfig.Live2DCoreLibrary;
 
         /// <summary>Drawable constant-flag bits, from the Cubism Core header.</summary>
         public const int BlendAdditive = 1 << 0;

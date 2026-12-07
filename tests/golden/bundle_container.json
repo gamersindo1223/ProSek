@@ -1,0 +1,15 @@
+{
+  "header": {
+    "blocks_info_compressed": 8,
+    "blocks_info_offset": 48,
+    "blocks_info_uncompressed": 24,
+    "compression_mode": 3,
+    "flags": 67,
+    "header_size": 44,
+    "size": 120,
+    "unity_revision": "0.0.0",
+    "unity_version": "5.x.x",
+    "version": 8
+  },
+  "wrapped_prefix_hex": "10000000aa91968b86465300fffffff7"
+}

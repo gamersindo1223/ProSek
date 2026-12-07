@@ -4,6 +4,7 @@ using System.IO;
 using UnityEngine;
 using UnityEngine.Networking;
 using ProSek.Core;
+using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
@@ -63,7 +64,7 @@ namespace ProSek.Viewer
             {
                 return null;
             }
-            return Path.Combine(store.Root, "audio", bundleSuffix + ".ogg");
+            return Path.Combine(store.Root, "audio", bundleSuffix + PjskGeneratedConfig.AudioStreamExtension);
         }
 
         /// <summary>

@@ -7,6 +7,7 @@ using UnityEngine.Animations;
 using UnityEngine.Playables;
 using UnityEngine.Timeline;
 using ProSek.Core;
+using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
@@ -48,12 +49,7 @@ namespace ProSek.Viewer
         /// is created and whichever one the clip actually drives is used as the
         /// camera parent.
         /// </summary>
-        public static readonly string[] RigCandidates =
-        {
-            "mainCam", "Camera", "MainCamera", "main_camera", "camera", "CameraRoot",
-            "camera_root", "LookTarget", "look_target", "Target", "mainCam/Target",
-            "mainCam/LookTarget"
-        };
+        public static string[] RigCandidates => PjskGeneratedConfig.CameraRigCandidates;
 
         private PjskBundleLoader _loader;
         private GameObject _stageRoot;

@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import pprint
 import re
 from pathlib import Path
 from typing import Any
@@ -236,7 +237,8 @@ def _emit_python_types(
             "method_rvas": method_rvas,
         }
 
-    lines.extend(["", "", "TYPE_LAYOUTS: dict[str, dict[str, Any]] = json_layouts = " + repr(layout_dict), ""])
+    formatted_layouts = pprint.pformat(layout_dict, width=100, sort_dicts=True)
+    lines.extend(["", "", f"TYPE_LAYOUTS: dict[str, dict[str, Any]] = {formatted_layouts}", ""])
     return "\n".join(lines)
 
 

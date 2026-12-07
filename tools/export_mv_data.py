@@ -1,56 +1,24 @@
-"""Export every downloaded `live_pv/mv_data/{id}` bundle to JSON.
+#!/usr/bin/env python3
+"""Export downloaded `live_pv/mv_data/{id}` MonoBehaviours to JSON."""
 
-The MV data bundle holds one MonoBehaviour describing the whole MV: the stage it
-performs on, the characters and their costume overrides, the camera behaviour and
-the post-effect switches. Unity cannot deserialize that MonoBehaviour at runtime
-because its script lives in the game assembly, so the data is lifted out here and
-shipped to the viewer as JSON instead.
+from __future__ import annotations
 
-Usage:
-    python tools/export_mv_data.py            # export everything on disk
-    python tools/export_mv_data.py --id 1     # one song
-"""
 import argparse
 import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pjsk_inspect as inspect  # noqa: E402
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-STORE = Path("cache/data")
-OUT = Path("catalog/mv_data")
-
-
-def mv_bundle_ids():
-    """Song ids whose mv_data bundle is present in the local store."""
-    doc = json.load(open("catalog/bundle_manifest.json", encoding="utf-8"))
-    ids = []
-    for name in doc["bundles"]:
-        if name.startswith("live_pv/mv_data/"):
-            tail = name[len("live_pv/mv_data/"):]
-            if tail.isdigit():
-                ids.append(int(tail))
-    return sorted(ids)
+from src.core.config import load_game_config  # noqa: E402
+import tools.pjsk_inspect as inspect_tool  # noqa: E402
 
 
-def read_mv(bundle_name):
-    """Pull the first MonoBehaviour out of an mv_data bundle."""
-    _path, env = inspect.load(bundle_name, STORE)
-    for obj in env.objects:
-        if obj.type.name != "MonoBehaviour":
-            continue
-        tree = obj.read_typetree()
-        if "characterInfos" in tree:
-            return tree
-    return None
-
-
-def simplify(tree):
-    """Keep the fields the viewer uses, drop Unity's serialization noise."""
-    characters = []
-    for info in tree.get("characterInfos") or []:
-        characters.append({
+def simplify(tree: dict) -> dict:
+    characters = [
+        {
             "id": info.get("id"),
             "headOptional": info.get("headOptional") or "",
             "face": info.get("face") or "",
@@ -59,8 +27,9 @@ def simplify(tree):
             "prefabType": info.get("prefabType", 0),
             "isHeelOffset": info.get("isHeelOffset", 0),
             "defaultHeelOffset": info.get("defaultHeelOffset", 0.0),
-        })
-
+        }
+        for info in (tree.get("characterInfos") or [])
+    ]
     stage = tree.get("stageInfo") or {}
     camera = tree.get("cameraInfo") or {}
     return {
@@ -78,43 +47,59 @@ def simplify(tree):
     }
 
 
-def main():
-    ap = argparse.ArgumentParser()
+def main(argv: list[str] | None = None) -> int:
+    cfg = load_game_config()
+    ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--id", type=int, default=None, help="export a single song id")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    OUT.mkdir(parents=True, exist_ok=True)
-    ids = [args.id] if args.id is not None else mv_bundle_ids()
-    if not ids:
-        print("no mv_data bundles in the store")
-        return 1
+    out_dir = cfg.resolve_path(cfg.raw["paths"]["mv_data_dir"])
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmpl = cfg.raw["bundles"]["templates"]["mv_data"]
 
-    written = 0
+    if args.id is not None:
+        ids = [args.id]
+    else:
+        manifest = json.loads(cfg.resolve_path(cfg.raw["paths"]["manifest_json"]).read_text(encoding="utf-8"))
+        ids = sorted(
+            int(name.rsplit("/", 1)[-1])
+            for name in manifest.get("bundles", {})
+            if name.startswith("live_pv/mv_data/") and name.rsplit("/", 1)[-1].isdigit()
+        )
+
+    written = missing = errors = 0
     for song_id in ids:
-        bundle = "live_pv/mv_data/%04d" % song_id
+        bundle = tmpl.format(music_id=song_id)
         try:
-            tree = read_mv(bundle)
+            _path, env = inspect_tool.load(bundle, cfg.store_root, cfg=cfg)
         except FileNotFoundError:
-            print("  %s: not on disk" % bundle)
+            missing += 1
             continue
-        except Exception as exc:  # a single bad bundle must not stop the export
-            print("  %s: %s" % (bundle, exc))
+        except Exception as exc:
+            errors += 1
+            print(f"ERROR [{bundle}]: {exc}", file=sys.stderr)
             continue
+
+        tree = None
+        for obj in env.objects:
+            if obj.type.name == "MonoBehaviour":
+                cand = obj.read_typetree()
+                if "characterInfos" in cand:
+                    tree = cand
+                    break
         if tree is None:
-            print("  %s: no mv MonoBehaviour" % bundle)
+            errors += 1
+            print(f"WARN [{bundle}]: no mv_data MonoBehaviour found", file=sys.stderr)
             continue
 
         data = simplify(tree)
-        target = OUT / ("%04d.json" % song_id)
-        with open(target, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=1)
+        target = out_dir / f"{song_id:04d}.json"
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         written += 1
-        print("  %s: stage %d, %d character(s) -> %s"
-              % (bundle, data["stageId"], len(data["characters"]), target.name))
 
-    print("wrote %d mv data file(s)" % written)
-    return 0
+    print(f"wrote={written} missing={missing} errors={errors}")
+    return 0 if errors == 0 else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

@@ -1,139 +1,153 @@
-"""Decode the game's CRI ACB music into Ogg Vorbis the viewer can stream.
+#!/usr/bin/env python3
+"""Decode CRI ACB music bundles into Ogg Vorbis / WAV via config-resolved tools."""
 
-Song audio ships as a CRI ACB container (HCA codec) inside a TextAsset, which
-neither Unity nor ffmpeg can read directly. vgmstream decodes the container to
-WAV, ffmpeg re-encodes that to Ogg, and the result lands in the asset store where
-the viewer loads it at runtime.
+from __future__ import annotations
 
-Usage:
-    python tools/decode_audio.py --id 1          # one song
-    python tools/decode_audio.py --playable      # every song with a camera timeline
-    python tools/decode_audio.py --all           # every song on disk
-"""
 import argparse
+import io
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import pjsk_inspect as inspect  # noqa: E402
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-STORE = Path("cache/data")
-OUT = STORE / "audio"
-VGMSTREAM = Path("tools/bin/vgmstream/vgmstream-cli.exe")
-FFMPEG = Path(r"D:\coding-essentials\apps\ffmpeg\bin\ffmpeg.exe")
-
-
-def load_vocals():
-    """musicId -> the vocal bundle suffix the game stores the song under."""
-    rows = json.load(open("catalog/master/musicVocals.json", encoding="utf-8"))
-    by_music = {}
-    for row in rows:
-        music_id = row.get("musicId")
-        name = row.get("assetbundleName")
-        if music_id and name and music_id not in by_music:
-            by_music[music_id] = name
-    return by_music
+from src.core.config import GameConfig, load_game_config  # noqa: E402
+from src.game.pjsekai import BundleContainerCodec, CriAcbParser, resolve_store_file  # noqa: E402
 
 
-def playable_ids():
-    doc = json.load(open("catalog/bundle_manifest.json", encoding="utf-8"))
-    names = doc["bundles"]
-    ids = set()
-    for name in names:
-        if name.startswith("live_pv/timeline/") and name.endswith("/camera"):
-            tail = name[len("live_pv/timeline/"):-len("/camera")]
-            if tail.isdigit():
-                ids.add(int(tail))
-    return sorted(ids)
+def _resolve_tool(cfg: GameConfig, env_name: str, fallback_rel: str | None, binary_name: str) -> str:
+    configured = cfg.env_get(env_name)
+    if configured:
+        cand = cfg.resolve_path(configured)
+        if cand.is_file():
+            return str(cand)
+        return configured
+    if fallback_rel:
+        rel = cfg.resolve_path(fallback_rel)
+        if rel.is_file():
+            return str(rel)
+    found = shutil.which(binary_name)
+    if found:
+        return found
+    raise FileNotFoundError(f"Tool {binary_name!r} not found; set {env_name} in .env or add to PATH")
 
 
-def extract_acb(bundle_name, target):
-    """Write the ACB TextAsset out of a music bundle."""
-    _path, env = inspect.load(bundle_name, STORE)
+def extract_acb_bytes(bundle_name: str, cfg: GameConfig) -> bytes:
+    import UnityPy
+
+    UnityPy.config.FALLBACK_UNITY_VERSION = str(cfg.raw["game"]["unity_version"])
+    bpath = resolve_store_file(bundle_name, cfg)
+    dec = BundleContainerCodec(cfg).decrypt_bytes(bpath.read_bytes(), source=bpath)
+    env = UnityPy.load(io.BytesIO(dec))
     for obj in env.objects:
         if obj.type.name != "TextAsset":
             continue
         tree = obj.read_typetree()
         text = tree.get("m_Script") or ""
-        raw = text.encode("utf-8", "surrogateescape") if isinstance(text, str) else text
-        target.write_bytes(raw)
-        return len(raw)
-    return 0
+        raw = text.encode("utf-8", "surrogateescape") if isinstance(text, str) else bytes(text)
+        CriAcbParser(cfg).parse_acb_bytes(raw, source=bpath)
+        return raw
+    raise ValueError(f"No ACB TextAsset found in bundle {bundle_name!r} ({bpath})")
 
 
-def decode_one(bundle_suffix, force=False):
-    bundle_name = "music/long/%s" % bundle_suffix
-    target = OUT / ("%s.ogg" % bundle_suffix)
+def decode_acb_to_wav(acb_bytes: bytes, wav_out: Path, cfg: GameConfig) -> None:
+    vgmstream = _resolve_tool(cfg, "PROSEK_VGMSTREAM", "tools/bin/vgmstream/vgmstream-cli.exe", "vgmstream-cli")
+    with tempfile.TemporaryDirectory() as tmp:
+        acb_path = Path(tmp) / "cue.acb"
+        acb_path.write_bytes(acb_bytes)
+        wav_out.parent.mkdir(parents=True, exist_ok=True)
+        res = subprocess.run([vgmstream, "-o", str(wav_out), str(acb_path)], capture_output=True, text=True, check=False)
+        if res.returncode != 0 or not wav_out.is_file():
+            raise RuntimeError(f"vgmstream failed (rc={res.returncode}): {(res.stderr or res.stdout)[-240:]}")
+
+
+def decode_one(bundle_suffix: str, cfg: GameConfig, *, force: bool = False) -> tuple[str, int]:
+    tmpl = cfg.raw["bundles"]["templates"]["music_long"]
+    ext = cfg.raw["formats"]["audio"]["stream_extension"]
+    bundle_name = tmpl.format(assetbundle_name=bundle_suffix)
+    target = cfg.store_root / "audio" / f"{bundle_suffix}{ext}"
     if target.is_file() and not force:
         return "cached", target.stat().st_size
 
+    ffmpeg = _resolve_tool(cfg, "PROSEK_FFMPEG", None, "ffmpeg")
+    raw_acb = extract_acb_bytes(bundle_name, cfg)
     with tempfile.TemporaryDirectory() as tmp:
-        tmp_dir = Path(tmp)
-        acb = tmp_dir / "song.acb"
-        wav = tmp_dir / "song.wav"
-        try:
-            size = extract_acb(bundle_name, acb)
-        except FileNotFoundError:
-            return "missing bundle", 0
-        if not size:
-            return "no TextAsset", 0
-
-        result = subprocess.run(
-            [str(VGMSTREAM), "-o", str(wav), str(acb)],
-            capture_output=True, text=True)
-        if not wav.is_file():
-            return "vgmstream failed: " + (result.stderr or result.stdout)[-160:], 0
-
-        OUT.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(
-            [str(FFMPEG), "-y", "-loglevel", "error", "-i", str(wav),
-             "-c:a", "libvorbis", "-q:a", "4", str(target)],
-            capture_output=True, text=True)
-        if not target.is_file():
-            return "ffmpeg failed: " + (result.stderr or "")[-160:], 0
-        return "ok", target.stat().st_size
+        wav_path = Path(tmp) / "decoded.wav"
+        decode_acb_to_wav(raw_acb, wav_path, cfg)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error", "-i", str(wav_path), "-c:a", "libvorbis", "-q:a", "4", str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not target.is_file():
+            raise RuntimeError(f"ffmpeg failed (rc={proc.returncode}): {proc.stderr[-240:]}")
+    return "ok", target.stat().st_size
 
 
-def main():
-    ap = argparse.ArgumentParser()
+def main(argv: list[str] | None = None) -> int:
+    cfg = load_game_config()
+    ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--id", type=int, default=None)
+    ap.add_argument("--bundle-suffix", default=None, help="direct vocal assetbundleName such as 0001_01")
     ap.add_argument("--playable", action="store_true")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--force", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    vocals = load_vocals()
+    if args.bundle_suffix:
+        status, size = decode_one(args.bundle_suffix, cfg, force=args.force)
+        print(f"{args.bundle_suffix}: {status} ({size} bytes)")
+        return 0
+
+    vocals_path = cfg.master_dir / "musicVocals.json"
+    rows = json.loads(vocals_path.read_text(encoding="utf-8"))
+    vocals: dict[int, str] = {}
+    for row in rows:
+        mid = row.get("musicId")
+        bname = row.get("assetbundleName")
+        if mid and bname and mid not in vocals:
+            vocals[int(mid)] = str(bname)
+
     if args.id is not None:
         ids = [args.id]
     elif args.playable:
-        ids = playable_ids()
+        manifest_doc = json.loads(cfg.resolve_path(cfg.raw["paths"]["manifest_json"]).read_text(encoding="utf-8"))
+        ids = sorted(
+            int(name.split("/")[2])
+            for name in manifest_doc.get("bundles", {})
+            if name.startswith("live_pv/timeline/") and name.endswith("/camera") and name.split("/")[2].isdigit()
+        )
     else:
         ids = sorted(vocals)
 
     ok = skipped = failed = 0
-    total_bytes = 0
     for song_id in ids:
         suffix = vocals.get(song_id)
         if not suffix:
             skipped += 1
             continue
-        status, size = decode_one(suffix, args.force)
-        if status in ("ok", "cached"):
+        try:
+            status, size = decode_one(suffix, cfg, force=args.force)
             ok += 1
-            total_bytes += size
             if status == "ok":
-                print("  %4d %-12s %s -> %6.1f MB" % (song_id, suffix, status, size / 1048576.0))
-        else:
+                print(f"  {song_id:4d} {suffix:<12s} {status} -> {size / 1048576.0:6.1f} MB")
+        except FileNotFoundError as exc:
+            skipped += 1
+            print(f"  WARN {song_id:4d} {suffix:<12s} skipped ({exc})", file=sys.stderr)
+        except Exception as exc:
             failed += 1
-            print("  %4d %-12s %s" % (song_id, suffix, status))
+            print(f"  ERROR {song_id:4d} {suffix:<12s} {exc}", file=sys.stderr)
 
-    print("decoded %d, skipped %d, failed %d, %.1f MB total"
-          % (ok, skipped, failed, total_bytes / 1048576.0))
+    print(f"decoded={ok} skipped={skipped} failed={failed}")
     return 0 if failed == 0 else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

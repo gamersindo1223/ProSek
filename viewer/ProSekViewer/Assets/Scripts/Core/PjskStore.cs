@@ -1,42 +1,45 @@
 using System;
 using System.IO;
 using UnityEngine;
+using ProSek.Generated;
 
 namespace ProSek.Core
 {
     /// <summary>
-    /// Resolves logical bundle names to files in a Project Sekai asset store.
-    ///
-    /// The store is content-addressed, so no manifest is needed at runtime:
-    /// <c>data/&lt;md5(dirname)[:4]&gt;/&lt;md5(bundleName)&gt;</c>. Both hashes are
-    /// plain lower-case MD5 hex. This was verified against every bundle in the
-    /// store (29,657 files, 100% match).
+    /// Resolves logical bundle names to content-addressed files in a Project Sekai store,
+    /// driven by <see cref="PjskGeneratedConfig"/> with chunked stream reading.
     /// </summary>
     public class PjskStore
     {
         private readonly string _root;
 
-        /// <summary>Default root on the development machine: the mirror of the device store.</summary>
-        public const string DefaultRoot = @"G:\R\ProSek\cache\data";
-
-        /// <summary>Where the viewer expects the store on an Android device.</summary>
-        public const string AndroidRoot = "/storage/emulated/0/ProSek/data";
+        public static string AndroidRoot => PjskGeneratedConfig.AndroidViewerStorePath;
 
         public PjskStore(string root = null)
         {
             _root = string.IsNullOrEmpty(root) ? ResolveRoot() : root;
         }
 
-        /// <summary>
-        /// Pick a store root: an explicit override wins, then the device location,
-        /// then the development mirror. The store is content-addressed and shared by
-        /// every song, so one root serves the whole catalog.
-        ///
-        /// A candidate only counts if a file in it can actually be opened. Android
-        /// will happily stat <c>/storage/emulated/0/ProSek</c> while refusing to read
-        /// from it, so <see cref="Directory.Exists"/> alone would pick a store the
-        /// viewer cannot use.
-        /// </summary>
+        public static string FindRepoRoot()
+        {
+            string start = Application.dataPath;
+            if (string.IsNullOrEmpty(start))
+            {
+                start = AppContext.BaseDirectory;
+            }
+            var cur = new DirectoryInfo(start);
+            while (cur != null)
+            {
+                if (File.Exists(Path.Combine(cur.FullName, "PLAN.md")) &&
+                    Directory.Exists(Path.Combine(cur.FullName, "games")))
+                {
+                    return cur.FullName;
+                }
+                cur = cur.Parent;
+            }
+            return null;
+        }
+
         public static string ResolveRoot()
         {
             string configured = Environment.GetEnvironmentVariable("PROSEK_STORE");
@@ -50,9 +53,6 @@ namespace ProSek.Core
                 return AndroidRoot;
             }
 
-            // A desktop build keeps its store beside the executable, so the whole
-            // thing moves as one folder instead of depending on a path that only
-            // exists on the machine that built it.
             string beside = Path.Combine(AppContext.BaseDirectory, "data");
             if (IsReadableRoot(beside))
             {
@@ -65,10 +65,25 @@ namespace ProSek.Core
                 return persistent;
             }
 
-            return DefaultRoot;
+            string repo = FindRepoRoot();
+            if (!string.IsNullOrEmpty(repo))
+            {
+                // Prefer desktop-transcoded store on Standalone Windows when present
+                if (!Application.isMobilePlatform)
+                {
+                    string desktop = Path.Combine(repo, PjskGeneratedConfig.DesktopStoreRelPath.Replace('/', Path.DirectorySeparatorChar));
+                    if (IsReadableRoot(desktop))
+                    {
+                        return desktop;
+                    }
+                }
+                string devStore = Path.Combine(repo, PjskGeneratedConfig.DefaultStoreRelPath.Replace('/', Path.DirectorySeparatorChar));
+                return devStore;
+            }
+
+            return beside;
         }
 
-        /// <summary>True when the directory exists and its contents can be opened.</summary>
         public static bool IsReadableRoot(string path)
         {
             try
@@ -77,8 +92,6 @@ namespace ProSek.Core
                 {
                     return false;
                 }
-                // Reading the directory listing is not enough on Android, where the
-                // FUSE layer grants stat but denies open; probe a real file.
                 foreach (string probe in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
                 {
                     using (File.Open(probe, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
@@ -95,22 +108,17 @@ namespace ProSek.Core
         }
 
         public string Root => _root;
+        public bool IsUsable => !string.IsNullOrEmpty(_root) && Directory.Exists(_root);
 
-        public bool IsUsable => Directory.Exists(_root);
-
-        /// <summary>Relative store path for a logical bundle name.</summary>
         public static string RelativePath(string bundleName)
         {
-            // The catalog has rows with no bundle name (a song without a jacket,
-            // for instance); asking whether one is cached must answer false, not
-            // throw while the UI is building its cached flags.
             if (string.IsNullOrEmpty(bundleName))
             {
                 return null;
             }
             int slash = bundleName.LastIndexOf('/');
             string dirname = slash < 0 ? string.Empty : bundleName.Substring(0, slash);
-            string folder = PjskCrypto.Md5Hex(dirname).Substring(0, 4);
+            string folder = PjskCrypto.Md5Hex(dirname).Substring(0, PjskGeneratedConfig.StoreFolderPrefixChars);
             string file = PjskCrypto.Md5Hex(bundleName);
             return folder + "/" + file;
         }
@@ -127,25 +135,36 @@ namespace ProSek.Core
             return path != null && File.Exists(path);
         }
 
-        /// <summary>Read a stored bundle and return its de-obfuscated UnityFS payload.</summary>
+        /// <summary>Stream-decrypt a bundle using chunked reads of <see cref="PjskGeneratedConfig.StreamChunkBytes"/>.</summary>
         public byte[] ReadPayload(string bundleName)
         {
             string path = PathFor(bundleName);
-            if (!File.Exists(path))
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
                 throw new FileNotFoundException(
-                    $"bundle '{bundleName}' is not in the store (expected {path}). " +
-                    "Project Sekai downloads 3D models on demand: open the song once in-game, " +
-                    "then run tools/pjsk_fetch.py to mirror it.", path);
+                    $"bundle '{bundleName}' is not in the store (expected {path})", path);
             }
 
-            byte[] stored = File.ReadAllBytes(path);
-            return PjskCrypto.Decrypt(stored);
+            using (var fs = new FileStream(
+                       path,
+                       FileMode.Open,
+                       FileAccess.Read,
+                       FileShare.ReadWrite,
+                       PjskGeneratedConfig.StreamChunkBytes,
+                       FileOptions.SequentialScan))
+            {
+                return PjskCrypto.DecryptStream(fs, path);
+            }
         }
 
         public long SizeOf(string bundleName)
         {
-            var info = new FileInfo(PathFor(bundleName));
+            string path = PathFor(bundleName);
+            if (string.IsNullOrEmpty(path))
+            {
+                return -1;
+            }
+            var info = new FileInfo(path);
             return info.Exists ? info.Length : -1;
         }
     }

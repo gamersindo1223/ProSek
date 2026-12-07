@@ -109,3 +109,23 @@
 
 ### Next Step
 - **Phase 3: Parsers and Tests** — finish Unity asset parser (`src/core/unity_assets.py`), refactor existing `tools/*.py`, `mcp/prosek_mcp.py`, and Unity C# scripts to remove all hardcoded keys/paths/literals, add hardcode lint, golden tests (`tests/golden/`), round-trip tests, and end-to-end smoke test.
+
+## 2026-12-07 — Phase 3: Config-Driven Parsers, Hardcode Refactor, Golden & Smoke Tests
+
+### What Was Done
+1. **Unity Asset Parser (`src/core/unity_assets.py`)**:
+   - Implemented vectorized `numpy` vertex-stream unpacker (positions, normals, UVs, 1–4 bone skin weights & indices, submeshes, bindposes), compressed ASTC/ETC2 `Texture2D` RGBA8888/PNG decoder, config-driven Body + Face skeleton merger (`worst_bind_delta_m = 0.0` across 430 nodes, 38,397 vertices, 33,477 triangles on Miku), and `AnimationClip` curve unpacker (`StreamedClip` + `DenseClip` + `ConstantClip`, extracting all 112 transform tracks of `motion_0001`).
+2. **Removed Hardcoding Across Python & Unity C# (`PLAN.md` §1.2)**:
+   - Refactored all 16 scripts in `tools/`, `mcp/prosek_mcp.py`, and all C# scripts in `viewer/ProSekViewer/Assets/` (`PjskStore`, `PjskCrypto`, `PjskPaths`, `PjskBundleLoader`, `PjskLive2DCore`, `Live2DViewer`, `PjskMaterialRemap`, `CharacterPlayer`, `LivePvPlayer`, `PjskAudio`, `PjskVideoPlayer`, `ProSekTools`) to consume `games/pjsekai.yaml`, `.env`, and `ProSek.Generated.PjskGeneratedConfig`.
+   - Removed embedded AES key/IV hex strings from `tools/pjsk_master.py` and all developer machine paths (`G:\R\ProSek\...`, `D:\coding-essentials\...`).
+3. **Test Suite (`tests/`)**:
+   - `tests/test_hardcode_lint.py`: scans every tracked file for URLs, secret keys/IVs, machine paths, and hardcoded package/version strings.
+   - `tests/test_golden_parsers.py` + `tests/golden/*.json` + `tools/update_goldens.py --update-golden`: exact golden comparisons, round-trip tests (`encrypt -> decrypt`, `parse -> serialize -> parse`), loud failure context checks (`file`, `offset`, `expected`, `actual`), and codegen determinism check.
+   - `tests/test_smoke.py`: real-asset end-to-end smoke test verifying merged 3D model+skeleton, ASTC texture decode, 125s dance animation curves, CRI ACB -> PCM WAV audio decode (`>1,000,000` samples), and Live2D `.moc3` v2.
+   - All 8 test suites pass (`Ran 8 tests in 3.78s — OK`).
+
+### What Was Learned
+- Face submeshes in `characterv2/face/*` mix 2-bone and 4-bone skin channels (`dimension = 2` vs `4`); zero-padding skin channels to width 4 before weight normalization preserves exact weights for both rendering and glTF/FBX export.
+
+### Next Step
+- **Phase 4: Viewer MVP** — implement glTF 2.0 (`.glb`) and Binary FBX (`7400`) exporters (with re-import verification tests), plus full MVP viewer features: manifest-driven asset browser with search + type/category filters, standalone model animation controls (play/pause/scrub/loop/speed/clip selector), standalone audio browser & on-demand decode, camera pan/reset/presets/adjustable lighting/background color, and in-viewer glTF/FBX export buttons.

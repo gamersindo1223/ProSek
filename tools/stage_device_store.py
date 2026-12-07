@@ -1,38 +1,29 @@
-"""Assemble a minimal asset store for the viewer to push to a device.
+#!/usr/bin/env python3
+"""Assemble a minimal on-device asset store subset using config."""
 
-The full mirrored cache is 26 GB, which is far too much to copy onto an emulator
-just to watch one MV. This copies only the bundles a given song needs - stage,
-camera timeline, character timeline, dancer models, MV data, decoded audio and
-the catalogue - into `cache/device_store`, laid out exactly like the game's own
-cache so the viewer resolves them the same way it does on desktop.
+from __future__ import annotations
 
-Usage:
-    python tools/stage_device_store.py --ids 1
-    python tools/stage_device_store.py --playable
-"""
 import argparse
 import json
 import shutil
 import sys
 from pathlib import Path
 
-STORE = Path("cache/data")
-OUT = Path("cache/device_store")
-CATALOG = Path("viewer/ProSekViewer/Assets/StreamingAssets/prosek/songs.json")
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.core.config import GameConfig, load_game_config  # noqa: E402
 
 
-def load_manifest():
-    return json.load(open("catalog/bundle_manifest.json", encoding="utf-8"))["bundles"]
-
-
-def copy_bundle(manifest, name, copied, total):
+def copy_bundle(manifest: dict, name: str, store: Path, out: Path, copied: list[int], total: list[int]) -> int:
     entry = manifest.get(name)
     if entry is None:
         return 0
-    source = STORE / entry["cacheDirectoryName"] / entry["cacheFileName"]
+    source = store / entry["cacheDirectoryName"] / entry["cacheFileName"]
     if not source.is_file():
         return 0
-    target = OUT / entry["cacheDirectoryName"] / entry["cacheFileName"]
+    target = out / entry["cacheDirectoryName"] / entry["cacheFileName"]
     if target.is_file():
         return 0
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -43,74 +34,76 @@ def copy_bundle(manifest, name, copied, total):
     return size
 
 
-def bundles_for_song(manifest, song):
-    """Every bundle the viewer touches when it opens one MV."""
+def bundles_for_song(manifest: dict, song: dict, cfg: GameConfig) -> list[str]:
+    tmpl = cfg.raw["bundles"]["templates"]
+    sid = int(song["id"])
     names = [
-        "live_pv/model/stage/%04d" % song["stageId"],
-        "live_pv/mv_data/%04d" % song["id"],
-        "live_pv/timeline/%04d/camera" % song["id"],
-        "live_pv/timeline/%04d/character" % song["id"],
-        "live_pv/model/characterv2/face/common",
+        tmpl["stage"].format(stage_id=int(song["stageId"])),
+        tmpl["mv_data"].format(music_id=sid),
+        tmpl["timeline"].format(music_id=sid, kind="camera"),
+        tmpl["timeline"].format(music_id=sid, kind="character"),
+        tmpl["character_face_common"],
     ]
     for character_id in song.get("mvCharacters") or []:
-        prefix = "live_pv/model/characterv2/body/%d/" % character_id
-        face_prefix = "live_pv/model/characterv2/face/%d/" % character_id
-        for name in manifest:
-            if name.startswith(prefix) or name.startswith(face_prefix):
-                names.append(name)
+        body_prefix = f"live_pv/model/characterv2/body/{character_id}/"
+        face_prefix = f"live_pv/model/characterv2/face/{character_id}/"
+        for bname in manifest:
+            if bname.startswith(body_prefix) or bname.startswith(face_prefix):
+                names.append(bname)
     return names
 
 
-def main():
-    ap = argparse.ArgumentParser()
+def main(argv: list[str] | None = None) -> int:
+    cfg = load_game_config()
+    out_dir = cfg.root / "cache" / "device_store"
+    catalog_path = cfg.resolve_path(cfg.raw["paths"]["viewer_data_json"])
+
+    ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--ids", type=int, nargs="*", default=None)
     ap.add_argument("--playable", action="store_true")
     ap.add_argument("--clean", action="store_true")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
-    if args.clean and OUT.exists():
-        shutil.rmtree(OUT)
-    OUT.mkdir(parents=True, exist_ok=True)
+    if args.clean and out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    manifest = load_manifest()
-    songs = json.load(open(CATALOG, encoding="utf-8"))
-    songs = songs["songs"] if isinstance(songs, dict) else songs
+    manifest = json.loads(cfg.resolve_path(cfg.raw["paths"]["manifest_json"]).read_text(encoding="utf-8"))["bundles"]
+    songs_doc = json.loads(catalog_path.read_text(encoding="utf-8"))
+    songs = songs_doc["songs"] if isinstance(songs_doc, dict) else songs_doc
 
     if args.ids:
         wanted = [s for s in songs if s["id"] in set(args.ids)]
     elif args.playable:
         wanted = [s for s in songs if s.get("cameraCached")]
     else:
-        print("pass --ids or --playable")
-        return 2
+        ap.error("pass --ids or --playable")
 
     copied = [0]
     total = [0]
     audio_copied = 0
+    ext = cfg.raw["formats"]["audio"]["stream_extension"]
     for song in wanted:
-        for name in bundles_for_song(manifest, song):
-            copy_bundle(manifest, name, copied, total)
+        for bname in bundles_for_song(manifest, song, cfg):
+            copy_bundle(manifest, bname, cfg.store_root, out_dir, copied, total)
         for vocal in song.get("vocals") or []:
             suffix = vocal.get("assetbundleName")
             if not suffix:
                 continue
-            source = STORE / "audio" / ("%s.ogg" % suffix)
-            target = OUT / "audio" / source.name
+            source = cfg.store_root / "audio" / f"{suffix}{ext}"
+            target = out_dir / "audio" / source.name
             if source.is_file() and not target.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
                 audio_copied += 1
                 total[0] += target.stat().st_size
 
-    catalogue = OUT / "prosek" / "songs.json"
-    catalogue.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(CATALOG, catalogue)
-
-    print("songs staged: %d" % len(wanted))
-    print("bundles copied: %d, audio files: %d" % (copied[0], audio_copied))
-    print("total: %.1f MB -> %s" % (total[0] / 1048576.0, OUT))
+    dest_cat = out_dir / "prosek" / "songs.json"
+    dest_cat.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(catalog_path, dest_cat)
+    print(f"songs={len(wanted)} bundles={copied[0]} audio={audio_copied} total_mb={total[0] / 1048576.0:.1f}")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())

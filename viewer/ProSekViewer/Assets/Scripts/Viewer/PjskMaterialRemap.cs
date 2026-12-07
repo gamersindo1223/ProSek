@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
@@ -17,8 +18,7 @@ namespace ProSek.Viewer
         private static Shader _opaque;
         private static Shader _additive;
 
-        /// <summary>Global shader colour that scales stage albedo; see ProSek/Stage.</summary>
-        public const string AmbientProperty = "_Ambient";
+        public static string AmbientProperty => PjskGeneratedConfig.AmbientGlobalProperty;
 
         /// <summary>
         /// Stage brightness as a grey scale. Kept as a float for the editor tools
@@ -41,8 +41,8 @@ namespace ProSek.Viewer
             set => Shader.SetGlobalColor(AmbientProperty, value);
         }
 
-        public static Shader Opaque => _opaque != null ? _opaque : _opaque = Shader.Find("ProSek/Stage");
-        public static Shader Additive => _additive != null ? _additive : _additive = Shader.Find("ProSek/StageAdd");
+        public static Shader Opaque => _opaque != null ? _opaque : _opaque = Shader.Find(PjskGeneratedConfig.OpaqueSubstituteShader);
+        public static Shader Additive => _additive != null ? _additive : _additive = Shader.Find(PjskGeneratedConfig.AdditiveSubstituteShader);
 
         /// <summary>
         /// Give the substitute shader its default brightness. The shader multiplies
@@ -56,9 +56,9 @@ namespace ProSek.Viewer
             AmbientColor = Color.white;
         }
 
-        private static readonly string[] TextureProps = { "_MainTex", "_BaseMap", "_BaseColorMap" };
-        private static readonly string[] LightMapProps = { "_LightMapTex", "_LightMap", "_BakedLightMap" };
-        private static readonly string[] EmissionProps = { "_EmissionTex", "_EmissionMap" };
+        private static string[] TextureProps => PjskGeneratedConfig.AlbedoProperties;
+        private static string[] LightMapProps => PjskGeneratedConfig.LightmapProperties;
+        private static string[] EmissionProps => PjskGeneratedConfig.EmissionProperties;
 
         /// <summary>
         /// Swap every unsupported shader under <paramref name="root"/> for a substitute.
@@ -98,8 +98,30 @@ namespace ProSek.Viewer
 
         private static bool IsGameShader(string name)
         {
-            return name.StartsWith("Sekai/", StringComparison.Ordinal) ||
-                   name.StartsWith("Sandbox/", StringComparison.Ordinal);
+            foreach (string prefix in PjskGeneratedConfig.GameShaderPrefixes)
+            {
+                if (name.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool ContainsAnyToken(string text, string[] tokens)
+        {
+            if (string.IsNullOrEmpty(text) || tokens == null)
+            {
+                return false;
+            }
+            foreach (string token in tokens)
+            {
+                if (text.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private static Material Convert(Material source, bool? knownCharacter)
@@ -113,18 +135,12 @@ namespace ProSek.Viewer
             string mainName = main != null ? main.name : string.Empty;
 
             bool character = knownCharacter ?? (
-                sourceShader.IndexOf("Character", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                source.name.IndexOf("chr", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                mainName.StartsWith("tex_chr", StringComparison.OrdinalIgnoreCase));
+                ContainsAnyToken(sourceShader, PjskGeneratedConfig.CharacterTokens) ||
+                ContainsAnyToken(source.name, PjskGeneratedConfig.CharacterTokens) ||
+                ContainsAnyToken(mainName, PjskGeneratedConfig.CharacterTokens));
 
-            bool additive = sourceShader.EndsWith("Add", StringComparison.Ordinal) ||
-                            sourceShader.Contains("Additive") ||
-                            source.name.IndexOf("Add", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            // `mtl_chr_ehl_*` is the eye-highlight overlay: a black
-                            // texture with white sparkles. Opaque it paints the
-                            // iris black, which is why characters looked like they
-                            // had empty eyes. Additively the black vanishes.
-                            source.name.IndexOf("ehl", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool additive = ContainsAnyToken(sourceShader, PjskGeneratedConfig.AdditiveTokens) ||
+                            ContainsAnyToken(source.name, PjskGeneratedConfig.AdditiveTokens);
 
             // Layered face parts (eyes, lashes, brows, mouth) draw over the face
             // with a texture whose outside is transparent. Drawing them opaque
@@ -147,11 +163,7 @@ namespace ProSek.Viewer
                             (Mathf.Approximately(dstBlend, 1f) || Mathf.Approximately(dstBlend, 10f));
             additive = additive || glowCard;
 
-            bool faceOverlay = character && (
-                source.name.IndexOf("eye", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                source.name.IndexOf("lash", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                source.name.IndexOf("brow", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                source.name.IndexOf("mouth", StringComparison.OrdinalIgnoreCase) >= 0);
+            bool faceOverlay = character && ContainsAnyToken(source.name, PjskGeneratedConfig.FaceOverlayTokens);
 
             if (faceOverlay)
             {

@@ -1,0 +1,11 @@
+{
+  "chunk_counts": {
+    "@SFV": 3,
+    "CRID": 1
+  },
+  "elementary_bytes": 16,
+  "elementary_hex": "000001b32401481500000100000ffff8",
+  "file_size": 176,
+  "magic": "CRID",
+  "video_payload_chunks": 2
+}

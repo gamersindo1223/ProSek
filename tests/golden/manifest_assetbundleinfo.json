@@ -1,0 +1,23 @@
+{
+  "bundles": {
+    "live_pv/model/stage/0001": {
+      "bundleName": "live_pv/model/stage/0001",
+      "cacheDirectoryName": "f7b2",
+      "cacheFileName": "d0d0ab393aab59699993694818239d20",
+      "category": "LivePv",
+      "crc": 123456789,
+      "dependencies": [
+        "shader/common",
+        "shader/live"
+      ],
+      "fileSize": 4096,
+      "hash": "synth_hash_0001",
+      "isBuiltin": false,
+      "isRelocate": false,
+      "paths": [
+        "Assets/Stage/0001/stage.prefab"
+      ]
+    }
+  },
+  "version": "1.0.0-synth"
+}

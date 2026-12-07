@@ -4,6 +4,7 @@ using System.IO;
 using UnityEngine;
 using UnityEngine.Rendering;
 using ProSek.Core;
+using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
@@ -123,11 +124,11 @@ namespace ProSek.Viewer
                 {
                     if (asset is TextAsset text)
                     {
-                        if (text.name.EndsWith(".moc3", StringComparison.OrdinalIgnoreCase))
+                        if (text.name.EndsWith(PjskGeneratedConfig.Live2DMocExtension, StringComparison.OrdinalIgnoreCase))
                         {
                             mocAsset = text;
                         }
-                        else if (text.name.EndsWith(".model3", StringComparison.OrdinalIgnoreCase))
+                        else if (text.name.EndsWith(PjskGeneratedConfig.Live2DModelExtension, StringComparison.OrdinalIgnoreCase))
                         {
                             modelAsset = text;
                         }
@@ -164,10 +165,10 @@ namespace ProSek.Viewer
                 textures.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
                 _textures = OrderTextures(textures, model3);
 
-                _shader = Shader.Find("ProSek/Live2D");
+                _shader = Shader.Find(PjskGeneratedConfig.Live2DSubstituteShader);
                 if (_shader == null)
                 {
-                    _lastError = "shader ProSek/Live2D not found (not in Always Included Shaders?)";
+                    _lastError = $"shader {PjskGeneratedConfig.Live2DSubstituteShader} not found";
                     return false;
                 }
 

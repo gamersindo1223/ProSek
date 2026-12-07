@@ -1,132 +1,94 @@
 #!/usr/bin/env python3
-"""Extract a Project Sekai 2D MV from its USM TextAsset into a playable MP4.
-
-The game ships 2D MVs as `live/2dmode/{sekai_mv,original_mv}/{musicId}` bundles.
-Each holds one TextAsset named `<musicId>.usm`: a CRI USM container whose
-`@SFV` chunks carry MPEG-1/2 video frames with a 24-byte CRI frame header. The
-elementary stream is recovered by concatenating the payloads after that header;
-ffmpeg then transcodes it to H.264 MP4 for Unity's VideoPlayer.
-
-    extract_usm.py live/2dmode/original_mv/0018
-    extract_usm.py live/2dmode/sekai_mv/0006 --fps 30
-
-Output defaults to cache/data/video/<musicId>_<variant>.mp4, inside the asset
-store so a running viewer can find it through PjskStore.Root.
-"""
+"""Extract a Project Sekai 2D MV from its CRI USM TextAsset into H.264 MP4."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import io
-import os
-import struct
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
-sys.path.insert(0, str(HERE))
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-import pjsk_bundle  # noqa: E402
-
-FFMPEG = os.environ.get("PROSEK_FFMPEG", r"D:\coding-essentials\apps\ffmpeg\bin\ffmpeg.exe")
-DATA = ROOT / "cache" / "data"
-DEFAULT_OUT = DATA / "video"
+from src.core.config import GameConfig, load_game_config  # noqa: E402
+from src.game.pjsekai import BundleContainerCodec, CriUsmParser, resolve_store_file  # noqa: E402
 
 
-def md5_hex(text: str) -> str:
-    return hashlib.md5(text.encode("utf-8")).hexdigest()
+def _ffmpeg_bin(cfg: GameConfig) -> str:
+    override = cfg.env_get("PROSEK_FFMPEG")
+    if override:
+        return override
+    found = shutil.which("ffmpeg")
+    if not found:
+        raise FileNotFoundError("ffmpeg not found; set PROSEK_FFMPEG in .env or add ffmpeg to PATH")
+    return found
 
 
-def load_bundle(name: str, fallback: str = "2022.3.62f2"):
+def extract_usm_from_bundle(bundle_name: str, cfg: GameConfig) -> bytes:
     import UnityPy
-    UnityPy.config.FALLBACK_UNITY_VERSION = fallback
-    path = DATA / md5_hex(name.rsplit("/", 1)[0] if "/" in name else "")[:4] / md5_hex(name)
-    if not path.exists():
-        raise FileNotFoundError(f"bundle '{name}' is not in {DATA}")
-    return UnityPy.load(io.BytesIO(pjsk_bundle.decrypt_bytes(path.read_bytes())))
 
-
-def usm_bytes(env) -> bytes:
+    UnityPy.config.FALLBACK_UNITY_VERSION = str(cfg.raw["game"]["unity_version"])
+    path = resolve_store_file(bundle_name, cfg)
+    dec = BundleContainerCodec(cfg).decrypt_bytes(path.read_bytes(), source=path)
+    env = UnityPy.load(io.BytesIO(dec))
     for obj in env.objects:
         if obj.type.name != "TextAsset":
             continue
         text = obj.read()
         if (text.m_Name or "").lower().endswith(".usm"):
             return text.m_Script.encode("utf-8", "surrogateescape")
-    raise ValueError("bundle holds no .usm TextAsset")
+    raise ValueError(f"Bundle {bundle_name!r} ({path}) contains no .usm TextAsset")
 
 
-def elementary_stream(usm: bytes) -> bytes:
-    """Collect the MPEG frames from the @SFV chunks of a CRID container."""
-    out = bytearray()
-    pos = usm.find(b"CRID")
-    if pos < 0:
-        raise ValueError("not a CRID/USM file")
-    header_size = struct.unpack_from(">I", usm, pos + 4)[0]
-    pos += header_size
-    while True:
-        found = usm.find(b"@SFV", pos)
-        if found < 0:
-            break
-        pos = found + 4
-        size = struct.unpack_from(">I", usm, pos)[0]
-        pos += 4
-        if size < 24:
-            continue
-        payload = usm[pos:pos + size]
-        pos += size
-        # Stream-description chunks carry a table rather than a frame; real
-        # frames begin with 00 00 01 followed by an MPEG start code.
-        if payload[24:27] != b"\x00\x00\x01":
-            continue
-        code = payload[27]
-        if code in (0xB3, 0xB8, 0x00, 0x01, 0x02, 0x03, 0xB2, 0xB5):
-            out += payload[24:]
-    if not out:
-        raise ValueError("no MPEG frames found in @SFV chunks")
-    return bytes(out)
-
-
-def transcode(es: bytes, out: Path, fps: int) -> tuple[bool, str]:
+def transcode_mpeg_es(es: bytes, out_mp4: Path, fps: int, cfg: GameConfig) -> None:
+    ffmpeg = _ffmpeg_bin(cfg)
     with tempfile.NamedTemporaryFile(suffix=".m2v", delete=False) as tmp:
         tmp.write(es)
         raw = Path(tmp.name)
     try:
-        cmd = [FFMPEG, "-y", "-v", "error", "-f", "mpegvideo", "-r", str(fps),
-               "-i", str(raw), "-c:v", "libx264", "-pix_fmt", "yuv420p",
-               "-crf", "22", str(out)]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-        return proc.returncode == 0, proc.stderr.strip()
+        out_mp4.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            ffmpeg, "-y", "-v", "error", "-f", "mpegvideo", "-r", str(fps),
+            "-i", str(raw), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "22", str(out_mp4),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg transcode failed: {proc.stderr.strip()}")
     finally:
         raw.unlink(missing_ok=True)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("bundles", nargs="+", help="live/2dmode/... bundle names")
-    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    ap.add_argument("--fps", type=int, default=30)
-    args = ap.parse_args(argv)
-    args.out.mkdir(parents=True, exist_ok=True)
+    cfg = load_game_config()
+    vcfg = cfg.raw["formats"]["video_2d_mv"]
+    default_out = cfg.store_root / "video"
 
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("bundles", nargs="+", help="2D MV bundle names")
+    ap.add_argument("--out", type=Path, default=default_out)
+    ap.add_argument("--fps", type=int, default=int(vcfg["default_fps"]))
+    args = ap.parse_args(argv)
+
+    parser = CriUsmParser(cfg)
+    failures = 0
     for name in args.bundles:
         try:
-            env = load_bundle(name)
-            es = elementary_stream(usm_bytes(env))
+            usm_raw = extract_usm_from_bundle(name, cfg)
+            meta, es = parser.parse_usm(usm_raw, source=name)
             parts = name.split("/")
-            music = parts[-1]
-            variant = parts[-2]
-            dest = args.out / f"{music}_{variant}.mp4"
-            ok, err = transcode(es, dest, args.fps)
-            print(f"{'OK' if ok else 'FAIL'} {name} -> {dest} "
-                  f"es={len(es)} mp4={dest.stat().st_size if dest.exists() else 0} {err}", flush=True)
-        except Exception as e:  # noqa: BLE001 - report per-bundle failures
-            print(f"FAIL {name}: {e}", flush=True)
-    return 0
+            ext = vcfg["output_extension"]
+            dest = args.out / f"{parts[-1]}_{parts[-2]}{ext}"
+            transcode_mpeg_es(es, dest, args.fps, cfg)
+            print(f"OK {name} -> {dest} frames={meta['video_payload_chunks']} mp4={dest.stat().st_size}")
+        except Exception as exc:
+            failures += 1
+            print(f"ERROR [{name}]: {exc}", file=sys.stderr)
+    return 0 if failures == 0 else 1
 
 
 if __name__ == "__main__":

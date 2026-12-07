@@ -2,75 +2,119 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using ProSek.Generated;
 
 namespace ProSek.Core
 {
     /// <summary>
-    /// The container obfuscation Project Sekai applies to every asset bundle.
-    ///
-    /// A stored file is a 4-byte little-endian header (always 16 in the 7.1.0
-    /// store) followed by the UnityFS payload. The first 128 bytes of that
-    /// payload are XORed with 0xFF on the 5 of every 8 bytes (indices where
-    /// <c>i % 8 &lt; 5</c>). The game implements this as <c>CP.InvertedBytesAB</c>
-    /// (RVA 0x5DC6EE0), called from <c>CP.AssetBundleStream.Read</c>.
+    /// Container obfuscation codec driven by <see cref="PjskGeneratedConfig"/>.
     /// </summary>
     public static class PjskCrypto
     {
-        /// <summary>Number of leading payload bytes that are obfuscated.</summary>
-        public const int ObfuscatedPrefix = 128;
+        public static int ObfuscatedPrefix => PjskGeneratedConfig.CryptBufferSize;
+        public static int SizePrefix => PjskGeneratedConfig.CryptHeaderSize;
+        public static int HeaderValue => PjskGeneratedConfig.CryptInverseBitOn;
+        public static int PlainHeaderValue => PjskGeneratedConfig.CryptInverseBitOff;
 
-        /// <summary>Length of the header that precedes the payload.</summary>
-        public const int SizePrefix = 4;
+        private static readonly byte[] Magic = Encoding.ASCII.GetBytes(PjskGeneratedConfig.InnerBundleMagic);
 
-        /// <summary>The header value observed on every bundle in the store.</summary>
-        public const int HeaderValue = 16;
-
-        private static readonly byte[] Magic = { (byte)'U', (byte)'n', (byte)'i', (byte)'t', (byte)'y', (byte)'F', (byte)'S' };
-
-        /// <summary>Apply the XOR mask in place. The transform is its own inverse.</summary>
         public static void InvertObfuscation(Span<byte> payload, int offset, int count)
         {
             int limit = Math.Min(count, ObfuscatedPrefix);
+            int group = PjskGeneratedConfig.XorGroupSize;
+            int active = PjskGeneratedConfig.XorGroupActive;
+            byte mask = PjskGeneratedConfig.XorMask;
             for (int i = 0; i < limit; i++)
             {
-                if (i % 8 < 5)
+                if ((i % group) < active)
                 {
-                    payload[offset + i] ^= 0xFF;
+                    payload[offset + i] ^= mask;
                 }
             }
         }
 
-        /// <summary>
-        /// Strip the header and de-obfuscate a stored bundle, returning a
-        /// UnityFS payload ready for <c>AssetBundle.LoadFromMemory</c>.
-        /// </summary>
-        public static byte[] Decrypt(byte[] stored)
+        public static byte[] Decrypt(byte[] stored, string source = "<memory>")
         {
             if (stored == null || stored.Length <= SizePrefix)
             {
-                throw new InvalidDataException("stored bundle is too small to contain a payload");
+                throw new InvalidDataException($"[{source}@0x0] stored bundle too small ({stored?.Length ?? 0} <= {SizePrefix})");
+            }
+
+            if (StartsWithMagic(stored, 0))
+            {
+                var copy = new byte[stored.Length];
+                Buffer.BlockCopy(stored, 0, copy, 0, stored.Length);
+                return copy;
+            }
+
+            int flags = BitConverter.ToInt32(stored, 0);
+            if (flags != HeaderValue && flags != PlainHeaderValue)
+            {
+                throw new InvalidDataException(
+                    $"[{source}@0x0] unexpected crypt_flags 0x{flags:X8} (expected 0x{HeaderValue:X8} or 0x{PlainHeaderValue:X8})");
             }
 
             int available = stored.Length - SizePrefix;
             var payload = new byte[available];
             Buffer.BlockCopy(stored, SizePrefix, payload, 0, available);
-            InvertObfuscation(payload, 0, payload.Length);
-
-            // The header value is not a length (it is a constant 16 on every
-            // bundle in the store), so the payload magic is the real check that
-            // this file is what the caller thinks it is.
-            for (int i = 0; i < Magic.Length; i++)
+            if (flags == HeaderValue)
             {
-                if (payload[i] != Magic[i])
-                {
-                    throw new InvalidDataException(
-                        $"stored bundle does not decode to a UnityFS payload (header 0x{BitConverter.ToInt32(stored, 0):x8})");
-                }
+                InvertObfuscation(payload, 0, payload.Length);
+            }
+
+            if (!StartsWithMagic(payload, 0))
+            {
+                throw new InvalidDataException(
+                    $"[{source}@0x{SizePrefix:X}] bundle payload does not start with '{PjskGeneratedConfig.InnerBundleMagic}'");
             }
             return payload;
         }
 
-        /// <summary>Reverse of <see cref="Decrypt"/>, for round-trip tests and patching.</summary>
+        public static byte[] DecryptStream(Stream stream, string source = "<stream>")
+        {
+            long totalLen = stream.Length - stream.Position;
+            if (totalLen <= SizePrefix)
+            {
+                throw new InvalidDataException($"[{source}@0x0] stream too small ({totalLen} <= {SizePrefix})");
+            }
+
+            byte[] headerBuf = new byte[SizePrefix];
+            ReadExact(stream, headerBuf, 0, SizePrefix);
+            int flags = BitConverter.ToInt32(headerBuf, 0);
+
+            if (flags != HeaderValue && flags != PlainHeaderValue)
+            {
+                throw new InvalidDataException(
+                    $"[{source}@0x0] unexpected crypt_flags 0x{flags:X8} (expected 0x{HeaderValue:X8} or 0x{PlainHeaderValue:X8})");
+            }
+
+            int payloadLen = checked((int)(totalLen - SizePrefix));
+            byte[] payload = new byte[payloadLen];
+            int chunk = PjskGeneratedConfig.StreamChunkBytes;
+            int offset = 0;
+            while (offset < payloadLen)
+            {
+                int toRead = Math.Min(chunk, payloadLen - offset);
+                int got = stream.Read(payload, offset, toRead);
+                if (got <= 0)
+                {
+                    throw new EndOfStreamException($"[{source}@0x{SizePrefix + offset:X}] unexpected EOF");
+                }
+                offset += got;
+            }
+
+            if (flags == HeaderValue)
+            {
+                InvertObfuscation(payload, 0, payload.Length);
+            }
+            if (!StartsWithMagic(payload, 0))
+            {
+                throw new InvalidDataException(
+                    $"[{source}@0x{SizePrefix:X}] bundle payload does not start with '{PjskGeneratedConfig.InnerBundleMagic}'");
+            }
+            return payload;
+        }
+
         public static byte[] Encrypt(byte[] payload)
         {
             var stored = new byte[payload.Length + SizePrefix];
@@ -78,6 +122,36 @@ namespace ProSek.Core
             Buffer.BlockCopy(payload, 0, stored, SizePrefix, payload.Length);
             InvertObfuscation(stored, SizePrefix, payload.Length);
             return stored;
+        }
+
+        private static void ReadExact(Stream s, byte[] buf, int offset, int count)
+        {
+            int read = 0;
+            while (read < count)
+            {
+                int n = s.Read(buf, offset + read, count - read);
+                if (n <= 0)
+                {
+                    throw new EndOfStreamException("unexpected end of stream");
+                }
+                read += n;
+            }
+        }
+
+        private static bool StartsWithMagic(byte[] data, int offset)
+        {
+            if (data.Length - offset < Magic.Length)
+            {
+                return false;
+            }
+            for (int i = 0; i < Magic.Length; i++)
+            {
+                if (data[offset + i] != Magic[i])
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         public static byte[] Md5(byte[] data)
@@ -88,7 +162,6 @@ namespace ProSek.Core
             }
         }
 
-        /// <summary>Lower-case hex MD5, the form used throughout the store layout.</summary>
         public static string Md5Hex(string text)
         {
             byte[] hash = Md5(Encoding.UTF8.GetBytes(text));
