@@ -319,6 +319,11 @@ namespace ProSek.Viewer
             _lastError = null;
             if (entry != null && entry.cached)
             {
+                if (!Application.isMobilePlatform && entry.type == "audio")
+                {
+                    _inspectedObjects = new[] { "CRI ACB audio bundle (click Decode & Play Audio)" };
+                    return;
+                }
                 StartCoroutine(InspectBundleAsync(entry.name));
             }
         }
@@ -492,6 +497,7 @@ namespace ProSek.Viewer
             _lastError = null;
 
             string suffix = explicitSuffix ?? bundleName.Substring(bundleName.LastIndexOf('/') + 1);
+            string cacheKey = explicitSuffix ?? bundleName;
             string oggPath = PjskAudio.PathFor(_store, suffix);
             // Also check main cache/data/audio if desktop store is active
             string repo = PjskStore.FindRepoRoot();
@@ -501,45 +507,43 @@ namespace ProSek.Viewer
 
             string chosenFile = File.Exists(oggPath) ? oggPath : (altOgg != null && File.Exists(altOgg) ? altOgg : null);
             AudioType audioType = AudioType.OGGVORBIS;
+            string decodeErr = null;
 
-            if (chosenFile == null && !Application.isMobilePlatform && !string.IsNullOrEmpty(repo))
+            if (chosenFile == null)
             {
-                // Decode ACB -> WAV on-demand in background via vgmstream-cli if available
-                string vgm = Path.Combine(repo, "tools", "bin", "vgmstream", "vgmstream-cli.exe");
-                if (File.Exists(vgm) && _store.Exists(bundleName))
+                string wavCache = PjskAudio.CachedWavPathFor(cacheKey);
+                if (File.Exists(wavCache) && new FileInfo(wavCache).Length > 1024)
                 {
-                    AssetBundle ab = null;
-                    yield return _loader.LoadAsync(bundleName, b => ab = b, e => _lastError = e, () => _cancelRequested);
-                    if (ab != null)
+                    chosenFile = wavCache;
+                    audioType = AudioType.WAV;
+                }
+                else if (!Application.isMobilePlatform && !string.IsNullOrEmpty(repo) && _store != null)
+                {
+                    bool hasSource = explicitSuffix != null
+                        ? (_store.Exists(PjskPaths.MusicLong(explicitSuffix)) || _store.Exists(PjskPaths.MusicShort(explicitSuffix)))
+                        : _store.Exists(bundleName);
+                    if (hasSource)
                     {
-                        TextAsset[] texts = ab.LoadAllAssets<TextAsset>();
-                        if (texts.Length > 0)
+                        bool ok = false;
+                        string flag = explicitSuffix != null ? "--bundle-suffix" : "--bundle-name";
+                        string argVal = explicitSuffix ?? bundleName;
+                        Task decodeTask = Task.Run(() =>
                         {
-                            byte[] acbBytes = texts[0].bytes;
-                            string wavOut = Path.Combine(Application.temporaryCachePath, suffix + ".wav");
-                            string acbTmp = Path.Combine(Application.temporaryCachePath, suffix + ".acb");
-                            File.WriteAllBytes(acbTmp, acbBytes);
-                            Task decodeTask = Task.Run(() =>
-                            {
-                                var psi = new ProcessStartInfo(vgm, $"-o \"{wavOut}\" \"{acbTmp}\"")
-                                {
-                                    CreateNoWindow = true,
-                                    UseShellExecute = false,
-                                };
-                                using (Process p = Process.Start(psi))
-                                {
-                                    p?.WaitForExit(30000);
-                                }
-                            });
-                            while (!decodeTask.IsCompleted)
-                            {
-                                yield return null;
-                            }
-                            if (File.Exists(wavOut))
-                            {
-                                chosenFile = wavOut;
-                                audioType = AudioType.WAV;
-                            }
+                            ok = PjskAudio.DecodeToWavBlocking(repo, flag, argVal, wavCache, out decodeErr);
+                        });
+                        while (!decodeTask.IsCompleted)
+                        {
+                            yield return null;
+                        }
+                        if (_cancelRequested)
+                        {
+                            _busy = false;
+                            yield break;
+                        }
+                        if (ok && File.Exists(wavCache) && new FileInfo(wavCache).Length > 1024)
+                        {
+                            chosenFile = wavCache;
+                            audioType = AudioType.WAV;
                         }
                     }
                 }
@@ -548,7 +552,9 @@ namespace ProSek.Viewer
             if (chosenFile == null)
             {
                 _busy = false;
-                _lastError = $"No decoded audio for '{bundleName}'; run tools/decode_audio.py --bundle-suffix {suffix}";
+                _lastError = string.IsNullOrEmpty(decodeErr)
+                    ? $"No decoded audio for '{bundleName}'"
+                    : $"Audio decode failed: {decodeErr}";
                 yield break;
             }
 

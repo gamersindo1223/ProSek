@@ -107,8 +107,8 @@ namespace ProSek.Viewer
         private float _pitch = 10f;
         private float _distance = 18f;
         private Vector3 _pivot = new Vector3(0f, 1.5f, 0f);
-        private float _lightYaw = -35f;
-        private float _lightPitch = 48f;
+        private float _lightYaw = 155f;
+        private float _lightPitch = 32f;
         private float _lightIntensity = 1.1f;
         private float _ambientLevel = 1f;
         private Color _bgColor = new Color(0.05f, 0.06f, 0.09f);
@@ -1115,17 +1115,42 @@ namespace ProSek.Viewer
             {
                 _selectedVocalIdx = Mathf.Clamp(_selectedVocalIdx, 0, _selected.vocals.Length - 1);
                 VocalInfo v = _selected.vocals[_selectedVocalIdx];
+                bool vocalChanged = false;
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("<", GUILayout.Width(26)))
                 {
                     _selectedVocalIdx = (_selectedVocalIdx - 1 + _selected.vocals.Length) % _selected.vocals.Length;
+                    vocalChanged = true;
                 }
                 GUILayout.Label($"Vocal {_selectedVocalIdx + 1}/{_selected.vocals.Length}: {v.type} ({v.assetbundleName})");
                 if (GUILayout.Button(">", GUILayout.Width(26)))
                 {
                     _selectedVocalIdx = (_selectedVocalIdx + 1) % _selected.vocals.Length;
+                    vocalChanged = true;
                 }
                 GUILayout.EndHorizontal();
+
+                if (vocalChanged)
+                {
+                    SongInfo activeSong = _selected;
+                    if (_player != null && _player.IsLoaded)
+                    {
+                        float t = (float)_player.CameraTime;
+                        bool playing = _player.IsPlaying;
+                        _deferred = () => LoadAudioFor(activeSong, 6f, playing, true, t);
+                    }
+                    else if (_video != null && _video.IsPlaying)
+                    {
+                        float t = (float)_video.Time;
+                        _deferred = () => LoadAudioFor(activeSong, 0f, true, false, t);
+                    }
+                    else if (_audioOnlyMode)
+                    {
+                        float t = _audio != null && _audio.IsReady ? _audio.Time : 0f;
+                        bool playing = _audio == null || _audio.IsPlaying || _audio.IsDecoding;
+                        _deferred = () => LoadAudioFor(activeSong, 0f, playing, false, t);
+                    }
+                }
             }
 
             // Stage selector for 3D MV playback
@@ -1141,19 +1166,29 @@ namespace ProSek.Viewer
                     }
                 }
                 StageInfo curSt = _cachedStages[curStageIdx];
+                bool stageChanged = false;
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("<", GUILayout.Width(26)))
                 {
                     curStageIdx = (curStageIdx - 1 + _cachedStages.Count) % _cachedStages.Count;
                     _selectedStageOverrideId = _cachedStages[curStageIdx].id;
+                    stageChanged = true;
                 }
                 GUILayout.Label($"Stage: {curSt.id:0000} {curSt.name}");
                 if (GUILayout.Button(">", GUILayout.Width(26)))
                 {
                     curStageIdx = (curStageIdx + 1) % _cachedStages.Count;
                     _selectedStageOverrideId = _cachedStages[curStageIdx].id;
+                    stageChanged = true;
                 }
                 GUILayout.EndHorizontal();
+
+                if (stageChanged && _player != null && _player.IsLoaded)
+                {
+                    SongInfo activeSong = _selected;
+                    int nextStageId = _selectedStageOverrideId;
+                    _deferred = () => HotSwapStage(activeSong, nextStageId);
+                }
             }
 
             if (_player != null && _player.IsLoaded)
@@ -1179,7 +1214,11 @@ namespace ProSek.Viewer
 
                 if (_selected.audioCached)
                 {
-                    if (_audioOnlyMode && _audio != null && _audio.IsReady)
+                    if (_audioOnlyMode && _audio != null && _audio.IsDecoding)
+                    {
+                        GUILayout.Label("Decoding song audio...");
+                    }
+                    else if (_audioOnlyMode && _audio != null && _audio.IsReady)
                     {
                         GUILayout.BeginHorizontal();
                         if (GUILayout.Button(_audio.IsPlaying ? "Pause Audio" : "Resume Audio"))
@@ -1199,6 +1238,10 @@ namespace ProSek.Viewer
                     else if (GUILayout.Button("Play Song Audio"))
                     {
                         _deferred = PlayAudioOnly;
+                    }
+                    if (_audioOnlyMode && _audio != null && !string.IsNullOrEmpty(_audio.LastError))
+                    {
+                        GUILayout.Label(_audio.LastError);
                     }
                 }
             }
@@ -1615,6 +1658,23 @@ namespace ProSek.Viewer
             _status = $"{_selected.title}: stage {stageToUse:0000}, {dancers} dancer(s)";
         }
 
+        private void HotSwapStage(SongInfo song, int stageId)
+        {
+            if (_player == null || !_player.IsLoaded || song == null)
+            {
+                return;
+            }
+            float curTime = (float)_player.CameraTime;
+            _player.LoadStage(stageId);
+            _player.LoadStageAccessories(song.id);
+            _player.PlayStageClips(song.id);
+            _player.LoadEffectTimeline(song.id);
+            _player.LoadLightTimeline(song.id);
+            _player.SampleCamera(curTime);
+            int dancerCount = _dancers != null ? _dancers.DancerCount : 0;
+            _status = $"{song.title}: stage {stageId:0000}, {dancerCount} dancer(s)";
+        }
+
         private void PlayAudioOnly()
         {
             if (_selected == null) return;
@@ -1624,7 +1684,12 @@ namespace ProSek.Viewer
             _status = "Playing audio: " + _selected.title;
         }
 
-        private void LoadAudioFor(SongInfo song, float offset, bool playImmediately, bool attachToPlayer)
+        private void LoadAudioFor(
+            SongInfo song,
+            float offset,
+            bool playImmediately,
+            bool attachToPlayer,
+            float startTime = 0f)
         {
             if (_audio == null)
             {
@@ -1645,7 +1710,7 @@ namespace ProSek.Viewer
                 _status = song.title + ": no vocal bundle for this song";
                 return;
             }
-            StartCoroutine(_audio.LoadCoroutine(_store, _loader, suffix, playImmediately));
+            StartCoroutine(_audio.LoadCoroutine(_store, _loader, suffix, playImmediately, startTime));
         }
 
         private void Play2DMV(string variant)

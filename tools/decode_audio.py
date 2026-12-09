@@ -6,11 +6,15 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import warnings
 from pathlib import Path
+
+warnings.filterwarnings("ignore")
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -91,18 +95,59 @@ def decode_one(bundle_suffix: str, cfg: GameConfig, *, force: bool = False) -> t
     return "ok", target.stat().st_size
 
 
+def decode_bundle_to_wav_file(bundle_name: str, wav_out: Path, cfg: GameConfig, *, force: bool = False) -> tuple[str, int]:
+    """Extract CRI ACB from an explicit bundle name and decode directly to PCM WAV."""
+    if wav_out.is_file() and wav_out.stat().st_size > 1024 and not force:
+        return "cached", wav_out.stat().st_size
+
+    raw_acb = extract_acb_bytes(bundle_name, cfg)
+    wav_out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_wav = wav_out.with_name(f"{wav_out.stem}.{os.getpid()}.tmp.wav")
+    try:
+        decode_acb_to_wav(raw_acb, tmp_wav, cfg)
+        tmp_wav.replace(wav_out)
+    finally:
+        tmp_wav.unlink(missing_ok=True)
+    return "ok", wav_out.stat().st_size
+
+
+def decode_to_wav_file(bundle_suffix: str, wav_out: Path, cfg: GameConfig, *, force: bool = False) -> tuple[str, int]:
+    """Extract CRI ACB from `music/long/` (or `music/short/`) and decode directly to PCM WAV."""
+    if wav_out.is_file() and wav_out.stat().st_size > 1024 and not force:
+        return "cached", wav_out.stat().st_size
+
+    tmpl_long = cfg.raw["bundles"]["templates"]["music_long"]
+    tmpl_short = cfg.raw["bundles"]["templates"]["music_short"]
+    bundle_name = tmpl_long.format(assetbundle_name=bundle_suffix)
+    if not resolve_store_file(bundle_name, cfg).is_file():
+        bundle_name = tmpl_short.format(assetbundle_name=bundle_suffix)
+    return decode_bundle_to_wav_file(bundle_name, wav_out, cfg, force=force)
+
+
 def main(argv: list[str] | None = None) -> int:
     cfg = load_game_config()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--id", type=int, default=None)
     ap.add_argument("--bundle-suffix", default=None, help="direct vocal assetbundleName such as 0001_01")
+    ap.add_argument("--bundle-name", default=None, help="explicit logical bundle name such as music/long/0001_01 or sound/...")
+    ap.add_argument("--wav-out", type=Path, default=None, help="decode directly to a WAV file (skips Ogg re-encode)")
     ap.add_argument("--playable", action="store_true")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
 
+    if args.bundle_name:
+        if args.wav_out is None:
+            ap.error("--bundle-name requires --wav-out")
+        status, size = decode_bundle_to_wav_file(args.bundle_name, args.wav_out, cfg, force=args.force)
+        print(f"{args.bundle_name}: {status} ({size} bytes)")
+        return 0
+
     if args.bundle_suffix:
-        status, size = decode_one(args.bundle_suffix, cfg, force=args.force)
+        if args.wav_out is not None:
+            status, size = decode_to_wav_file(args.bundle_suffix, args.wav_out, cfg, force=args.force)
+        else:
+            status, size = decode_one(args.bundle_suffix, cfg, force=args.force)
         print(f"{args.bundle_suffix}: {status} ({size} bytes)")
         return 0
 

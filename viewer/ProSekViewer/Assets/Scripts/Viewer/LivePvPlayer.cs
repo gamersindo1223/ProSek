@@ -78,6 +78,9 @@ namespace ProSek.Viewer
         private PlayableGraph _lightGraph;
         private readonly List<GameObject> _lightRigs = new List<GameObject>();
         private Sekai.SekaiAmbientLight _ambientLight;
+        private Sekai.SekaiDirectionalLight _dirLight;
+        private Sekai.Core.SekaiCharacterAmbientLight _charAmbientLight;
+        private Sekai.Core.SekaiCharacterRimLight _charRimLight;
         private readonly List<AnimationClipPlayable> _lightPlayables = new List<AnimationClipPlayable>();
         private readonly List<AnimationClip> _lightClips = new List<AnimationClip>();
         private AnimationClip _ambientClip;
@@ -303,9 +306,13 @@ namespace ProSek.Viewer
             _effectClips.Clear();
             _effectReport = "none";
             _ambientClip = null;
+            _ambientLight = null;
+            _dirLight = null;
+            _charAmbientLight = null;
+            _charRimLight = null;
             _lightClips.Clear();
             _lightReport = "none";
-            PjskMaterialRemap.AmbientColor = Color.white;
+            PjskMaterialRemap.ResetLightingGlobals();
         }
 
         /// <summary>
@@ -637,6 +644,9 @@ namespace ProSek.Viewer
             _lightRigs.Clear();
             _lightPlayables.Clear();
             _ambientLight = null;
+            _dirLight = null;
+            _charAmbientLight = null;
+            _charRimLight = null;
 
             _lightGraph = PlayableGraph.Create("ProSekLight");
             _lightGraph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
@@ -650,9 +660,9 @@ namespace ProSek.Viewer
                 animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
 
                 Sekai.SekaiAmbientLight ambient = rig.AddComponent<Sekai.SekaiAmbientLight>();
-                rig.AddComponent<Sekai.SekaiDirectionalLight>();
-                rig.AddComponent<Sekai.Core.SekaiCharacterAmbientLight>();
-                rig.AddComponent<Sekai.Core.SekaiCharacterRimLight>();
+                Sekai.SekaiDirectionalLight dir = rig.AddComponent<Sekai.SekaiDirectionalLight>();
+                Sekai.Core.SekaiCharacterAmbientLight charAmb = rig.AddComponent<Sekai.Core.SekaiCharacterAmbientLight>();
+                Sekai.Core.SekaiCharacterRimLight charRim = rig.AddComponent<Sekai.Core.SekaiCharacterRimLight>();
 
                 AnimationClipPlayable playable = AnimationClipPlayable.Create(_lightGraph, clip);
                 playable.SetApplyFootIK(false);
@@ -663,6 +673,20 @@ namespace ProSek.Viewer
                 if (clip == _ambientClip)
                 {
                     _ambientLight = ambient;
+                }
+                else if (_dirLight == null && clip.name.StartsWith("directional", StringComparison.OrdinalIgnoreCase))
+                {
+                    _dirLight = dir;
+                }
+                else if (_charAmbientLight == null && clip.name.StartsWith("character_ambient", StringComparison.OrdinalIgnoreCase))
+                {
+                    _charAmbientLight = charAmb;
+                }
+                else if (_charRimLight == null &&
+                         (clip.name.StartsWith("character_rim", StringComparison.OrdinalIgnoreCase) ||
+                          clip.name.StartsWith("rim", StringComparison.OrdinalIgnoreCase)))
+                {
+                    _charRimLight = charRim;
                 }
             }
             _lightGraph.Play();
@@ -712,31 +736,57 @@ namespace ProSek.Viewer
             _lightGraph.Evaluate(0f);
         }
 
-        /// <summary>Sample the light clips at the shared clock and apply the ambient colour.</summary>
+        /// <summary>Sample the light clips at the shared clock and apply stage + character light globals.</summary>
         private void SampleLights(float time)
         {
-            if (_lightRig == null || _ambientClip == null)
+            if (_lightRig == null || _lightPlayables.Count == 0)
             {
                 return;
             }
             ApplyLightTime(time);
 
-            Color colour = _ambientLight.ambientColor;
-            float intensity = Mathf.Clamp01(_ambientLight.intensity);
-
-            // The game adds this colour on top of the baked lighting; the substitute
-            // shader multiplies by it. The authored colours are saturated and often
-            // dark, and a straight multiply would either black the stage out or push
-            // whole channels past white, so only a trace of the hue is mixed in and
-            // the brightness follows the authored intensity.
-            Color ambient = Color.Lerp(Color.white, colour, 0.15f) * Mathf.Lerp(0.92f, 1.06f, intensity);
-            PjskMaterialRemap.AmbientColor = ambient;
-
-            if (_lightLogAt < 0f || Mathf.Abs(time - _lightLogAt) > 10f)
+            if (_ambientLight != null)
             {
-                _lightLogAt = time;
-                Debug.Log($"[ProSek] light t={time:F1} ambient {colour.r:F2},{colour.g:F2},{colour.b:F2} " +
-                          $"intensity {intensity:F2} glow {_ambientLight.glowIntensity:F2} -> {ambient.r:F2},{ambient.g:F2},{ambient.b:F2}");
+                Color colour = _ambientLight.ambientColor;
+                float intensity = Mathf.Clamp01(_ambientLight.intensity);
+                Color ambient = Color.Lerp(Color.white, colour, 0.15f) * Mathf.Lerp(0.92f, 1.06f, intensity);
+                PjskMaterialRemap.AmbientColor = ambient;
+
+                if (_lightLogAt < 0f || Mathf.Abs(time - _lightLogAt) > 10f)
+                {
+                    _lightLogAt = time;
+                    Debug.Log($"[ProSek] light t={time:F1} ambient {colour.r:F2},{colour.g:F2},{colour.b:F2} " +
+                              $"intensity {intensity:F2} glow {_ambientLight.glowIntensity:F2} -> {ambient.r:F2},{ambient.g:F2},{ambient.b:F2}");
+                }
+            }
+
+            if (_charAmbientLight != null)
+            {
+                Color c = _charAmbientLight.ambientColor;
+                float ci = Mathf.Clamp(_charAmbientLight.intensity, 0.5f, 1.4f);
+                Color safeCharAmb = Color.Lerp(Color.white, c, 0.22f) * Mathf.Lerp(0.92f, 1.08f, Mathf.Clamp01(ci));
+                safeCharAmb.a = 1f;
+                PjskMaterialRemap.CharAmbientColor = safeCharAmb;
+            }
+
+            if (_charRimLight != null)
+            {
+                Color rim = _charRimLight.rimColor;
+                float em = Mathf.Clamp(_charRimLight.emission, 0.25f, 1.5f);
+                Color safeRim = Color.Lerp(Color.white, rim, 0.65f);
+                safeRim.a = Mathf.Clamp(0.45f * em, 0.25f, 0.95f);
+                PjskMaterialRemap.CharRimColor = safeRim;
+            }
+
+            if (_dirLight != null)
+            {
+                Color sh = _dirLight.shadowColor;
+                if (sh.maxColorComponent > 0.05f)
+                {
+                    Color safeSh = Color.Lerp(Color.white, sh, 0.35f);
+                    safeSh.a = 1f;
+                    PjskMaterialRemap.CharShadowTint = safeSh;
+                }
             }
         }
 

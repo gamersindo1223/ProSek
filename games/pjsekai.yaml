@@ -181,6 +181,7 @@ shaders:
     opaque: ProSek/Stage
     transparent: ProSek/StageTransparent
     additive: ProSek/StageAdd
+    character: ProSek/CharacterToon
     live2d: ProSek/Live2D
   game_prefixes:
     - "Sekai/"
@@ -189,10 +190,15 @@ shaders:
     - "Hidden/InternalErrorShader"
     - "Unlit/RuleTransition"
   albedo_properties: ["_MainTex", "_BaseMap", "_BaseColorMap", "_ColorMap"]
+  shadow_properties: ["_ShadowTex", "_1st_ShadeMap"]
+  value_properties: ["_ValueTex", "_MaskTex"]
+  color_map_properties: ["_ColorTex"]
+  sub_tex_properties: ["_SubTex"]
   lightmap_properties: ["_LightMapTex", "_LightMap", "_BakedLightMap"]
   emission_properties: ["_EmissionTex", "_EmissionMap"]
   ambient_global: "_Ambient"
   face_overlay_tokens: ["eye", "lash", "brow", "mouth"]
+  brightness_tokens: ["Brightness", "Brigh_", "Monitor", "Illum"]
   transparent_tokens: ["Transparent", "AlphaBlend", "Alpha Blended", "Smoke", "Glass", "Water", "Fade", "Curtain", "Cloud", "Fog"]
   additive_tokens: ["Add", "Additive", "ehl", "Flare", "Spotlight", "CrossLight", "NeonLight", "Beam"]
   character_tokens: ["Character", "chr", "tex_chr"]

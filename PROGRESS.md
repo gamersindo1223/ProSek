@@ -227,3 +227,22 @@
 - `ProSekViewer.exe --preview 63`: `Stage_2 accessories=1`, `5` dancers, `stage materials=8 unsupported=0 | dancer materials=37 unsupported=0`.
 - `tools/extract_usm.py live/2dmode/sekai_mv/0006`: `OK frames=2460 mp4=13535495`.
 - `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.
+
+## 2026-12-09 — On-Demand Desktop Audio Decode, Cel-Shading (`ProSek/CharacterToon`) & Stage Lighting
+
+### Root Causes & Fixes
+1. **Desktop Audio Decode Failure (`no decoded audio for ...`) & Live Vocal/Stage Switching**:
+   - **Root cause**: `music/long/*` and `music/short/*` bundles stayed at Android `target_platform = 13` (not desktop-transcoded), so Unity Windows `AssetBundle.LoadFromFileAsync` rejected them before `PjskAudio.cs` could read the CRI ACB `TextAsset`.
+   - **Fix**: Added `decode_to_wav_file` / `decode_bundle_to_wav_file` (`--wav-out` + `--bundle-name`, `music/long` -> `music/short` fallback) in `tools/decode_audio.py`, and updated `PjskAudio.cs` and `PjskAssetBrowser.cs` to decode CRI ACB directly to disk-cached PCM WAV (`cache/decoded_cache/audio/*.wav`) off the main thread via `decode_audio.py` + `vgmstream-cli.exe`.
+   - Updated `ViewerBootstrap.cs` so clicking `<`/`>` on the **Vocal** or **Stage** selectors while playing immediately switches vocals (synced to current playback time) or hot-swaps the stage live.
+2. **Anime Cel-Shading (`ProSek/CharacterToon`), Stage Lighting & Zero Warning Spam**:
+   - Created `Assets/Shaders/ProSekCharacterToon.shader` (`ProSek/CharacterToon`), pinned in `ProSekTools.cs` and wired through `games/pjsekai.yaml` -> codegen (`PjskGeneratedConfig`). Uses the game's real `_ShadowTex` (`tex_*_S`), sRGB-decoded `_ValueTex` (`tex_*_H`: specular `G`, 0.5-centered cel bias `B`, rim mask `A`), soft face shading, specular highlights, Fresnel rim light, and distance-clamped colored anime outlines (disabled on cutout eye/lash/brow overlays).
+   - Upgraded `Assets/Shaders/ProSekStage.shader` with `ForwardBase` directional/hemisphere shading, Linear-space double-LDR lightmap lift, `_ColorTex` color-map tinting, `_SubTex` LED dot-matrix monitor support, and `_SelfLit` boost for `Sekai/Live/Brightness/*` neon strips.
+   - Fixed `PjskMaterialRemap.cs` to inspect `GetPropertyNames`/`GetTexturePropertyNames` before reading properties (cutting `Player.log` missing-property warnings from hundreds to **0**), keep explicitly opaque `ZWrite=1/DstBlend=0/Mode=0` stage materials opaque (fixing `Def_Color_Add_st_*` on stage 0005), route RGB-only `Brightness/Transparent` & `Billboard-Transparent` spotlight beams to additive `ProSek/StageAdd` (`_AlphaFromLuma = 1`), and feed `SekaiAmbientLight`, `SekaiDirectionalLight`, `SekaiCharacterAmbientLight`, and `SekaiCharacterRimLight` timelines from `LivePvPlayer.cs`.
+   - Fixed default `KeyLight` orientation (`pitch=32°, yaw=155°`) in `ViewerBootstrap.cs` and `PreviewCapture.cs` to illuminate front-facing dancers cleanly.
+
+### Verification
+- Verified `tools/decode_audio.py --wav-out` on `0001_01` (`23.3 MB`), `0019_01` (`19.98 MB`), `an_0019_01` (`4.67 MB`, `music/short` fallback), and `music/long/0063_01` (`21.8 MB`).
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `size=77,914,238 B`, `ProSek/CharacterToon` pinned).
+- Headless previews verified visually on songs `19` (*Charles*), `1` (*Tell Your World*), `51` (*WxS*), and `63` (*needLe*): **`0` unsupported shaders, `0` missing-property warnings**, crisp cel-shading + colored outlines + eyes + glowing stage neon & classroom lighting.
+- `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.

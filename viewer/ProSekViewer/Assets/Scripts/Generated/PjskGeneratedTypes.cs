@@ -60,6 +60,7 @@ namespace ProSek.Generated
         public const string OpaqueSubstituteShader = "ProSek/Stage";
         public const string TransparentSubstituteShader = "ProSek/StageTransparent";
         public const string AdditiveSubstituteShader = "ProSek/StageAdd";
+        public const string CharacterSubstituteShader = "ProSek/CharacterToon";
         public const string Live2DSubstituteShader = "ProSek/Live2D";
         public const string AmbientGlobalProperty = "_Ambient";
 
@@ -70,9 +71,14 @@ namespace ProSek.Generated
         public static readonly string[] HairBoneSubstrings = { "hair" };
         public static readonly string[] GameShaderPrefixes = { "Sekai/", "Sandbox/", "Hidden/Sekai/", "Hidden/InternalErrorShader", "Unlit/RuleTransition" };
         public static readonly string[] AlbedoProperties = { "_MainTex", "_BaseMap", "_BaseColorMap", "_ColorMap" };
+        public static readonly string[] ShadowProperties = { "_ShadowTex", "_1st_ShadeMap" };
+        public static readonly string[] ValueProperties = { "_ValueTex", "_MaskTex" };
+        public static readonly string[] ColorMapProperties = { "_ColorTex" };
+        public static readonly string[] SubTexProperties = { "_SubTex" };
         public static readonly string[] LightmapProperties = { "_LightMapTex", "_LightMap", "_BakedLightMap" };
         public static readonly string[] EmissionProperties = { "_EmissionTex", "_EmissionMap" };
         public static readonly string[] FaceOverlayTokens = { "eye", "lash", "brow", "mouth" };
+        public static readonly string[] BrightnessTokens = { "Brightness", "Brigh_", "Monitor", "Illum" };
         public static readonly string[] TransparentTokens = { "Transparent", "AlphaBlend", "Alpha Blended", "Smoke", "Glass", "Water", "Fade", "Curtain", "Cloud", "Fog" };
         public static readonly string[] AdditiveTokens = { "Add", "Additive", "ehl", "Flare", "Spotlight", "CrossLight", "NeonLight", "Beam" };
         public static readonly string[] CharacterTokens = { "Character", "chr", "tex_chr" };

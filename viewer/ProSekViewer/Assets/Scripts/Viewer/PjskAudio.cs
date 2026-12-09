@@ -66,29 +66,126 @@ namespace ProSek.Viewer
             return File.Exists(fallback) ? fallback : primary;
         }
 
-        public static string CachedWavPathFor(string bundleSuffix)
+        public static string SanitizeCacheKey(string key)
+        {
+            if (string.IsNullOrEmpty(key))
+            {
+                return "audio";
+            }
+            return key.Replace('/', '_').Replace('\\', '_').Replace(':', '_');
+        }
+
+        public static string CachedWavPathFor(string key)
         {
             string diskCache = PjskStore.ResolveDiskCacheRoot();
-            return Path.Combine(diskCache, "audio", bundleSuffix + ".wav");
+            return Path.Combine(diskCache, "audio", SanitizeCacheKey(key) + ".wav");
+        }
+
+        /// <summary>
+        /// Decode a CRI ACB Android bundle directly to PCM WAV via <c>tools/decode_audio.py</c>
+        /// (which reads the Android UnityFS bundle in Python + UnityPy and invokes vgmstream-cli,
+        /// avoiding Unity Windows rejecting Android platform-13 audio bundles).
+        /// </summary>
+        public static bool DecodeToWavBlocking(
+            string repoRoot,
+            string argFlag,
+            string argValue,
+            string wavOut,
+            out string error)
+        {
+            error = null;
+            if (string.IsNullOrEmpty(repoRoot))
+            {
+                error = "repo root not found";
+                return false;
+            }
+            string script = Path.Combine(repoRoot, "tools", "decode_audio.py");
+            if (!File.Exists(script))
+            {
+                error = "decode_audio.py missing";
+                return false;
+            }
+
+            try
+            {
+                string dir = Path.GetDirectoryName(wavOut);
+                if (!string.IsNullOrEmpty(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                var psi = new ProcessStartInfo(
+                    "python",
+                    $"-I \"{script}\" {argFlag} \"{argValue}\" --wav-out \"{wavOut}\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = repoRoot,
+                };
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc == null)
+                    {
+                        error = "failed to start python";
+                        return false;
+                    }
+                    Task<string> outTask = proc.StandardOutput.ReadToEndAsync();
+                    Task<string> errTask = proc.StandardError.ReadToEndAsync();
+                    if (!proc.WaitForExit(45000))
+                    {
+                        try { proc.Kill(); } catch (Exception) { }
+                        error = "audio decode timed out";
+                        return false;
+                    }
+                    Task.WaitAll(new Task[] { outTask, errTask }, 2000);
+                    if (proc.ExitCode != 0 || !File.Exists(wavOut) || new FileInfo(wavOut).Length <= 1024)
+                    {
+                        string errText = errTask.IsCompleted ? errTask.Result : string.Empty;
+                        string outText = outTask.IsCompleted ? outTask.Result : string.Empty;
+                        string detail = !string.IsNullOrWhiteSpace(errText) ? errText.Trim() : outText.Trim();
+                        if (detail.Length > 180)
+                        {
+                            detail = detail.Substring(detail.Length - 180);
+                        }
+                        error = string.IsNullOrEmpty(detail)
+                            ? $"decode_audio.py exited with code {proc.ExitCode}"
+                            : detail;
+                        return false;
+                    }
+                }
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                return false;
+            }
         }
 
         public IEnumerator LoadCoroutine(PjskStore store, string bundleSuffix)
         {
-            return LoadCoroutine(store, null, bundleSuffix, false);
+            return LoadCoroutine(store, null, bundleSuffix, false, 0f);
         }
 
-        public IEnumerator LoadCoroutine(PjskStore store, PjskBundleLoader loader, string bundleSuffix, bool playImmediately = false)
+        public IEnumerator LoadCoroutine(
+            PjskStore store,
+            PjskBundleLoader loader,
+            string bundleSuffix,
+            bool playImmediately = false,
+            float startTime = 0f)
         {
             Unload();
             int gen = ++_loadGeneration;
+            _wantTime = startTime;
             if (playImmediately)
             {
                 _wantPlaying = true;
-                _wantTime = 0f;
             }
 
             string path = PathFor(store, bundleSuffix);
             AudioType audioType = AudioType.OGGVORBIS;
+            string decodeError = null;
 
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
@@ -98,90 +195,48 @@ namespace ProSek.Viewer
                     path = wavCache;
                     audioType = AudioType.WAV;
                 }
-                else if (!Application.isMobilePlatform && store != null && loader != null)
+                else if (!Application.isMobilePlatform && store != null)
                 {
+                    bool hasAudioBundle =
+                        store.Exists(PjskPaths.MusicLong(bundleSuffix)) ||
+                        store.Exists(PjskPaths.MusicShort(bundleSuffix));
                     string repo = PjskStore.FindRepoRoot();
-                    string vgm = !string.IsNullOrEmpty(repo)
-                        ? Path.Combine(repo, "tools", "bin", "vgmstream", "vgmstream-cli.exe")
-                        : null;
-                    string bundleName = PjskPaths.MusicLong(bundleSuffix);
-                    if (!string.IsNullOrEmpty(vgm) && File.Exists(vgm) && store.Exists(bundleName))
+                    if (hasAudioBundle && !string.IsNullOrEmpty(repo))
                     {
                         IsDecoding = true;
-                        AssetBundle ab = null;
-                        string loadErr = null;
-                        yield return loader.LoadAsync(bundleName, b => ab = b, e => loadErr = e, () => gen != _loadGeneration);
-                        if (gen != _loadGeneration)
+                        bool ok = false;
+                        Task decodeTask = Task.Run(() =>
                         {
-                            IsDecoding = false;
-                            yield break;
-                        }
-                        if (ab != null)
+                            ok = DecodeToWavBlocking(
+                                repo, "--bundle-suffix", bundleSuffix, wavCache, out decodeError);
+                        });
+                        while (!decodeTask.IsCompleted)
                         {
-                            TextAsset[] texts = ab.LoadAllAssets<TextAsset>();
-                            if (texts != null && texts.Length > 0)
-                            {
-                                byte[] acbBytes = texts[0].bytes;
-                                string wavDir = Path.GetDirectoryName(wavCache);
-                                string tmpWav = wavCache + ".tmp_" + Guid.NewGuid().ToString("N") + ".wav";
-                                string tmpAcb = Path.Combine(Application.temporaryCachePath, bundleSuffix + "_" + gen + ".acb");
-                                Task decodeTask = Task.Run(() =>
-                                {
-                                    Directory.CreateDirectory(wavDir);
-                                    File.WriteAllBytes(tmpAcb, acbBytes);
-                                    try
-                                    {
-                                        var psi = new ProcessStartInfo(vgm, $"-o \"{tmpWav}\" \"{tmpAcb}\"")
-                                        {
-                                            CreateNoWindow = true,
-                                            UseShellExecute = false,
-                                            RedirectStandardOutput = true,
-                                            RedirectStandardError = true,
-                                        };
-                                        using (Process proc = Process.Start(psi))
-                                        {
-                                            proc?.WaitForExit(30000);
-                                        }
-                                        if (File.Exists(tmpWav) && new FileInfo(tmpWav).Length > 1024)
-                                        {
-                                            if (File.Exists(wavCache)) File.Delete(wavCache);
-                                            File.Move(tmpWav, wavCache);
-                                        }
-                                    }
-                                    finally
-                                    {
-                                        try { if (File.Exists(tmpAcb)) File.Delete(tmpAcb); } catch (IOException) { }
-                                        try { if (File.Exists(tmpWav)) File.Delete(tmpWav); } catch (IOException) { }
-                                    }
-                                });
-                                while (!decodeTask.IsCompleted)
-                                {
-                                    yield return null;
-                                }
-                                if (gen != _loadGeneration)
-                                {
-                                    IsDecoding = false;
-                                    yield break;
-                                }
-                                if (File.Exists(wavCache) && new FileInfo(wavCache).Length > 1024)
-                                {
-                                    path = wavCache;
-                                    audioType = AudioType.WAV;
-                                }
-                            }
-                        }
-                        else if (!string.IsNullOrEmpty(loadErr))
-                        {
-                            Debug.LogWarning($"[ProSek] audio bundle load failed for '{bundleName}': {loadErr}");
+                            yield return null;
                         }
                         IsDecoding = false;
+                        if (gen != _loadGeneration)
+                        {
+                            yield break;
+                        }
+                        if (ok && File.Exists(wavCache) && new FileInfo(wavCache).Length > 1024)
+                        {
+                            path = wavCache;
+                            audioType = AudioType.WAV;
+                        }
+                        else if (!string.IsNullOrEmpty(decodeError))
+                        {
+                            Debug.LogWarning($"[ProSek] audio decode failed for '{bundleSuffix}': {decodeError}");
+                        }
                     }
                 }
             }
 
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
-                LastError = "no decoded audio for " + bundleSuffix;
+                LastError = string.IsNullOrEmpty(decodeError)
+                    ? "no decoded audio for " + bundleSuffix
+                    : $"audio decode failed ({bundleSuffix}): {decodeError}";
                 yield break;
             }
 
@@ -219,8 +274,13 @@ namespace ProSek.Viewer
                 LastError = null;
                 if (_wantPlaying)
                 {
-                    _source.time = Mathf.Clamp(_wantTime + AudioOffset, 0f, Mathf.Max(0f, clip.length - 0.01f));
-                    _source.Play();
+                    float maxTime = Mathf.Max(0f, clip.length - 0.05f);
+                    float target = _wantTime + AudioOffset;
+                    if (target < maxTime)
+                    {
+                        _source.time = Mathf.Clamp(target, 0f, maxTime);
+                        _source.Play();
+                    }
                 }
             }
         }
@@ -261,7 +321,14 @@ namespace ProSek.Viewer
             {
                 return;
             }
-            float want = Mathf.Clamp(time + AudioOffset, 0f, _source.clip.length);
+            float maxTime = Mathf.Max(0f, _source.clip.length - 0.05f);
+            float want = time + AudioOffset;
+            if (want >= maxTime)
+            {
+                _source.Pause();
+                return;
+            }
+            want = Mathf.Clamp(want, 0f, maxTime);
             if (Mathf.Abs(_source.time - want) > DriftTolerance)
             {
                 _source.time = want;
@@ -277,13 +344,24 @@ namespace ProSek.Viewer
                 return;
             }
 
-            float want = Mathf.Clamp(time + AudioOffset, 0f, _source.clip.length);
+            float maxTime = Mathf.Max(0f, _source.clip.length - 0.05f);
+            float want = time + AudioOffset;
             if (playing)
             {
-                if (!_source.isPlaying)
+                if (want < maxTime)
                 {
-                    _source.time = want;
-                    _source.Play();
+                    if (!_source.isPlaying || Mathf.Abs(_source.time - want) > DriftTolerance)
+                    {
+                        _source.time = Mathf.Clamp(want, 0f, maxTime);
+                    }
+                    if (!_source.isPlaying)
+                    {
+                        _source.Play();
+                    }
+                }
+                else if (_source.isPlaying)
+                {
+                    _source.Pause();
                 }
             }
             else if (_source.isPlaying)

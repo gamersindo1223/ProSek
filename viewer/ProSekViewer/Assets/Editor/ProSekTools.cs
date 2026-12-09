@@ -575,6 +575,7 @@ namespace ProSek.EditorTools
             "Assets/Shaders/ProSekStage.shader",
             "Assets/Shaders/ProSekStageTransparent.shader",
             "Assets/Shaders/ProSekStageAdd.shader",
+            "Assets/Shaders/ProSekCharacterToon.shader",
             "Assets/Shaders/ProSekLive2D.shader",
         };
 

@@ -170,8 +170,9 @@ namespace ProSek.Viewer
             var lightGo = new GameObject("KeyLight");
             var light = lightGo.AddComponent<Light>();
             light.type = LightType.Directional;
-            light.intensity = 1.2f;
-            lightGo.transform.rotation = Quaternion.Euler(45f, -30f, 0f);
+            light.intensity = 1.15f;
+            light.color = new Color(1f, 0.97f, 0.93f);
+            lightGo.transform.rotation = Quaternion.Euler(32f, 155f, 0f);
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
             RenderSettings.ambientLight = new Color(0.3f, 0.32f, 0.38f);
 
