@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Export compact viewer catalog + manifest index into `StreamingAssets/prosek/`."""
+"""Export compact viewer catalog + manifest index (with dependency graph) into `StreamingAssets/prosek/`."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -13,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.core.config import GameConfig, load_game_config  # noqa: E402
-from src.game.pjsekai import ManifestParser  # noqa: E402
+from src.game.pjsekai import ManifestParser, resolve_store_file  # noqa: E402
 
 
 def load_table(master_dir: Path, name: str) -> list:
@@ -23,36 +24,27 @@ def load_table(master_dir: Path, name: str) -> list:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def load_catalog(catalog_jsonl: Path) -> tuple[dict[str, int], int]:
-    out: dict[str, int] = {}
-    warnings = 0
-    if not catalog_jsonl.is_file():
-        return out, warnings
-    for lineno, line in enumerate(catalog_jsonl.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError as exc:
-            warnings += 1
-            print(f"WARN [{catalog_jsonl}:{lineno}]: malformed JSONL line ({exc})", file=sys.stderr)
-            continue
-        if rec.get("name"):
-            out[str(rec["name"])] = int(rec.get("size", 0))
-    return out, warnings
+def is_cached_in_store(bundle_name: str, cfg: GameConfig) -> bool:
+    if not bundle_name:
+        return False
+    if resolve_store_file(bundle_name, cfg).is_file():
+        return True
+    if cfg.desktop_store_root.is_dir() and resolve_store_file(bundle_name, cfg, store_root=cfg.desktop_store_root).is_file():
+        return True
+    return False
 
 
-def export_manifest_index(cfg: GameConfig, catalog: dict[str, int], out_dir: Path) -> int:
-    """Write a compact manifest asset browser index (`manifest_index.json`) for lazy UI browsing."""
+def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int]:
+    """Write a compact manifest asset browser index (`manifest_index.json`) including `deps`."""
     manifest_raw = cfg.store_root / cfg.raw["formats"]["manifest"]["filename"]
     if not manifest_raw.is_file():
-        return 0
+        return 0, 0
     info = ManifestParser(cfg).parse_bytes(manifest_raw.read_bytes(), source=manifest_raw)
     entries = []
+    cached_count = 0
     for name, el in sorted(info.bundles.items()):
         prefix = name.split("/", 1)[0] if "/" in name else "root"
-        # Classify asset type from bundle path & asset paths
-        if name.startswith("live_pv/model/") or "/model/" in name:
+        if name.startswith("live_pv/model/") or "/model/" in name or name.startswith(("area/", "area_sd/")):
             asset_type = "model"
         elif name.startswith("live2d/model/"):
             asset_type = "live2d"
@@ -68,23 +60,69 @@ def export_manifest_index(cfg: GameConfig, catalog: dict[str, int], out_dir: Pat
             asset_type = "shader"
         else:
             asset_type = "bundle"
-        entries.append(
-            {
-                "name": name,
-                "type": asset_type,
-                "category": el.category or prefix,
-                "group": prefix,
-                "size": el.fileSize,
-                "cached": name in catalog,
-            }
-        )
+        cached = is_cached_in_store(name, cfg)
+        if cached:
+            cached_count += 1
+        rec: dict = {
+            "name": name,
+            "type": asset_type,
+            "category": el.category or prefix,
+            "group": prefix,
+            "size": el.fileSize,
+            "cached": cached,
+        }
+        if el.dependencies:
+            rec["deps"] = list(el.dependencies)
+        entries.append(rec)
+
     dest = out_dir / "manifest_index.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(
         json.dumps({"version": info.version, "count": len(entries), "bundles": entries}, ensure_ascii=False),
         encoding="utf-8",
     )
-    return len(entries)
+    return len(entries), cached_count
+
+
+def _load_mv_data_stage_overrides(cfg: GameConfig) -> dict[int, int]:
+    """Read exported `catalog/mv_data/*.json` files to resolve authoritative stageId per musicId."""
+    overrides: dict[int, int] = {}
+    mv_dir = cfg.resolve_path(cfg.raw["paths"]["mv_data_dir"])
+    if not mv_dir.is_dir():
+        return overrides
+    for p in mv_dir.glob("*.json"):
+        if not p.stem.isdigit():
+            continue
+        try:
+            doc = json.loads(p.read_text(encoding="utf-8"))
+            sid = int(doc.get("stageId") or 0)
+            if sid > 0:
+                overrides[int(p.stem)] = sid
+        except Exception:
+            continue
+    return overrides
+
+
+def _load_character_units(master_dir: Path) -> list[dict]:
+    """Flatten `gameCharacterUnits.json` (paged by unit bucket) into [{id, gameCharacterId, unit}]."""
+    raw = load_table(master_dir, "gameCharacterUnits")
+    by_id: dict[int, dict] = {}
+    for entry in raw:
+        if isinstance(entry, dict) and "id" in entry and "gameCharacterId" in entry:
+            by_id[int(entry["id"])] = {
+                "id": int(entry["id"]),
+                "gameCharacterId": int(entry["gameCharacterId"]),
+                "unit": str(entry.get("unit") or ""),
+            }
+        elif isinstance(entry, dict):
+            for val in entry.values():
+                if isinstance(val, dict) and "id" in val and "gameCharacterId" in val:
+                    by_id[int(val["id"])] = {
+                        "id": int(val["id"]),
+                        "gameCharacterId": int(val["gameCharacterId"]),
+                        "unit": str(val.get("unit") or ""),
+                    }
+    return [by_id[k] for k in sorted(by_id)]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,12 +134,12 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     tmpl = cfg.raw["bundles"]["templates"]
-    catalog_jsonl = cfg.resolve_path(cfg.raw["paths"]["bundles_index_jsonl"])
-    catalog, warnings = load_catalog(catalog_jsonl)
     master_dir = cfg.master_dir
+    mv_stage_overrides = _load_mv_data_stage_overrides(cfg)
 
     songs = load_table(master_dir, "musicAlls")
     characters = load_table(master_dir, "gameCharacters")
+    character_units = _load_character_units(master_dir)
     stages = load_table(master_dir, "liveStages")
     vocals = load_table(master_dir, "musicVocals")
 
@@ -115,17 +153,18 @@ def main(argv: list[str] | None = None) -> int:
         music_id = row.get("id") or music.get("id")
         if not music_id:
             continue
+        mid = int(music_id)
         mv_chars = row.get("musicVideoCharacters") or []
-        stage_id = int(music.get("liveStageId") or 1)
+        stage_id = mv_stage_overrides.get(mid) or int(music.get("liveStageId") or 1)
         stage_bundle = tmpl["stage"].format(stage_id=stage_id)
-        camera_bundle = tmpl["timeline"].format(music_id=int(music_id), kind="camera")
-        character_bundle = tmpl["timeline"].format(music_id=int(music_id), kind="character")
-        mv_data_bundle = tmpl["mv_data"].format(music_id=int(music_id))
+        camera_bundle = tmpl["timeline"].format(music_id=mid, kind="camera")
+        character_bundle = tmpl["timeline"].format(music_id=mid, kind="character")
+        mv_data_bundle = tmpl["mv_data"].format(music_id=mid)
         jacket = music.get("assetbundleName") or ""
         jacket_bundle = tmpl["jacket"].format(assetbundle_name=jacket) if jacket else ""
         out_songs.append(
             {
-                "id": music_id,
+                "id": mid,
                 "title": music.get("title") or "",
                 "pronunciation": music.get("pronunciation") or "",
                 "dancerCount": music.get("dancerCount") or 0,
@@ -133,15 +172,15 @@ def main(argv: list[str] | None = None) -> int:
                 "mvCharacters": [c.get("gameCharacterUnitId") for c in mv_chars],
                 "jacket": jacket,
                 "jacketBundle": jacket_bundle,
-                "jacketCached": jacket_bundle in catalog if jacket_bundle else False,
+                "jacketCached": is_cached_in_store(jacket_bundle, cfg),
                 "cameraBundle": camera_bundle,
-                "cameraCached": camera_bundle in catalog,
+                "cameraCached": is_cached_in_store(camera_bundle, cfg),
                 "characterBundle": character_bundle,
-                "characterCached": character_bundle in catalog,
+                "characterCached": is_cached_in_store(character_bundle, cfg),
                 "mvDataBundle": mv_data_bundle,
-                "mvDataCached": mv_data_bundle in catalog,
+                "mvDataCached": is_cached_in_store(mv_data_bundle, cfg),
                 "stageBundle": stage_bundle,
-                "stageCached": stage_bundle in catalog,
+                "stageCached": is_cached_in_store(stage_bundle, cfg),
                 "stageId": stage_id,
                 "vocals": [
                     {
@@ -149,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
                         "type": v.get("musicVocalType"),
                         "assetbundleName": v.get("assetbundleName"),
                     }
-                    for v in sorted(vocals_by_music.get(music_id, []), key=lambda x: x.get("seq") or 0)
+                    for v in sorted(vocals_by_music.get(mid, []), key=lambda x: x.get("seq") or 0)
                 ],
             }
         )
@@ -185,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
                 "attr": card.get("attr") or "",
                 "assetbundleName": bundle_name,
                 "bundle": full_bundle,
-                "cached": full_bundle in catalog if full_bundle else False,
+                "cached": is_cached_in_store(full_bundle, cfg),
             }
         )
 
@@ -210,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
                 "characterId": char2d.get("characterId") or 0,
                 "assetName": asset_name,
                 "bundle": bundle,
-                "cached": bundle in catalog,
+                "cached": is_cached_in_store(bundle, cfg),
             }
         )
 
@@ -225,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "songs": out_songs,
         "characters": out_chars,
+        "characterUnits": character_units,
         "stages": out_stages,
         "cards": out_cards,
         "live2d": out_live2d,
@@ -233,9 +273,21 @@ def main(argv: list[str] | None = None) -> int:
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-    manifest_cnt = export_manifest_index(cfg, catalog, out_path.parent)
+    manifest_cnt, manifest_cached = export_manifest_index(cfg, out_path.parent)
+
+    # Mirror into desktop_store_root/prosek when desktop store exists so viewer never reads stale copies
+    if cfg.desktop_store_root.is_dir():
+        mirror_dir = cfg.desktop_store_root / "prosek"
+        mirror_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out_path, mirror_dir / out_path.name)
+        idx_file = out_path.parent / "manifest_index.json"
+        if idx_file.is_file():
+            shutil.copy2(idx_file, mirror_dir / idx_file.name)
+
     print(
-        f"wrote {out_path} ({out_path.stat().st_size} B), manifest_index={manifest_cnt} bundles, warnings={warnings}",
+        f"wrote {out_path} ({out_path.stat().st_size} B), "
+        f"manifest_index={manifest_cnt} (cached={manifest_cached}), "
+        f"characterUnits={len(character_units)}, mv_stage_overrides={len(mv_stage_overrides)}",
         file=sys.stderr,
     )
     return 0

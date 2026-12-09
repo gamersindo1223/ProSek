@@ -527,6 +527,8 @@ namespace ProSek.EditorTools
                 PlayerSettings.resizableWindow = true;
                 PlayerSettings.runInBackground = true;
                 PlayerSettings.SetScriptingBackend(NullTargetGroup(), ScriptingImplementation.Mono2x);
+                PlayerSettings.stripEngineCode = false;
+                PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Standalone, ManagedStrippingLevel.Disabled);
                 PinShaders();
 
                 string outDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "Build"));
@@ -571,6 +573,7 @@ namespace ProSek.EditorTools
         private static readonly string[] PinnedShaders =
         {
             "Assets/Shaders/ProSekStage.shader",
+            "Assets/Shaders/ProSekStageTransparent.shader",
             "Assets/Shaders/ProSekStageAdd.shader",
             "Assets/Shaders/ProSekLive2D.shader",
         };
@@ -667,6 +670,7 @@ namespace ProSek.EditorTools
                 // loading a bundle then fails with "could not produce class with ID
                 // 90". Keeping the engine intact is what lets runtime bundles work.
                 PlayerSettings.stripEngineCode = false;
+                PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Standalone, ManagedStrippingLevel.Disabled);
                 Line("stripEngineCode: " + PlayerSettings.stripEngineCode);
 
                 PinShaders();
@@ -740,6 +744,7 @@ namespace ProSek.EditorTools
                 // Same reason as Android: the bundles reference engine classes
                 // nothing here mentions, and stripping removes them.
                 PlayerSettings.stripEngineCode = false;
+                PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Standalone, ManagedStrippingLevel.Disabled);
                 Line("stripEngineCode: " + PlayerSettings.stripEngineCode);
 
                 PinShaders();

@@ -127,9 +127,12 @@ bundles:
   body_variants:
     - ladies_s
     - ladies_m
+    - ladies_l
     - men_s
     - men_m
+    - men_l
   default_costume_id: 1
+  default_costume_ids: [1, 9001]
   templates:
     mv_data: "live_pv/mv_data/{music_id:04d}"
     timeline: "live_pv/timeline/{music_id:04d}/{kind}"
@@ -139,8 +142,8 @@ bundles:
     music_item: "live_pv/model/music_item/{id:04d}"
     height_fog: "live_pv/model/height_fog/{id:04d}"
     camera_decoration: "live_pv/model/camera_decoration/{id:04d}"
-    character_body_v2: "live_pv/model/characterv2/body/{character_id}/{costume_id:04d}/{variant}"
-    character_face_v2: "live_pv/model/characterv2/face/{character_id}/{face_name}"
+    character_body_v2: "live_pv/model/characterv2/body/{character_id:02d}/{costume_id:04d}/{variant}"
+    character_face_v2: "live_pv/model/characterv2/face/{character_id:02d}/{face_name}"
     character_face_common: "live_pv/model/characterv2/face/common"
     character_head_optional_v2: "live_pv/model/characterv2/head_optional/{character3d_id:04d}/{variant}"
     character_head_optional: "live_pv/model/character/head_optional/{character3d_id:04d}/{variant}"
@@ -176,17 +179,22 @@ skeleton:
 shaders:
   substitutes:
     opaque: ProSek/Stage
+    transparent: ProSek/StageTransparent
     additive: ProSek/StageAdd
     live2d: ProSek/Live2D
   game_prefixes:
     - "Sekai/"
     - "Sandbox/"
-  albedo_properties: ["_MainTex", "_BaseMap", "_BaseColorMap"]
+    - "Hidden/Sekai/"
+    - "Hidden/InternalErrorShader"
+    - "Unlit/RuleTransition"
+  albedo_properties: ["_MainTex", "_BaseMap", "_BaseColorMap", "_ColorMap"]
   lightmap_properties: ["_LightMapTex", "_LightMap", "_BakedLightMap"]
   emission_properties: ["_EmissionTex", "_EmissionMap"]
   ambient_global: "_Ambient"
   face_overlay_tokens: ["eye", "lash", "brow", "mouth"]
-  additive_tokens: ["Add", "Additive", "ehl"]
+  transparent_tokens: ["Transparent", "AlphaBlend", "Alpha Blended", "Smoke", "Glass", "Water", "Fade", "Curtain", "Cloud", "Fog"]
+  additive_tokens: ["Add", "Additive", "ehl", "Flare", "Spotlight", "CrossLight", "NeonLight", "Beam"]
   character_tokens: ["Character", "chr", "tex_chr"]
 
 cache:

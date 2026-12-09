@@ -1,29 +1,56 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using UnityEngine;
 using ProSek.Generated;
+using Debug = UnityEngine.Debug;
 
 namespace ProSek.Core
 {
     /// <summary>
     /// Resolves logical bundle names to content-addressed files in a Project Sekai store,
-    /// driven by <see cref="PjskGeneratedConfig"/> with chunked stream reading.
+    /// with dual-store desktop/source fallback, root-level bundle resolution, on-demand desktop
+    /// transcoding, and chunked disk-cached stream decryption.
     /// </summary>
     public class PjskStore
     {
         private readonly string _root;
+        private readonly string _fallbackRoot;
         private readonly string _diskCacheRoot;
+        private readonly string _repoRoot;
         private readonly object _cacheLock = new object();
+        private readonly object _transcodeLock = new object();
 
         public int DiskCacheHits { get; private set; }
         public int DiskCacheMisses { get; private set; }
+        public int OnDemandTranscodes { get; private set; }
 
         public static string AndroidRoot => PjskGeneratedConfig.AndroidViewerStorePath;
 
         public PjskStore(string root = null, string diskCacheRoot = null)
         {
+            _repoRoot = FindRepoRoot();
             _root = string.IsNullOrEmpty(root) ? ResolveRoot() : root;
+            _fallbackRoot = ResolveFallbackRoot(_root, _repoRoot);
             _diskCacheRoot = string.IsNullOrEmpty(diskCacheRoot) ? ResolveDiskCacheRoot() : diskCacheRoot;
+        }
+
+        private static string ResolveFallbackRoot(string primaryRoot, string repoRoot)
+        {
+            if (string.IsNullOrEmpty(repoRoot))
+            {
+                return null;
+            }
+            string rawStore = Path.Combine(
+                repoRoot, PjskGeneratedConfig.DefaultStoreRelPath.Replace('/', Path.DirectorySeparatorChar));
+            if (string.Equals(
+                    Path.GetFullPath(rawStore).TrimEnd(Path.DirectorySeparatorChar),
+                    Path.GetFullPath(primaryRoot ?? string.Empty).TrimEnd(Path.DirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            return Directory.Exists(rawStore) ? rawStore : null;
         }
 
         public static string ResolveDiskCacheRoot()
@@ -92,13 +119,15 @@ namespace ProSek.Core
                 // Prefer desktop-transcoded store on Standalone Windows when present
                 if (!Application.isMobilePlatform)
                 {
-                    string desktop = Path.Combine(repo, PjskGeneratedConfig.DesktopStoreRelPath.Replace('/', Path.DirectorySeparatorChar));
+                    string desktop = Path.Combine(
+                        repo, PjskGeneratedConfig.DesktopStoreRelPath.Replace('/', Path.DirectorySeparatorChar));
                     if (IsReadableRoot(desktop))
                     {
                         return desktop;
                     }
                 }
-                string devStore = Path.Combine(repo, PjskGeneratedConfig.DefaultStoreRelPath.Replace('/', Path.DirectorySeparatorChar));
+                string devStore = Path.Combine(
+                    repo, PjskGeneratedConfig.DefaultStoreRelPath.Replace('/', Path.DirectorySeparatorChar));
                 return devStore;
             }
 
@@ -129,9 +158,30 @@ namespace ProSek.Core
         }
 
         public string Root => _root;
-        public bool IsUsable => !string.IsNullOrEmpty(_root) && Directory.Exists(_root);
+        public string FallbackRoot => _fallbackRoot;
+        public bool IsUsable =>
+            (!string.IsNullOrEmpty(_root) && Directory.Exists(_root)) ||
+            (!string.IsNullOrEmpty(_fallbackRoot) && Directory.Exists(_fallbackRoot));
 
         public static string RelativePath(string bundleName)
+        {
+            if (string.IsNullOrEmpty(bundleName))
+            {
+                return null;
+            }
+            int slash = bundleName.LastIndexOf('/');
+            string file = PjskCrypto.Md5Hex(bundleName);
+            if (slash < 0)
+            {
+                // Root-level bundles without '/' are stored directly at <store>/<md5>
+                return file;
+            }
+            string dirname = bundleName.Substring(0, slash);
+            string folder = PjskCrypto.Md5Hex(dirname).Substring(0, PjskGeneratedConfig.StoreFolderPrefixChars);
+            return folder + "/" + file;
+        }
+
+        private static string LegacyNestedRelativePath(string bundleName)
         {
             if (string.IsNullOrEmpty(bundleName))
             {
@@ -144,22 +194,161 @@ namespace ProSek.Core
             return folder + "/" + file;
         }
 
+        private static string PathInRoot(string root, string bundleName, out bool exists)
+        {
+            exists = false;
+            if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(bundleName))
+            {
+                return null;
+            }
+            string rel = RelativePath(bundleName);
+            string direct = Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(direct))
+            {
+                exists = true;
+                return direct;
+            }
+            if (bundleName.IndexOf('/') < 0)
+            {
+                string nestedRel = LegacyNestedRelativePath(bundleName);
+                string nested = Path.Combine(root, nestedRel.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(nested))
+                {
+                    exists = true;
+                    return nested;
+                }
+            }
+            return direct;
+        }
+
         public string PathFor(string bundleName)
         {
-            string relative = RelativePath(bundleName);
-            return relative == null ? null : Path.Combine(_root, relative.Replace('/', Path.DirectorySeparatorChar));
+            string primary = PathInRoot(_root, bundleName, out bool inPrimary);
+            if (inPrimary)
+            {
+                return primary;
+            }
+            if (!string.IsNullOrEmpty(_fallbackRoot))
+            {
+                string fallback = PathInRoot(_fallbackRoot, bundleName, out bool inFallback);
+                if (inFallback)
+                {
+                    return fallback;
+                }
+            }
+            return primary;
         }
 
         public bool Exists(string bundleName)
         {
-            string path = PathFor(bundleName);
-            return path != null && File.Exists(path);
+            PathInRoot(_root, bundleName, out bool inPrimary);
+            if (inPrimary)
+            {
+                return true;
+            }
+            if (!string.IsNullOrEmpty(_fallbackRoot))
+            {
+                PathInRoot(_fallbackRoot, bundleName, out bool inFallback);
+                return inFallback;
+            }
+            return false;
+        }
+
+        private static bool NeedsDesktopTranscode(string bundleName)
+        {
+            if (string.IsNullOrEmpty(bundleName))
+            {
+                return false;
+            }
+            // Audio/video/text-only bundles don't carry GPU ASTC/ETC2 textures
+            if (bundleName.StartsWith("music/long/", StringComparison.Ordinal) ||
+                bundleName.StartsWith("music/short/", StringComparison.Ordinal) ||
+                bundleName.StartsWith("sound/", StringComparison.Ordinal) ||
+                bundleName.StartsWith("live/2dmode/", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// On Windows desktop, if a bundle exists in the raw Android store (<see cref="_fallbackRoot"/>)
+        /// but has not been converted into the desktop store (<see cref="_root"/>) yet, transcode it
+        /// once on-demand via <c>tools/make_desktop_bundles.py</c>.
+        /// </summary>
+        private string EnsureDesktopPath(string bundleName)
+        {
+            string primary = PathInRoot(_root, bundleName, out bool inPrimary);
+            if (inPrimary)
+            {
+                return primary;
+            }
+            if (string.IsNullOrEmpty(_fallbackRoot))
+            {
+                return primary;
+            }
+            string fallback = PathInRoot(_fallbackRoot, bundleName, out bool inFallback);
+            if (!inFallback)
+            {
+                return primary;
+            }
+
+            if (Application.isMobilePlatform || string.IsNullOrEmpty(_repoRoot) || !NeedsDesktopTranscode(bundleName))
+            {
+                return fallback;
+            }
+
+            string script = Path.Combine(_repoRoot, "tools", "make_desktop_bundles.py");
+            if (!File.Exists(script))
+            {
+                return fallback;
+            }
+
+            lock (_transcodeLock)
+            {
+                primary = PathInRoot(_root, bundleName, out inPrimary);
+                if (inPrimary)
+                {
+                    return primary;
+                }
+                try
+                {
+                    var psi = new ProcessStartInfo(
+                        "python",
+                        $"-I \"{script}\" --bundle \"{bundleName}\" --out \"{_root}\" --skip-existing")
+                    {
+                        CreateNoWindow = true,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        WorkingDirectory = _repoRoot,
+                    };
+                    using (Process proc = Process.Start(psi))
+                    {
+                        if (proc != null)
+                        {
+                            proc.WaitForExit(30000);
+                        }
+                    }
+                    primary = PathInRoot(_root, bundleName, out inPrimary);
+                    if (inPrimary)
+                    {
+                        OnDemandTranscodes++;
+                        return primary;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"[ProSek] on-demand desktop transcode skipped for '{bundleName}': {e.Message}");
+                }
+            }
+            return fallback;
         }
 
         /// <summary>Stream-decrypt a bundle using chunked reads of <see cref="PjskGeneratedConfig.StreamChunkBytes"/>.</summary>
         public byte[] ReadPayload(string bundleName)
         {
-            string path = PathFor(bundleName);
+            string path = EnsureDesktopPath(bundleName);
             if (string.IsNullOrEmpty(path) || !File.Exists(path))
             {
                 throw new FileNotFoundException(
@@ -184,7 +373,7 @@ namespace ProSek.Core
         /// </summary>
         public string ResolveOrDecodeCachedFile(string bundleName)
         {
-            string srcPath = PathFor(bundleName);
+            string srcPath = EnsureDesktopPath(bundleName);
             if (string.IsNullOrEmpty(srcPath) || !File.Exists(srcPath))
             {
                 throw new FileNotFoundException(

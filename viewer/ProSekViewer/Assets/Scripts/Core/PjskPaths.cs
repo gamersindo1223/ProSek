@@ -34,13 +34,17 @@ namespace ProSek.Core
             Tmpl("camera_decoration").Replace("{id:04d}", $"{id:0000}");
 
         public static string CharacterFaceV2(int characterId, string faceName) =>
-            Tmpl("character_face_v2").Replace("{character_id}", characterId.ToString()).Replace("{face_name}", faceName);
+            Tmpl("character_face_v2")
+                .Replace("{character_id:02d}", $"{characterId:00}")
+                .Replace("{character_id}", $"{characterId:00}")
+                .Replace("{face_name}", faceName);
 
         public static string CharacterFaceCommon => Tmpl("character_face_common");
 
         public static string CharacterBodyV2(int characterId, int costume3dId, string variant) =>
             Tmpl("character_body_v2")
-                .Replace("{character_id}", characterId.ToString())
+                .Replace("{character_id:02d}", $"{characterId:00}")
+                .Replace("{character_id}", $"{characterId:00}")
                 .Replace("{costume_id:04d}", $"{costume3dId:0000}")
                 .Replace("{variant}", variant);
 

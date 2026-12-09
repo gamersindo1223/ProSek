@@ -64,7 +64,13 @@ namespace ProSek.Viewer
             {
                 return null;
             }
-            return Path.Combine(store.Root, "audio", bundleSuffix + PjskGeneratedConfig.AudioStreamExtension);
+            string primary = Path.Combine(store.Root, "audio", bundleSuffix + PjskGeneratedConfig.AudioStreamExtension);
+            if (File.Exists(primary) || string.IsNullOrEmpty(store.FallbackRoot))
+            {
+                return primary;
+            }
+            string fallback = Path.Combine(store.FallbackRoot, "audio", bundleSuffix + PjskGeneratedConfig.AudioStreamExtension);
+            return File.Exists(fallback) ? fallback : primary;
         }
 
         /// <summary>

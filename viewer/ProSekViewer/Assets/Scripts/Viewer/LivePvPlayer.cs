@@ -53,6 +53,7 @@ namespace ProSek.Viewer
 
         private PjskBundleLoader _loader;
         private GameObject _stageRoot;
+        private readonly List<GameObject> _stageAccessories = new List<GameObject>();
 
         private GameObject _rigRoot;
         private Animator _rigAnimator;
@@ -130,8 +131,23 @@ namespace ProSek.Viewer
             try
             {
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                GameObject prefab = bundle.LoadAllAssets<GameObject>().FirstOrDefault(go => go.name == "stage")
-                                    ?? bundle.LoadAllAssets<GameObject>().FirstOrDefault();
+                GameObject prefab = null;
+                foreach (string assetPath in bundle.GetAllAssetNames())
+                {
+                    if (assetPath.EndsWith("/stage.prefab", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(assetPath, "stage.prefab", StringComparison.OrdinalIgnoreCase))
+                    {
+                        prefab = bundle.LoadAsset<GameObject>(assetPath);
+                        if (prefab != null) break;
+                    }
+                }
+                if (prefab == null)
+                {
+                    GameObject[] allGos = bundle.LoadAllAssets<GameObject>();
+                    prefab = allGos.FirstOrDefault(go => go.name == "stage")
+                             ?? allGos.FirstOrDefault(go => !go.name.StartsWith("mdl_", StringComparison.Ordinal))
+                             ?? allGos.FirstOrDefault();
+                }
                 if (prefab == null)
                 {
                     throw new InvalidOperationException($"no prefab in '{bundleName}'");
@@ -178,8 +194,80 @@ namespace ProSek.Viewer
             }
         }
 
+        /// <summary>
+        /// Instantiate optional song-specific stage decorations (<c>live_pv/model/stage_decoration/{id}</c>)
+        /// and camera decorations (<c>live_pv/model/camera_decoration/{id}</c>) under the loaded stage.
+        /// </summary>
+        public int LoadStageAccessories(int musicId)
+        {
+            if (_stageRoot == null || _loader == null)
+            {
+                return 0;
+            }
+            string[] candidates =
+            {
+                PjskPaths.StageDecoration(musicId),
+                PjskPaths.CameraDecoration(musicId),
+            };
+            int added = 0;
+            foreach (string bundleName in candidates)
+            {
+                if (!_loader.Store.Exists(bundleName))
+                {
+                    continue;
+                }
+                try
+                {
+                    AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
+                    var prefabs = new List<GameObject>();
+                    foreach (string assetPath in bundle.GetAllAssetNames())
+                    {
+                        if (assetPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+                        {
+                            GameObject go = bundle.LoadAsset<GameObject>(assetPath);
+                            if (go != null) prefabs.Add(go);
+                        }
+                    }
+                    if (prefabs.Count == 0)
+                    {
+                        GameObject fallback = bundle.LoadAllAssets<GameObject>().FirstOrDefault();
+                        if (fallback != null) prefabs.Add(fallback);
+                    }
+                    foreach (GameObject prefab in prefabs)
+                    {
+                        GameObject inst = Instantiate(prefab, _stageRoot.transform, false);
+                        inst.name = prefab.name + "_acc";
+                        if (RemapShaders)
+                        {
+                            PjskMaterialRemap.Apply(inst);
+                        }
+                        PrepareStage(inst);
+                        _stageAccessories.Add(inst);
+                        added++;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"[ProSek] optional accessory '{bundleName}' failed: {e.Message}");
+                }
+            }
+            if (added > 0)
+            {
+                Debug.Log($"[ProSek] loaded {added} stage accessory prefab(s) for song {musicId:0000}");
+            }
+            return added;
+        }
+
         public void UnloadStage()
         {
+            foreach (GameObject acc in _stageAccessories)
+            {
+                if (acc != null)
+                {
+                    Destroy(acc);
+                }
+            }
+            _stageAccessories.Clear();
             if (_stageGraph.IsValid())
             {
                 _stageGraph.Destroy();
@@ -452,27 +540,6 @@ namespace ProSek.Viewer
             if (RemapShaders)
             {
                 PjskMaterialRemap.Apply(instance);
-            }
-
-            // Effects are particles: their materials are authored additive and
-            // transparent, and an opaque substitute would draw each quad as a hard
-            // card. The additive variant keeps the glow and drops the card edges.
-            Shader additiveShader = Shader.Find("ProSek/StageAdd");
-            if (additiveShader != null)
-            {
-                foreach (Renderer r in instance.GetComponentsInChildren<Renderer>(true))
-                {
-                    foreach (Material m in r.sharedMaterials)
-                    {
-                        if (m == null)
-                        {
-                            continue;
-                        }
-                        m.shader = additiveShader;
-                        m.SetFloat("_VertexColor", 0f);
-                        m.SetColor("_EmissionColor", Color.white);
-                    }
-                }
             }
 
             instance.SetActive(true);
@@ -765,7 +832,8 @@ namespace ProSek.Viewer
                             active++;
                         }
                         Material m = r.sharedMaterial;
-                        if (m != null && m.shader != null && m.shader.isSupported)
+                        if (m != null && m.shader != null && m.shader.isSupported &&
+                            !string.Equals(m.shader.name, "Hidden/InternalErrorShader", StringComparison.Ordinal))
                         {
                             shaderOk++;
                             continue;

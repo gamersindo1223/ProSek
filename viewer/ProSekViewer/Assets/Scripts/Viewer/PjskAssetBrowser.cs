@@ -20,6 +20,7 @@ namespace ProSek.Viewer
         public string group;
         public long size;
         public bool cached;
+        public string[] deps;
     }
 
     [Serializable]
@@ -106,6 +107,9 @@ namespace ProSek.Viewer
             string[] candidates =
             {
                 store != null ? Path.Combine(store.Root, "prosek", "manifest_index.json") : null,
+                store != null && !string.IsNullOrEmpty(store.FallbackRoot)
+                    ? Path.Combine(store.FallbackRoot, "prosek", "manifest_index.json")
+                    : null,
                 Path.Combine(Application.persistentDataPath, "prosek", "manifest_index.json"),
                 Path.Combine(Application.streamingAssetsPath, "prosek", "manifest_index.json"),
             };
@@ -151,17 +155,25 @@ namespace ProSek.Viewer
 
             _all = task.Result.bundles;
             var catSet = new HashSet<string>(StringComparer.Ordinal);
+            var names = new List<string>(_all.Length);
+            var depsList = new List<KeyValuePair<string, string[]>>();
             foreach (ManifestBundleEntry e in _all)
             {
                 if (_store != null)
                 {
                     e.cached = _store.Exists(e.name);
                 }
+                names.Add(e.name);
+                if (e.deps != null && e.deps.Length > 0)
+                {
+                    depsList.Add(new KeyValuePair<string, string[]>(e.name, e.deps));
+                }
                 if (!string.IsNullOrEmpty(e.category) && catSet.Add(e.category))
                 {
                     _categories.Add(e.category);
                 }
             }
+            _loader?.RegisterManifestIndex(names, depsList);
             _categories.Sort(1, _categories.Count - 1, StringComparer.Ordinal);
             _indexReady = true;
             _filterDirty = true;

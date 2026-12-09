@@ -23,6 +23,7 @@ namespace ProSek.Viewer
     public class CharacterPlayer : MonoBehaviour, IPvTimeSink
     {
         private PjskBundleLoader _loader;
+        private PjskMaster _master;
         private readonly List<GameObject> _dancers = new List<GameObject>();
         private readonly List<GameObject> _attachments = new List<GameObject>();
         private readonly List<PlayableGraph> _graphs = new List<PlayableGraph>();
@@ -50,9 +51,18 @@ namespace ProSek.Viewer
         /// <summary>Replace the game's precompiled Android shaders with local substitutes.</summary>
         public bool RemapShaders { get; set; } = true;
 
-        public void Initialize(PjskBundleLoader loader)
+        public void Initialize(PjskBundleLoader loader, PjskMaster master = null)
         {
             _loader = loader;
+            if (master != null)
+            {
+                _master = master;
+            }
+        }
+
+        public void SetMaster(PjskMaster master)
+        {
+            _master = master;
         }
 
         /// <summary>
@@ -82,54 +92,74 @@ namespace ProSek.Viewer
                 return 0;
             }
 
-            AnimationClip motion = withMotion ? LoadMotion(musicId) : null;
-            _motion = motion;
+            AnimationClip[] allClips = withMotion ? LoadAllMotionClips(musicId) : Array.Empty<AnimationClip>();
+            AnimationClip defaultMotion = PickDefaultMotion(allClips);
+            bool hasPerSlotMotion = allClips.Count(c => c.name.StartsWith($"motion_{musicId:04d}_", StringComparison.Ordinal)) >= 2;
+            _motion = defaultMotion;
 
             int loaded = 0;
             for (int i = 0; i < characterIds.Count; i++)
             {
-                GameObject dancer = LoadDancer(characterIds[i], i, characterIds.Count);
+                AnimationClip slotClip = withMotion ? PickSlotMotion(allClips, musicId, i, defaultMotion) : null;
+                bool useRealFormation = hasPerSlotMotion && slotClip != null;
+                GameObject dancer = LoadDancer(characterIds[i], i, characterIds.Count, useRealFormation);
                 if (dancer != null)
                 {
                     loaded++;
-                    if (motion != null)
+                    if (slotClip != null)
                     {
-                        Play(dancer, motion);
+                        Play(dancer, slotClip);
                     }
                 }
             }
             return loaded;
         }
 
-        /// <summary>The dance clip for a song, or null when the timeline is not on disk.</summary>
-        private AnimationClip LoadMotion(int musicId)
+        private AnimationClip[] LoadAllMotionClips(int musicId)
         {
             try
             {
                 string bundleName = PjskPaths.Timeline(musicId, "character");
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                return bundle.LoadAllAssets<AnimationClip>()
-                    .FirstOrDefault(c => c.name.StartsWith("motion_", StringComparison.Ordinal))
-                    ?? bundle.LoadAllAssets<AnimationClip>()
-                        .OrderByDescending(c => c.length)
-                        .FirstOrDefault();
+                return bundle.LoadAllAssets<AnimationClip>();
             }
             catch (Exception e)
             {
                 LastError = e.Message;
                 Debug.LogWarning($"[ProSek] motion unavailable: {e.Message}");
-                return null;
+                return Array.Empty<AnimationClip>();
             }
+        }
+
+        private static AnimationClip PickDefaultMotion(AnimationClip[] clips)
+        {
+            if (clips == null || clips.Length == 0) return null;
+            return clips.FirstOrDefault(c => c.name.StartsWith("motion_", StringComparison.Ordinal))
+                   ?? clips.OrderByDescending(c => c.length).FirstOrDefault();
+        }
+
+        private static AnimationClip PickSlotMotion(AnimationClip[] clips, int musicId, int slot, AnimationClip fallback)
+        {
+            if (clips == null || clips.Length == 0) return fallback;
+            string exact = $"motion_{musicId:04d}_{slot + 1:00}";
+            AnimationClip match = clips.FirstOrDefault(c => string.Equals(c.name, exact, StringComparison.Ordinal))
+                                  ?? clips.FirstOrDefault(c => c.name.StartsWith(exact + "_", StringComparison.Ordinal));
+            return match ?? fallback;
         }
 
         /// <summary>
         /// Load one character body. The costume and variant come from the master
         /// data; when the exact bundle is absent the default costume is tried.
         /// </summary>
-        private GameObject LoadDancer(int characterId, int slot, int count)
+        private GameObject LoadDancer(int characterId, int slot, int count, bool useRealFormation = false)
         {
-            foreach (string bundleName in BodyBundleCandidates(characterId))
+            foreach (var cand in BodyBundleCandidates(characterId))
             {
+                string bundleName = cand.bundleName;
+                if (!_loader.Store.Exists(bundleName))
+                {
+                    continue;
+                }
                 try
                 {
                     AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
@@ -148,14 +178,21 @@ namespace ProSek.Viewer
 
                     // The body bundle holds the torso and limbs only; the game hangs a
                     // separate face bundle off the neck bone for head, hair and eyes.
-                    AttachFace(dancer, characterId);
+                    AttachFace(dancer, characterId, cand.resolvedCharId, cand.costumeName);
                     LogSkinDiagnostics(dancer, characterId);
 
-                    // Spread the dancers evenly and keep the group centred until the
-                    // real formation data is decoded.
-                    float spacing = 2.0f;
-                    float offset = (slot - (count - 1) * 0.5f) * spacing;
-                    dancer.transform.position = new Vector3(offset, 0f, 0f);
+                    // Use the clip's own stage formation when distinct per-slot motion clips exist;
+                    // otherwise spread dancers evenly so they don't overlap.
+                    if (useRealFormation)
+                    {
+                        dancer.transform.position = Vector3.zero;
+                    }
+                    else
+                    {
+                        float spacing = 2.0f;
+                        float offset = (slot - (count - 1) * 0.5f) * spacing;
+                        dancer.transform.position = new Vector3(offset, 0f, 0f);
+                    }
                     dancer.transform.localScale = Vector3.one * DancerScale;
                     _dancers.Add(dancer);
                     LastError = null;
@@ -171,18 +208,87 @@ namespace ProSek.Viewer
             return null;
         }
 
-        private static IEnumerable<string> BodyBundleCandidates(int characterId)
+        private List<int> CandidateCharacterIds(int characterId)
         {
-            foreach (string variant in PjskGeneratedConfig.BodyVariants)
+            var ids = new List<int> { characterId };
+            if (_master != null)
             {
-                yield return PjskPaths.CharacterBodyV2(characterId, PjskGeneratedConfig.DefaultCostumeId, variant);
+                int baseId = _master.ResolveBaseCharacterId(characterId);
+                if (baseId > 0 && baseId != characterId)
+                {
+                    ids.Add(baseId);
+                }
+            }
+            return ids;
+        }
+
+        private IEnumerable<(string bundleName, int resolvedCharId, string costumeName)> BodyBundleCandidates(int characterId)
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (int cid in CandidateCharacterIds(characterId))
+            {
+                foreach (int costumeId in PjskGeneratedConfig.DefaultCostumeIds)
+                {
+                    string costumeStr = $"{costumeId:0000}";
+                    foreach (string variant in PjskGeneratedConfig.BodyVariants)
+                    {
+                        string b = PjskPaths.CharacterBodyV2(cid, costumeId, variant);
+                        if (seen.Add(b))
+                        {
+                            yield return (b, cid, costumeStr);
+                        }
+                    }
+                }
+                // Dynamically discover any other downloaded costume bundle for this character in manifest_index.json
+                string prefix = $"live_pv/model/characterv2/body/{cid:00}/";
+                foreach (string discovered in _loader.FindCachedBundlesWithPrefix(prefix))
+                {
+                    if (!seen.Add(discovered))
+                    {
+                        continue;
+                    }
+                    string rest = discovered.Substring(prefix.Length);
+                    int slash = rest.IndexOf('/');
+                    string costumeStr = slash > 0 ? rest.Substring(0, slash) : string.Empty;
+                    yield return (discovered, cid, costumeStr);
+                }
             }
         }
 
-        private static IEnumerable<string> FaceBundleCandidates(int characterId)
+        private IEnumerable<string> FaceBundleCandidates(int characterId, int matchedCharId, string matchedCostume)
         {
-            yield return PjskPaths.CharacterFaceV2(characterId, $"{PjskGeneratedConfig.DefaultCostumeId:0000}");
-            yield return PjskPaths.CharacterFaceCommon;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var charIds = new List<int> { matchedCharId };
+            foreach (int cid in CandidateCharacterIds(characterId))
+            {
+                if (!charIds.Contains(cid))
+                {
+                    charIds.Add(cid);
+                }
+            }
+
+            foreach (int cid in charIds)
+            {
+                if (!string.IsNullOrEmpty(matchedCostume))
+                {
+                    string exact = PjskPaths.CharacterFaceV2(cid, matchedCostume);
+                    if (seen.Add(exact)) yield return exact;
+                }
+                foreach (int costumeId in PjskGeneratedConfig.DefaultCostumeIds)
+                {
+                    string b = PjskPaths.CharacterFaceV2(cid, $"{costumeId:0000}");
+                    if (seen.Add(b)) yield return b;
+                }
+                string prefix = $"live_pv/model/characterv2/face/{cid:00}/";
+                foreach (string discovered in _loader.FindCachedBundlesWithPrefix(prefix))
+                {
+                    if (seen.Add(discovered)) yield return discovered;
+                }
+            }
+            if (seen.Add(PjskPaths.CharacterFaceCommon))
+            {
+                yield return PjskPaths.CharacterFaceCommon;
+            }
         }
 
         /// <summary>
@@ -193,10 +299,14 @@ namespace ProSek.Viewer
         /// body's head, and every face renderer is rebound onto the body's bones by
         /// name. That way one skeleton drives everything.
         /// </summary>
-        private void AttachFace(GameObject dancer, int characterId)
+        private void AttachFace(GameObject dancer, int characterId, int matchedCharId, string matchedCostume)
         {
-            foreach (string bundleName in FaceBundleCandidates(characterId))
+            foreach (string bundleName in FaceBundleCandidates(characterId, matchedCharId, matchedCostume))
             {
+                if (!_loader.Store.Exists(bundleName))
+                {
+                    continue;
+                }
                 try
                 {
                     AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
@@ -204,6 +314,16 @@ namespace ProSek.Viewer
                     if (prefab == null)
                     {
                         continue;
+                    }
+
+                    // Collect the body's own skeleton BEFORE parenting the face prefab under dancer.
+                    var bodyBones = new Dictionary<string, Transform>(StringComparer.Ordinal);
+                    foreach (Transform t in dancer.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (!bodyBones.ContainsKey(t.name))
+                        {
+                            bodyBones[t.name] = t;
+                        }
                     }
 
                     GameObject face = Instantiate(prefab);
@@ -216,14 +336,6 @@ namespace ProSek.Viewer
                     Transform bodyHead = FindDeep(dancer.transform, PjskGeneratedConfig.HeadBoneName);
                     Transform faceHead = FindDeep(face.transform, PjskGeneratedConfig.HeadBoneName);
 
-                    // The face prefab carries its own copy of the upper skeleton,
-                    // and that copy is not authored in the body's space: its head
-                    // sits about 0.8 m from where the body's head does. Rebind the
-                    // meshes without correcting that and every face and hair vertex
-                    // is dragged by the difference - the hair streams straight
-                    // through the floor. Sliding the whole face onto the body's head
-                    // first puts every bone of the same name where its bind pose
-                    // expects it, so the rebind below is a no-op geometrically.
                     if (bodyHead != null && faceHead != null)
                     {
                         Vector3 faceWas = faceHead.position;
@@ -233,56 +345,36 @@ namespace ProSek.Viewer
                                   $"bodyHead {bodyHead.position} delta {delta}");
                     }
 
-                    // Hair bones exist only in the head bundle. Move the ones the body
-                    // does not already own under the body's head so they follow it.
-                    if (bodyHead != null && faceHead != null)
-                    {
-                        var orphans = new List<Transform>();
-                        foreach (Transform child in faceHead)
-                        {
-                            if (IsHairOrExtraBone(child.name))
-                            {
-                                orphans.Add(child);
-                            }
-                        }
-                        foreach (Transform orphan in orphans)
-                        {
-                            // Keep the bone's local offset from the head it was
-                            // authored under. The face prefab carries its own copy of
-                            // the upper skeleton, and that copy does not necessarily
-                            // sit where the body's does; preserving the world position
-                            // would then leave the hair roots at the face's origin -
-                            // at the character's feet - and the strands would be
-                            // dragged straight down through the floor.
-                            orphan.SetParent(bodyHead, false);
-                        }
-                    }
+                    // Reparent EVERY extra bone from the face skeleton (hair, ribbon, face/eye
+                    // bones under Head, Neck, Chest, etc.) onto its matching animated body bone
+                    // so no bone is left stationary on the un-animated Face prefab root.
+                    ReparentExtraFaceBones(face.transform, bodyBones);
 
-                    // Rebind: one skeleton from here on.
-                    var bodyBones = new Dictionary<string, Transform>(StringComparer.Ordinal);
-                    foreach (Transform t in dancer.GetComponentsInChildren<Transform>(true))
-                    {
-                        if (!bodyBones.ContainsKey(t.name))
-                        {
-                            bodyBones[t.name] = t;
-                        }
-                    }
+                    // Rebind every Unity Animation Constraint (ParentConstraint, RotationConstraint,
+                    // PositionConstraint, etc.) on the moved hair/face bones so their ConstraintSources
+                    // target the body's animated bones rather than the un-animated Face prefab copies.
+                    RebindConstraints(dancer, bodyBones);
 
                     foreach (SkinnedMeshRenderer smr in face.GetComponentsInChildren<SkinnedMeshRenderer>(true))
                     {
+                        if (smr.rootBone != null && bodyBones.TryGetValue(smr.rootBone.name, out Transform root))
+                        {
+                            smr.rootBone = root;
+                        }
+                        Transform fallbackBone = smr.rootBone ?? bodyHead ?? dancer.transform;
                         Transform[] bones = smr.bones;
                         for (int i = 0; i < bones.Length; i++)
                         {
-                            if (bones[i] != null && bodyBones.TryGetValue(bones[i].name, out Transform target))
+                            if (bones[i] == null)
+                            {
+                                bones[i] = fallbackBone;
+                            }
+                            else if (bodyBones.TryGetValue(bones[i].name, out Transform target))
                             {
                                 bones[i] = target;
                             }
                         }
                         smr.bones = bones;
-                        if (smr.rootBone != null && bodyBones.TryGetValue(smr.rootBone.name, out Transform root))
-                        {
-                            smr.rootBone = root;
-                        }
                     }
 
                     if (RemapShaders)
@@ -301,6 +393,69 @@ namespace ProSek.Viewer
             }
 
             Debug.LogWarning($"[ProSek] no face bundle on disk for character {characterId}");
+        }
+
+        private static void RebindConstraints(GameObject root, Dictionary<string, Transform> bodyBones)
+        {
+            foreach (Component comp in root.GetComponentsInChildren<Component>(true))
+            {
+                if (!(comp is IConstraint constraint))
+                {
+                    continue;
+                }
+                int count = constraint.sourceCount;
+                for (int i = 0; i < count; i++)
+                {
+                    ConstraintSource src = constraint.GetSource(i);
+                    if (src.sourceTransform != null &&
+                        bodyBones.TryGetValue(src.sourceTransform.name, out Transform mapped))
+                    {
+                        src.sourceTransform = mapped;
+                        constraint.SetSource(i, src);
+                    }
+                }
+            }
+        }
+
+        private static void ReparentExtraFaceBones(Transform node, Dictionary<string, Transform> bodyBones)
+        {
+            if (node == null)
+            {
+                return;
+            }
+            var children = new List<Transform>(node.childCount);
+            for (int i = 0; i < node.childCount; i++)
+            {
+                children.Add(node.GetChild(i));
+            }
+
+            if (bodyBones.TryGetValue(node.name, out Transform bodyMatch))
+            {
+                foreach (Transform ch in children)
+                {
+                    if (bodyBones.ContainsKey(ch.name))
+                    {
+                        ReparentExtraFaceBones(ch, bodyBones);
+                    }
+                    else if (ch.GetComponent<Renderer>() == null)
+                    {
+                        ch.SetParent(bodyMatch, false);
+                        foreach (Transform sub in ch.GetComponentsInChildren<Transform>(true))
+                        {
+                            if (!bodyBones.ContainsKey(sub.name))
+                            {
+                                bodyBones[sub.name] = sub;
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+
+            foreach (Transform ch in children)
+            {
+                ReparentExtraFaceBones(ch, bodyBones);
+            }
         }
 
         private static bool IsHairOrExtraBone(string boneName)
@@ -538,19 +693,58 @@ namespace ProSek.Viewer
             try
             {
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                GameObject prefab = PickBodyPrefab(bundle);
-                if (prefab == null)
+                var prefabs = new List<GameObject>();
+                foreach (string assetPath in bundle.GetAllAssetNames())
+                {
+                    if (assetPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
+                    {
+                        GameObject go = bundle.LoadAsset<GameObject>(assetPath);
+                        if (go != null)
+                        {
+                            prefabs.Add(go);
+                        }
+                    }
+                }
+                if (prefabs.Count == 0)
+                {
+                    GameObject fallback = PickBodyPrefab(bundle);
+                    if (fallback != null)
+                    {
+                        prefabs.Add(fallback);
+                    }
+                }
+                if (prefabs.Count == 0)
                 {
                     LastError = $"no GameObject prefab in '{bundleName}'";
                     return false;
                 }
-                GameObject instance = Instantiate(prefab);
-                instance.name = Path.GetFileName(bundleName);
+
+                GameObject root;
+                if (prefabs.Count == 1)
+                {
+                    root = Instantiate(prefabs[0]);
+                    root.name = Path.GetFileName(bundleName);
+                }
+                else
+                {
+                    root = new GameObject(Path.GetFileName(bundleName));
+                    foreach (GameObject prefab in prefabs)
+                    {
+                        GameObject child = Instantiate(prefab, root.transform, false);
+                        child.name = prefab.name;
+                    }
+                }
+
                 if (RemapShaders)
                 {
-                    PjskMaterialRemap.Apply(instance);
+                    PjskMaterialRemap.Apply(root);
                 }
-                _dancers.Add(instance);
+                int broken = PjskMaterialRemap.CountBrokenShaders(root, out int totalMats);
+                if (broken > 0)
+                {
+                    Debug.LogWarning($"[ProSek] model '{bundleName}' still has {broken}/{totalMats} broken shader(s)");
+                }
+                _dancers.Add(root);
                 LastError = null;
                 return true;
             }

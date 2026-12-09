@@ -34,6 +34,12 @@ def resolve_store_relpath(bundle_name: str, cfg: GameConfig) -> tuple[str, str]:
 def resolve_store_file(bundle_name: str, cfg: GameConfig, *, store_root: Path | None = None) -> Path:
     folder, fname = resolve_store_relpath(bundle_name, cfg)
     root = store_root or cfg.store_root
+    if "/" not in bundle_name:
+        flat = root / fname
+        nested = root / folder / fname
+        if flat.is_file() or not nested.is_file():
+            return flat
+        return nested
     return root / folder / fname
 
 

@@ -60,6 +60,14 @@ namespace ProSek.Core
     }
 
     [Serializable]
+    public class CharacterUnitInfo
+    {
+        public int id;
+        public int gameCharacterId;
+        public string unit;
+    }
+
+    [Serializable]
     public class StageInfo
     {
         public int id;
@@ -109,6 +117,7 @@ namespace ProSek.Core
         public MasterCounts counts;
         public SongInfo[] songs;
         public CharacterInfo[] characters;
+        public CharacterUnitInfo[] characterUnits;
         public StageInfo[] stages;
         public CardInfo[] cards;
         public Live2DInfo[] live2d;
@@ -125,6 +134,7 @@ namespace ProSek.Core
 
         public SongInfo[] Songs => Data.songs;
         public CharacterInfo[] Characters => Data.characters;
+        public CharacterUnitInfo[] CharacterUnits => Data.characterUnits ?? Array.Empty<CharacterUnitInfo>();
         public StageInfo[] Stages => Data.stages;
         public CardInfo[] Cards => Data.cards ?? Array.Empty<CardInfo>();
         public Live2DInfo[] Live2Ds => Data.live2d ?? Array.Empty<Live2DInfo>();
@@ -206,6 +216,26 @@ namespace ProSek.Core
                 }
             }
             return null;
+        }
+
+        /// <summary>
+        /// Map a <c>gameCharacterUnitId</c> (e.g. 27 = Leo/need Miku) back to its base
+        /// <c>gameCharacterId</c> (21 = Miku), returning <paramref name="characterOrUnitId"/>
+        /// unchanged when already a base id or unknown.
+        /// </summary>
+        public int ResolveBaseCharacterId(int characterOrUnitId)
+        {
+            if (Data.characterUnits != null)
+            {
+                foreach (CharacterUnitInfo cu in Data.characterUnits)
+                {
+                    if (cu != null && cu.id == characterOrUnitId && cu.gameCharacterId > 0)
+                    {
+                        return cu.gameCharacterId;
+                    }
+                }
+            }
+            return characterOrUnitId;
         }
 
         /// <summary>

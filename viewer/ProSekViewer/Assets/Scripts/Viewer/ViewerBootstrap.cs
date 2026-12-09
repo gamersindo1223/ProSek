@@ -126,6 +126,13 @@ namespace ProSek.Viewer
 
                 _mvSongs = _master.MvSongs();
                 _videos = PjskVideoPlayer.Scan(_store.Root);
+                if (!string.IsNullOrEmpty(_store.FallbackRoot))
+                {
+                    foreach (int vid in PjskVideoPlayer.Scan(_store.FallbackRoot))
+                    {
+                        _videos.Add(vid);
+                    }
+                }
                 if (_videos.Count > 0)
                 {
                     var listed = new HashSet<int>();
@@ -1032,7 +1039,7 @@ namespace ProSek.Viewer
             if (_freeCamera != null) _freeCamera.enabled = true;
 
             _dancers = gameObject.GetComponent<CharacterPlayer>() ?? gameObject.AddComponent<CharacterPlayer>();
-            _dancers.Initialize(_loader);
+            _dancers.Initialize(_loader, _master);
             bool ok = _dancers.LoadArbitraryModelBundle(bundleName);
             _status = ok ? $"Loaded model {bundleName}" : $"Model load failed: {_dancers.LastError}";
             FocusOnDancer();
@@ -1090,7 +1097,7 @@ namespace ProSek.Viewer
             if (_freeCamera != null) _freeCamera.enabled = true;
 
             _dancers = gameObject.GetComponent<CharacterPlayer>() ?? gameObject.AddComponent<CharacterPlayer>();
-            _dancers.Initialize(_loader);
+            _dancers.Initialize(_loader, _master);
             int loaded = _dancers.LoadDancers(0, new[] { character.id }, false);
             _status = loaded > 0 ? $"loaded {character.FullName}" : $"no 3D model on disk for {character.FullName}";
             FocusOnDancer();
@@ -1113,6 +1120,7 @@ namespace ProSek.Viewer
             ClearLive2D();
             _assetBrowser?.StopAudio();
             _player.LoadStage(_selected.ResolvedStageId);
+            _player.LoadStageAccessories(_selected.id);
             _player.PlayStageClips(_selected.id);
             _player.LoadEffectTimeline(_selected.id);
             _player.LoadLightTimeline(_selected.id);
@@ -1161,7 +1169,10 @@ namespace ProSek.Viewer
         private void Play2DMV()
         {
             if (_selected == null || _store == null) return;
-            string path = PjskVideoPlayer.Find(_store.Root, _selected.id);
+            string path = PjskVideoPlayer.Find(_store.Root, _selected.id)
+                          ?? (!string.IsNullOrEmpty(_store.FallbackRoot)
+                              ? PjskVideoPlayer.Find(_store.FallbackRoot, _selected.id)
+                              : null);
             if (path == null)
             {
                 _status = "no converted 2D MV for this song";

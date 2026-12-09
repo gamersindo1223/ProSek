@@ -113,40 +113,45 @@ namespace ProSek.Viewer
             _player = gameObject.AddComponent<LivePvPlayer>();
             _player.Initialize(_loader);
 
-            SongInfo song = FindSong(musicId);
+            PjskMaster master = null;
+            try
+            {
+                master = PjskMaster.Load();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[ProSek] master load warning: " + e.Message);
+            }
+
+            SongInfo song = master != null ? master.Song(musicId) : FindSong(musicId);
             int stageId = song != null && song.stageId > 0 ? song.stageId : 1;
             GameObject stage = _player.LoadStage(stageId);
-            Debug.Log($"[ProSek] stage loaded: {(stage != null ? stage.name : "null")}");
+            int accCount = _player.LoadStageAccessories(musicId);
+            _player.PlayStageClips(musicId);
+            _player.LoadEffectTimeline(musicId);
+            _player.LoadLightTimeline(musicId);
+            Debug.Log($"[ProSek] stage loaded: {(stage != null ? stage.name : "null")} accessories={accCount}");
 
             // The bootstrap picks its own song, so without this the preview would
             // render whichever dancers that selection loaded, not this song's.
             var dancers = gameObject.AddComponent<CharacterPlayer>();
-            dancers.Initialize(_loader);
+            dancers.Initialize(_loader, master);
             int loaded = dancers.LoadDancers(
                 musicId, song != null ? song.mvCharacters : null);
-            Debug.Log($"[ProSek] dancers loaded: {loaded}");
+            _player.AddSink(dancers);
+            Debug.Log($"[ProSek] dancers loaded: {loaded} ({dancers.Describe()})");
 
-            int shaderCount = 0;
-            int unsupported = 0;
-            if (stage != null)
+            int stageBroken = PjskMaterialRemap.CountBrokenShaders(stage, out int stageMats);
+            int dancerMats = 0;
+            int dancerBroken = 0;
+            foreach (GameObject d in dancers.Dancers)
             {
-                foreach (Renderer r in stage.GetComponentsInChildren<Renderer>(true))
-                {
-                    foreach (Material m in r.sharedMaterials)
-                    {
-                        if (m == null || m.shader == null)
-                        {
-                            continue;
-                        }
-                        shaderCount++;
-                        if (!m.shader.isSupported)
-                        {
-                            unsupported++;
-                        }
-                    }
-                }
+                dancerBroken += PjskMaterialRemap.CountBrokenShaders(d, out int dm);
+                dancerMats += dm;
             }
-            Debug.Log($"[ProSek] stage materials={shaderCount} unsupported={unsupported}");
+            Debug.Log(
+                $"[ProSek] stage materials={stageMats} unsupported={stageBroken} | " +
+                $"dancer materials={dancerMats} unsupported={dancerBroken}");
 
             _player.BuildRig();
             if (!_player.PlayCamera(musicId))

@@ -379,13 +379,25 @@ class UnityAssetParser:
             dst_blend = float(floats.get("_DstBlend", 0.0))
             zwrite = float(floats.get("_ZWrite", 1.0))
             is_add = any(tok.lower() in mname.lower() for tok in sh_cfg["additive_tokens"]) or (
-                not is_character and zwrite < 0.5 and 0.5 < src_blend < 1.5 and dst_blend in (1.0, 10.0)
+                not is_character and zwrite < 0.5 and 0.5 < src_blend < 1.5 and dst_blend == 1.0
             )
+            is_trans = (not is_add) and (
+                any(tok.lower() in mname.lower() for tok in sh_cfg.get("transparent_tokens", []))
+                or (not is_character and zwrite < 0.5 and 4.5 < src_blend < 5.5 and 9.5 < dst_blend < 10.5)
+                or (not is_character and zwrite < 0.5 and 0.5 < src_blend < 1.5 and 9.5 < dst_blend < 10.5 and bcol[3] < 0.99)
+            )
+            if not is_add and not is_trans and not is_character and zwrite < 0.5 and 0.5 < src_blend < 1.5 and 9.5 < dst_blend < 10.5:
+                is_add = True
             is_cutout = is_character and any(tok.lower() in mname.lower() for tok in sh_cfg["face_overlay_tokens"])
-            alpha_mode = "BLEND" if is_add else ("MASK" if is_cutout else "OPAQUE")
+            alpha_mode = "BLEND" if (is_add or is_trans) else ("MASK" if is_cutout else "OPAQUE")
+            sub_shader = (
+                sh_cfg["substitutes"]["additive"]
+                if is_add
+                else (sh_cfg["substitutes"].get("transparent", sh_cfg["substitutes"]["opaque"]) if is_trans else sh_cfg["substitutes"]["opaque"])
+            )
             materials[mname] = ParsedMaterial(
                 name=mname,
-                shader_name="ProSek/StageAdd" if is_add else "ProSek/Stage",
+                shader_name=sub_shader,
                 base_color=bcol,
                 albedo_texture=albedo_name,
                 alpha_mode=alpha_mode,
@@ -565,22 +577,32 @@ class UnityAssetParser:
 
     def load_merged_character_model(self, character_id: int, costume_id: int | None = None) -> ParsedModel:
         """Load character body + face bundles and perform config-driven skeleton merge."""
-        cid = costume_id or int(self.cfg.raw["bundles"]["default_costume_id"])
+        costume_ids = (
+            [costume_id]
+            if costume_id is not None
+            else [int(c) for c in self.cfg.raw["bundles"].get("default_costume_ids", [self.cfg.raw["bundles"]["default_costume_id"]])]
+        )
         tmpl = self.cfg.raw["bundles"]["templates"]
         body_path: Path | None = None
-        for variant in self.cfg.raw["bundles"]["body_variants"]:
-            bname = tmpl["character_body_v2"].format(character_id=character_id, costume_id=cid, variant=variant)
-            bpath = resolve_store_file(bname, self.cfg)
-            if bpath.is_file():
-                body_path = bpath
+        matched_cid = costume_ids[0]
+        for cid in costume_ids:
+            for variant in self.cfg.raw["bundles"]["body_variants"]:
+                bname = tmpl["character_body_v2"].format(character_id=character_id, costume_id=cid, variant=variant)
+                bpath = resolve_store_file(bname, self.cfg)
+                if bpath.is_file():
+                    body_path = bpath
+                    matched_cid = cid
+                    break
+            if body_path is not None:
                 break
         if body_path is None:
             raise FileNotFoundError(f"No character body bundle found in store for character_id={character_id}")
 
-        face_candidates = [
-            tmpl["character_face_v2"].format(character_id=character_id, face_name=f"{cid:04d}"),
-            tmpl["character_face_common"],
-        ]
+        face_candidates = [tmpl["character_face_v2"].format(character_id=character_id, face_name=f"{matched_cid:04d}")]
+        for cid in costume_ids:
+            if cid != matched_cid:
+                face_candidates.append(tmpl["character_face_v2"].format(character_id=character_id, face_name=f"{cid:04d}"))
+        face_candidates.append(tmpl["character_face_common"])
         face_path: Path | None = None
         for fb in face_candidates:
             fpath = resolve_store_file(fb, self.cfg)

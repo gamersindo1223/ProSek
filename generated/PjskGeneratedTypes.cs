@@ -48,6 +48,7 @@ namespace ProSek.Generated
         public const string AudioStreamExtension = ".ogg";
         public const string VideoOutputExtension = ".mp4";
         public const int DefaultCostumeId = 1;
+        public static readonly int[] DefaultCostumeIds = { 1, 9001 };
         public const int MemoryLruCapacity = 64;
         public const int StreamChunkBytes = 262144;
         public const string PipelineVersion = "1.0.0";
@@ -57,30 +58,32 @@ namespace ProSek.Generated
         public const string HeadBoneName = "Head";
         public const string NeckBoneName = "Neck";
         public const string OpaqueSubstituteShader = "ProSek/Stage";
+        public const string TransparentSubstituteShader = "ProSek/StageTransparent";
         public const string AdditiveSubstituteShader = "ProSek/StageAdd";
         public const string Live2DSubstituteShader = "ProSek/Live2D";
         public const string AmbientGlobalProperty = "_Ambient";
 
         public static readonly string[] ShaderBundles = { "shader/common", "shader/rp_common", "shader/unlit", "shader/particles", "shader/live", "shader/extend_live", "shader/sandbox" };
-        public static readonly string[] BodyVariants = { "ladies_s", "ladies_m", "men_s", "men_m" };
+        public static readonly string[] BodyVariants = { "ladies_s", "ladies_m", "ladies_l", "men_s", "men_m", "men_l" };
         public static readonly string[] CameraRigCandidates = { "mainCam", "Camera", "MainCamera", "main_camera", "camera", "CameraRoot", "camera_root", "LookTarget", "look_target", "Target", "mainCam/Target", "mainCam/LookTarget" };
         public static readonly string[] HairBonePrefixes = { "EX_" };
         public static readonly string[] HairBoneSubstrings = { "hair" };
-        public static readonly string[] GameShaderPrefixes = { "Sekai/", "Sandbox/" };
-        public static readonly string[] AlbedoProperties = { "_MainTex", "_BaseMap", "_BaseColorMap" };
+        public static readonly string[] GameShaderPrefixes = { "Sekai/", "Sandbox/", "Hidden/Sekai/", "Hidden/InternalErrorShader", "Unlit/RuleTransition" };
+        public static readonly string[] AlbedoProperties = { "_MainTex", "_BaseMap", "_BaseColorMap", "_ColorMap" };
         public static readonly string[] LightmapProperties = { "_LightMapTex", "_LightMap", "_BakedLightMap" };
         public static readonly string[] EmissionProperties = { "_EmissionTex", "_EmissionMap" };
         public static readonly string[] FaceOverlayTokens = { "eye", "lash", "brow", "mouth" };
-        public static readonly string[] AdditiveTokens = { "Add", "Additive", "ehl" };
+        public static readonly string[] TransparentTokens = { "Transparent", "AlphaBlend", "Alpha Blended", "Smoke", "Glass", "Water", "Fade", "Curtain", "Cloud", "Fog" };
+        public static readonly string[] AdditiveTokens = { "Add", "Additive", "ehl", "Flare", "Spotlight", "CrossLight", "NeonLight", "Beam" };
         public static readonly string[] CharacterTokens = { "Character", "chr", "tex_chr" };
 
         public static readonly Dictionary<string, string> BundleTemplates = new Dictionary<string, string>
         {
             { "camera_decoration", "live_pv/model/camera_decoration/{id:04d}" },
             { "card_member", "character/member/{assetbundle_name}" },
-            { "character_body_v2", "live_pv/model/characterv2/body/{character_id}/{costume_id:04d}/{variant}" },
+            { "character_body_v2", "live_pv/model/characterv2/body/{character_id:02d}/{costume_id:04d}/{variant}" },
             { "character_face_common", "live_pv/model/characterv2/face/common" },
-            { "character_face_v2", "live_pv/model/characterv2/face/{character_id}/{face_name}" },
+            { "character_face_v2", "live_pv/model/characterv2/face/{character_id:02d}/{face_name}" },
             { "character_head_optional", "live_pv/model/character/head_optional/{character3d_id:04d}/{variant}" },
             { "character_head_optional_v2", "live_pv/model/characterv2/head_optional/{character3d_id:04d}/{variant}" },
             { "height_fog", "live_pv/model/height_fog/{id:04d}" },

@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using UnityEngine;
 using ProSek.Generated;
@@ -9,10 +10,24 @@ namespace ProSek.Core
 {
     /// <summary>
     /// Loads and caches Project Sekai asset bundles from a <see cref="PjskStore"/>
-    /// with a config-sized in-memory LRU cache and background decryption support.
+    /// with manifest dependency graph resolution, a config-sized in-memory LRU cache,
+    /// and background decryption support.
     /// </summary>
     public class PjskBundleLoader
     {
+        [Serializable]
+        private class ManifestDepsEntry
+        {
+            public string name;
+            public string[] deps;
+        }
+
+        [Serializable]
+        private class ManifestDepsDocument
+        {
+            public ManifestDepsEntry[] bundles;
+        }
+
         public static string[] ShaderBundles => PjskGeneratedConfig.ShaderBundles;
 
         private readonly PjskStore _store;
@@ -21,7 +36,11 @@ namespace ProSek.Core
         private readonly LinkedList<string> _lruOrder = new LinkedList<string>();
         private readonly Dictionary<string, LinkedListNode<string>> _lruNodes = new Dictionary<string, LinkedListNode<string>>();
         private readonly HashSet<string> _pinned = new HashSet<string>();
+        private readonly Dictionary<string, string[]> _dependencies = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        private readonly List<string> _manifestNames = new List<string>();
+        private readonly HashSet<string> _warnedMissingDeps = new HashSet<string>(StringComparer.Ordinal);
         private bool _shadersReady;
+        private bool _depsLoaded;
 
         public PjskBundleLoader(PjskStore store, int maxLruEntries = 0)
         {
@@ -33,6 +52,141 @@ namespace ProSek.Core
         public int LoadedCount => _loaded.Count;
         public int MaxLruEntries => _maxLruEntries;
         public int EvictionCount { get; private set; }
+        public int DependencyEdgeCount => _dependencies.Count;
+
+        private string ResolveManifestIndexPath()
+        {
+            string[] candidates =
+            {
+                _store != null && !string.IsNullOrEmpty(_store.Root)
+                    ? Path.Combine(_store.Root, "prosek", "manifest_index.json")
+                    : null,
+                _store != null && !string.IsNullOrEmpty(_store.FallbackRoot)
+                    ? Path.Combine(_store.FallbackRoot, "prosek", "manifest_index.json")
+                    : null,
+                Path.Combine(Application.persistentDataPath, "prosek", "manifest_index.json"),
+                Path.Combine(Application.streamingAssetsPath, "prosek", "manifest_index.json"),
+            };
+            foreach (string c in candidates)
+            {
+                if (!string.IsNullOrEmpty(c) && File.Exists(c))
+                {
+                    return c;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Ensure bundle dependency edges from <c>manifest_index.json</c> are loaded.</summary>
+        public void EnsureDependenciesLoaded()
+        {
+            if (_depsLoaded)
+            {
+                return;
+            }
+            _depsLoaded = true;
+            string path = ResolveManifestIndexPath();
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+            try
+            {
+                string json = File.ReadAllText(path);
+                ManifestDepsDocument doc = JsonUtility.FromJson<ManifestDepsDocument>(json);
+                if (doc?.bundles == null)
+                {
+                    return;
+                }
+                _dependencies.Clear();
+                _manifestNames.Clear();
+                foreach (ManifestDepsEntry entry in doc.bundles)
+                {
+                    if (entry == null || string.IsNullOrEmpty(entry.name))
+                    {
+                        continue;
+                    }
+                    _manifestNames.Add(entry.name);
+                    if (entry.deps != null && entry.deps.Length > 0)
+                    {
+                        _dependencies[entry.name] = entry.deps;
+                    }
+                }
+                Debug.Log($"[ProSek] loaded manifest dependency graph: {_manifestNames.Count} bundles, {_dependencies.Count} with deps");
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[ProSek] could not parse manifest dependencies from '{path}': {e.Message}");
+            }
+        }
+
+        /// <summary>Register dependency edges already parsed by another component (e.g. PjskAssetBrowser).</summary>
+        public void RegisterManifestIndex(IEnumerable<string> names, IEnumerable<KeyValuePair<string, string[]>> deps)
+        {
+            _manifestNames.Clear();
+            _dependencies.Clear();
+            if (names != null)
+            {
+                _manifestNames.AddRange(names);
+            }
+            if (deps != null)
+            {
+                foreach (var kv in deps)
+                {
+                    if (!string.IsNullOrEmpty(kv.Key) && kv.Value != null && kv.Value.Length > 0)
+                    {
+                        _dependencies[kv.Key] = kv.Value;
+                    }
+                }
+            }
+            _depsLoaded = true;
+        }
+
+        /// <summary>Return all cached bundle names matching <paramref name="prefix"/> from the manifest index.</summary>
+        public List<string> FindCachedBundlesWithPrefix(string prefix)
+        {
+            EnsureDependenciesLoaded();
+            var matches = new List<string>();
+            if (string.IsNullOrEmpty(prefix))
+            {
+                return matches;
+            }
+            for (int i = 0; i < _manifestNames.Count; i++)
+            {
+                string name = _manifestNames[i];
+                if (name.StartsWith(prefix, StringComparison.Ordinal) && _store.Exists(name))
+                {
+                    matches.Add(name);
+                }
+            }
+            return matches;
+        }
+
+        public IReadOnlyList<string> GetDirectDependencies(string bundleName)
+        {
+            EnsureDependenciesLoaded();
+            if (!string.IsNullOrEmpty(bundleName) && _dependencies.TryGetValue(bundleName, out string[] deps))
+            {
+                return deps;
+            }
+            return Array.Empty<string>();
+        }
+
+        private void CollectTransitiveDependencies(string bundleName, HashSet<string> visited, List<string> ordered)
+        {
+            if (string.IsNullOrEmpty(bundleName) || !visited.Add(bundleName))
+            {
+                return;
+            }
+            if (_dependencies.TryGetValue(bundleName, out string[] deps))
+            {
+                for (int i = 0; i < deps.Length; i++)
+                {
+                    CollectTransitiveDependencies(deps[i], visited, ordered);
+                }
+            }
+            ordered.Add(bundleName);
+        }
 
         public void PreloadShaders()
         {
@@ -133,17 +287,12 @@ namespace ProSek.Core
             return bundle;
         }
 
-        /// <summary>
-        /// Stream-decrypt container into disk cache off the main UI thread, then stream via
-        /// <c>LoadFromFileAsync</c> so large bundles never freeze the UI (<c>PLAN.md</c> §9).
-        /// </summary>
-        public IEnumerator LoadAsync(
+        private IEnumerator LoadSingleAsync(
             string bundleName,
             Action<AssetBundle> onLoaded,
-            Action<string> onError = null,
-            Func<bool> isCancelled = null)
+            Action<string> onError,
+            Func<bool> isCancelled)
         {
-            PreloadShaders();
             if (_loaded.TryGetValue(bundleName, out AssetBundle cached) && cached != null)
             {
                 TouchLru(bundleName);
@@ -211,9 +360,93 @@ namespace ProSek.Core
             onLoaded?.Invoke(req.assetBundle);
         }
 
+        /// <summary>
+        /// Recursively load manifest dependencies, then stream-decrypt and load the target bundle
+        /// off the main UI thread (<c>PLAN.md</c> §9).
+        /// </summary>
+        public IEnumerator LoadAsync(
+            string bundleName,
+            Action<AssetBundle> onLoaded,
+            Action<string> onError = null,
+            Func<bool> isCancelled = null)
+        {
+            PreloadShaders();
+            EnsureDependenciesLoaded();
+
+            var ordered = new List<string>();
+            CollectTransitiveDependencies(bundleName, new HashSet<string>(StringComparer.Ordinal), ordered);
+
+            // Load dependencies first (everything except the target itself)
+            for (int i = 0; i < ordered.Count - 1; i++)
+            {
+                if (isCancelled != null && isCancelled())
+                {
+                    yield break;
+                }
+                string dep = ordered[i];
+                if (_loaded.TryGetValue(dep, out AssetBundle existing) && existing != null)
+                {
+                    TouchLru(dep);
+                    continue;
+                }
+                if (!_store.Exists(dep))
+                {
+                    if (_warnedMissingDeps.Add(dep))
+                    {
+                        Debug.LogWarning($"[ProSek] missing dependency bundle '{dep}' (required by '{bundleName}')");
+                    }
+                    continue;
+                }
+                string depErr = null;
+                yield return LoadSingleAsync(dep, _ => { }, e => depErr = e, isCancelled);
+                if (!string.IsNullOrEmpty(depErr))
+                {
+                    Debug.LogWarning($"[ProSek] dependency bundle '{dep}' failed to load: {depErr}");
+                }
+            }
+
+            if (isCancelled != null && isCancelled())
+            {
+                yield break;
+            }
+
+            yield return LoadSingleAsync(bundleName, onLoaded, onError, isCancelled);
+        }
+
         public AssetBundle LoadWithDependencies(string bundleName)
         {
             PreloadShaders();
+            EnsureDependenciesLoaded();
+
+            var ordered = new List<string>();
+            CollectTransitiveDependencies(bundleName, new HashSet<string>(StringComparer.Ordinal), ordered);
+
+            for (int i = 0; i < ordered.Count - 1; i++)
+            {
+                string dep = ordered[i];
+                if (_loaded.TryGetValue(dep, out AssetBundle existing) && existing != null)
+                {
+                    TouchLru(dep);
+                    continue;
+                }
+                if (!_store.Exists(dep))
+                {
+                    if (_warnedMissingDeps.Add(dep))
+                    {
+                        Debug.LogWarning($"[ProSek] missing dependency bundle '{dep}' (required by '{bundleName}')");
+                    }
+                    continue;
+                }
+                try
+                {
+                    Load(dep);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"[ProSek] dependency bundle '{dep}' failed to load: {e.Message}");
+                }
+            }
+
             return Load(bundleName);
         }
 

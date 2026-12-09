@@ -185,3 +185,24 @@
 ### Status
 - **Phases 0 through 6 complete (`PLAN.md` MVP + Performance + Update Handling all met and verified).**
 - Ready for optional **Phase 7 (Post-MVP)** extensions (full 3D scenes, UI layouts, and particle/post-FX timelines) gated by the same RE -> parser -> tests -> viewer workflow.
+
+## 2026-12-09 — Missing GameObjects, Missing Shaders & Full Emulator Data Sync
+
+### Root Causes & Fixes
+1. **Full Game Data Sync & Desktop Store Coverage (Issue #3)**:
+   - Updated `com.sega.pjsekai` on MuMuPlayer (`MainVM`) to `7.1.1`, completed all three in-game batch downloads (`基本ボイス`, `楽曲`, `3D・2D・原曲MV`), swept all 26 playable characters in `ライブ衣装` (`+42` bundles) and all unlocked unit flagship 3DMVs in `MV視聴` (*Tell Your World*, *needLe*, *Idol Shinsaitai*, *Ready Steady*, *Sekai wa Mada Hajimatte sura Inai*, *Kuyamu to Kaite Mirai*, *SEKAI*), pulling `244` new/updated bundles plus the updated encrypted master DB (`YUHXZyDBFcwbeeFD`, `396` tables) via upgraded parallel `tools/sync_store.py`.
+   - Fixed root-level bundle path resolution (names without `/`, stored directly at `<store>/<md5>`) in `src/game/pjsekai.py` and `PjskStore.cs`, raising local cache coverage to **`39,311 / 39,311` (100%)** including all 26 base characters + 5 unit Mikus (`01..31`), 9 stages (`0001..0008, 0014`), 13 stage decorations, 10 music items, and 8 `mv_data` configs.
+   - Upgraded `tools/make_desktop_bundles.py` with `--core-3d`, `--workers`, and UnityFS `lz4` packing, batch-transcoding **`2,735`** core 3D/stage/character/shader/timeline/area bundles (`6,708` mobile ASTC/ETC2 textures -> RGBA32, `0` errors) into `cache/desktop/data`.
+   - Added dual-store fallback (`cache/desktop/data` -> `cache/data`) plus automatic background on-demand desktop transcoding in `PjskStore.cs` (and fallback audio/video lookup in `PjskAudio.cs` / `ViewerBootstrap.cs`) so every bundle in the 39k catalog opens seamlessly on Windows desktop.
+2. **Missing / Pink Shaders (Issue #2)**:
+   - Added `Assets/Shaders/ProSekStageTransparent.shader` (`ProSek/StageTransparent`, `Blend SrcAlpha OneMinusSrcAlpha`, `ZWrite Off`, `Cull Off`), pinned it into `Always Included Shaders` via `ProSekTools.cs`, and expanded `games/pjsekai.yaml` + codegen (`DefaultCostumeIds`, `TransparentSubstituteShader`, `TransparentTokens`, expanded `GameShaderPrefixes`/`AdditiveTokens`/`AlbedoProperties`).
+   - Fixed `PjskMaterialRemap.cs` so `Hidden/InternalErrorShader`, null/unsupported shaders, and all game shader prefixes are never skipped; fixed `FindColor`/`FindFloat` to read serialized `m_SavedProperties` without gating on `HasProperty`; routed opaque/cutout, alpha-blended, and additive/glow materials cleanly; and added `ParticleSystemRenderer.trailMaterial` remapping plus `CountBrokenShaders` diagnostics.
+3. **Missing GameObjects, Character Resolution & Hair Constraints (Issue #1)**:
+   - Exported manifest `deps` into `manifest_index.json` (`2,764` bundles with dependency edges) and implemented recursive transitive dependency loading in `PjskBundleLoader.cs` (`LoadWithDependencies` and `LoadAsync`).
+   - Disabled Unity engine & managed code stripping (`stripEngineCode = false`, `ManagedStrippingLevel.Disabled`) in both `ProSekTools.BuildWindows` and `ProSekTools.BuildPlayer`.
+   - Fixed zero-padded `{character_id:02d}` paths, added `ladies_l`/`men_l` body variants and `[1, 9001]` default costumes + dynamic manifest prefix discovery + `gameCharacterUnitId -> base gameCharacterId` fallback, multi-prefab `.prefab` instantiation in `CharacterPlayer.LoadArbitraryModelBundle`, stage accessory loading (`stage_decoration/*`, `camera_decoration/*`) in `LivePvPlayer.LoadStageAccessories`, recursive extra-bone reparenting + `IConstraint` (`ParentConstraint`/`RotationConstraint`) source rebinding, and per-slot choreography clips (`motion_{id}_{slot:02d}`).
+
+### Verification
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `stripEngineCode: False`, `ProSek/StageTransparent` pinned).
+- Headless previews verified across songs `1`, `51` (WxS, 5 dancers), `54` (VBS, 5 dancers), `57` (MMJ, 5 dancers), `60` (N25, 5 dancers), `63` (Leo/need, 5 dancers), and `live2d/model/21miku_normal`: **`unsupported=0` shaders across every stage and dancer**, all 5 dancers loaded with clean hair/rigging and stage accessories, and on-demand Live2D transcode verified (`212` drawables).
+- `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS** (including `test_hardcode_lint`).

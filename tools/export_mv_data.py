@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.core.config import load_game_config  # noqa: E402
+from src.game.pjsekai import ManifestParser  # noqa: E402
 import tools.pjsk_inspect as inspect_tool  # noqa: E402
 
 
@@ -60,10 +61,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.id is not None:
         ids = [args.id]
     else:
-        manifest = json.loads(cfg.resolve_path(cfg.raw["paths"]["manifest_json"]).read_text(encoding="utf-8"))
+        manifest_raw = cfg.store_root / cfg.raw["formats"]["manifest"]["filename"]
+        if manifest_raw.is_file():
+            bundle_names = ManifestParser(cfg).parse_bytes(manifest_raw.read_bytes(), source=manifest_raw).bundles.keys()
+        else:
+            manifest = json.loads(cfg.resolve_path(cfg.raw["paths"]["manifest_json"]).read_text(encoding="utf-8"))
+            bundle_names = manifest.get("bundles", {}).keys()
         ids = sorted(
             int(name.rsplit("/", 1)[-1])
-            for name in manifest.get("bundles", {})
+            for name in bundle_names
             if name.startswith("live_pv/mv_data/") and name.rsplit("/", 1)[-1].isdigit()
         )
 
