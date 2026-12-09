@@ -21,6 +21,8 @@ namespace ProSek.Core
         public string pronunciation;
         public int dancerCount;
         public bool hasMv;
+        public bool has2dMv;
+        public bool hasOriginalMv;
         public int[] mvCharacters;
         public string jacket;
         public string jacketBundle;
@@ -35,10 +37,21 @@ namespace ProSek.Core
         public bool stageCached;
         /// <summary>Stage model id from the song's mv_data; 0 when it was never downloaded.</summary>
         public int stageId;
+        public string sekaiMvBundle;
+        public bool sekaiMvCached;
+        public string originalMvBundle;
+        public bool originalMvCached;
+        public bool audioCached;
         public VocalInfo[] vocals;
 
-        /// <summary>Everything needed to render the MV is present in the local store.</summary>
+        /// <summary>Everything needed to render the 3D MV is present in the local store.</summary>
         public bool MvPlayable => hasMv && stageCached && cameraCached;
+
+        /// <summary>True if a 2D MV or Original MV bundle is cached locally.</summary>
+        public bool Any2dVideoPlayable => sekaiMvCached || originalMvCached;
+
+        /// <summary>True if this song can be played in any mode (3D MV, 2D/Orig MV, or Audio).</summary>
+        public bool AnyPlayable => MvPlayable || Any2dVideoPlayable || audioCached;
 
         /// <summary>Stage to build, falling back to the default arena.</summary>
         public int ResolvedStageId => stageId > 0 ? stageId : 1;
@@ -73,6 +86,17 @@ namespace ProSek.Core
         public int id;
         public string name;
         public string assetbundleName;
+        public string bundle;
+        public bool cached;
+    }
+
+    [Serializable]
+    public class SceneBundleInfo
+    {
+        public string id;
+        public string name;
+        public string bundle;
+        public bool cached;
     }
 
     [Serializable]
@@ -119,6 +143,8 @@ namespace ProSek.Core
         public CharacterInfo[] characters;
         public CharacterUnitInfo[] characterUnits;
         public StageInfo[] stages;
+        public SceneBundleInfo[] stageDecorations;
+        public SceneBundleInfo[] areas;
         public CardInfo[] cards;
         public Live2DInfo[] live2d;
     }
@@ -135,7 +161,9 @@ namespace ProSek.Core
         public SongInfo[] Songs => Data.songs;
         public CharacterInfo[] Characters => Data.characters;
         public CharacterUnitInfo[] CharacterUnits => Data.characterUnits ?? Array.Empty<CharacterUnitInfo>();
-        public StageInfo[] Stages => Data.stages;
+        public StageInfo[] Stages => Data.stages ?? Array.Empty<StageInfo>();
+        public SceneBundleInfo[] StageDecorations => Data.stageDecorations ?? Array.Empty<SceneBundleInfo>();
+        public SceneBundleInfo[] Areas => Data.areas ?? Array.Empty<SceneBundleInfo>();
         public CardInfo[] Cards => Data.cards ?? Array.Empty<CardInfo>();
         public Live2DInfo[] Live2Ds => Data.live2d ?? Array.Empty<Live2DInfo>();
 
@@ -264,6 +292,52 @@ namespace ProSek.Core
                     s.mvDataCached = store.Exists(s.mvDataBundle);
                     s.characterCached = store.Exists(s.characterBundle);
                     s.jacketCached = store.Exists(s.jacketBundle);
+                    s.sekaiMvCached = !string.IsNullOrEmpty(s.sekaiMvBundle) && store.Exists(s.sekaiMvBundle);
+                    s.originalMvCached = !string.IsNullOrEmpty(s.originalMvBundle) && store.Exists(s.originalMvBundle);
+                    bool anyAudio = false;
+                    if (s.vocals != null)
+                    {
+                        foreach (VocalInfo v in s.vocals)
+                        {
+                            if (v != null && !string.IsNullOrEmpty(v.assetbundleName) &&
+                                store.Exists(PjskPaths.MusicLong(v.assetbundleName)))
+                            {
+                                anyAudio = true;
+                                break;
+                            }
+                        }
+                    }
+                    s.audioCached = anyAudio;
+                }
+            }
+            if (Data.stages != null)
+            {
+                foreach (StageInfo st in Data.stages)
+                {
+                    if (st != null && !string.IsNullOrEmpty(st.bundle))
+                    {
+                        st.cached = store.Exists(st.bundle);
+                    }
+                }
+            }
+            if (Data.stageDecorations != null)
+            {
+                foreach (SceneBundleInfo sd in Data.stageDecorations)
+                {
+                    if (sd != null && !string.IsNullOrEmpty(sd.bundle))
+                    {
+                        sd.cached = store.Exists(sd.bundle);
+                    }
+                }
+            }
+            if (Data.areas != null)
+            {
+                foreach (SceneBundleInfo a in Data.areas)
+                {
+                    if (a != null && !string.IsNullOrEmpty(a.bundle))
+                    {
+                        a.cached = store.Exists(a.bundle);
+                    }
                 }
             }
             if (Data.cards != null)
@@ -286,6 +360,14 @@ namespace ProSek.Core
                     }
                 }
             }
+        }
+
+        /// <summary>All songs in master catalog sorted by id ascending.</summary>
+        public List<SongInfo> AllSongs()
+        {
+            var list = new List<SongInfo>(Data.songs ?? Array.Empty<SongInfo>());
+            list.Sort((a, b) => a.id.CompareTo(b.id));
+            return list;
         }
 
         /// <summary>Songs with a playable MV, newest first by id.</summary>

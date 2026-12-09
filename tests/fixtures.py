@@ -134,8 +134,8 @@ def make_synthetic_usm_bytes() -> bytes:
     """Build a minimal valid `CRID` USM with header + two `@SFV` MPEG video chunks."""
     def make_chunk(fourcc: bytes, payload_type: int, body: bytes) -> bytes:
         cri_hdr = bytearray(24)
-        struct.pack_into(">HH", cri_hdr, 2, 24, 0)  # data_offset=24, pad=0
-        cri_hdr[9] = payload_type
+        struct.pack_into(">HH", cri_hdr, 0, 24, 0)  # data_offset=24, pad=0
+        cri_hdr[7] = payload_type
         chunk_payload = bytes(cri_hdr) + body
         return fourcc + struct.pack(">I", len(chunk_payload)) + chunk_payload
 

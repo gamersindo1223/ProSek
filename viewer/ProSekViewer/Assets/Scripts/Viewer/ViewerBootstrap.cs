@@ -8,20 +8,34 @@ using CharacterInfo = ProSek.Core.CharacterInfo;
 namespace ProSek.Viewer
 {
     /// <summary>
-    /// Main application shell: Songs (3D/2D MV), 3D Character & Model Viewer with Animation
-    /// & glTF/FBX Export, Cards/Texture Inspector, Live2D, Audio Player, and Manifest Asset Browser.
+    /// Main application shell: All 746 Songs (3D MV, 2D MV, Original MV, Audio),
+    /// Stages & 3D Areas Browser, 3D Character & Model Viewer with Animation & glTF/FBX Export,
+    /// Cards/Texture Inspector, Live2D, Audio Player, and Manifest Asset Browser.
     /// </summary>
     public class ViewerBootstrap : MonoBehaviour
     {
         private enum Mode
         {
             Songs,
+            Stages,
             Characters,
             Cards,
             Live2D,
             Audio,
             Assets,
         }
+
+        private sealed class StageBrowserItem
+        {
+            public string Kind;      // "Stage", "Deco", "Area"
+            public string Label;
+            public string Bundle;
+            public int StageId;      // >0 for live_pv/model/stage/{id}
+            public bool Cached;
+        }
+
+        private static readonly string[] SongFilterLabels = { "All", "3D", "2D", "Orig", "Audio" };
+        private static readonly string[] StageFilterLabels = { "All", "Stages", "Decos", "Areas" };
 
         private PjskMaster _master;
         private PjskStore _store;
@@ -37,23 +51,40 @@ namespace ProSek.Viewer
 
         private Mode _mode = Mode.Songs;
 
-        private List<SongInfo> _mvSongs = new List<SongInfo>();
+        private List<SongInfo> _allSongs = new List<SongInfo>();
+        private List<StageBrowserItem> _stageItems = new List<StageBrowserItem>();
+        private List<StageInfo> _cachedStages = new List<StageInfo>();
         private List<CardInfo> _cardList = new List<CardInfo>();
         private List<Live2DInfo> _live2dList = new List<Live2DInfo>();
         private HashSet<int> _videos = new HashSet<int>();
+
         private Vector2 _songScroll;
+        private Vector2 _stageScroll;
         private Vector2 _characterScroll;
         private Vector2 _cardScroll;
         private Vector2 _live2dScroll;
         private Vector2 _audioScroll;
+
         private string _filter = string.Empty;
+        private int _songFilterMode;
+        private string _stageFilter = string.Empty;
+        private int _stageFilterMode;
         private string _cardFilter = string.Empty;
         private string _live2dFilter = string.Empty;
         private string _animSongIdInput = "1";
         private string _songNeedle = string.Empty;
+
         private SongInfo _selected;
+        private int _selectedVocalIdx;
+        private int _selectedStageOverrideId;
+        private Texture2D _selectedJacketTex;
+        private int _selectedJacketSongId = -1;
+
+        private StageBrowserItem _selectedStageItem;
+        private GameObject _activeStageOrSceneGo;
         private CharacterInfo _selectedCharacter;
         private Live2DInfo _live2dSelected;
+
         private string _status = "starting";
         private bool _showOnlyCached;
         private bool _showOnlyCachedCards = true;
@@ -61,10 +92,12 @@ namespace ProSek.Viewer
         private bool _uiHidden;
         private bool _showLightingPanel;
         private bool _stopVideoRequested;
+        private bool _audioOnlyMode;
         private float _fps;
         private Action _deferred;
 
         private readonly List<SongInfo> _songView = new List<SongInfo>();
+        private readonly List<StageBrowserItem> _stageView = new List<StageBrowserItem>();
         private readonly List<CardInfo> _cardView = new List<CardInfo>();
         private readonly List<Live2DInfo> _live2dView = new List<Live2DInfo>();
 
@@ -87,13 +120,48 @@ namespace ProSek.Viewer
             {
                 return;
             }
-            foreach (SongInfo song in _mvSongs)
+            foreach (SongInfo song in _allSongs)
             {
                 if (song.id == last)
                 {
-                    _selected = song;
+                    SelectSong(song);
                     return;
                 }
+            }
+        }
+
+        private void SelectSong(SongInfo song)
+        {
+            _selected = song;
+            _selectedVocalIdx = 0;
+            _selectedStageOverrideId = song != null ? song.ResolvedStageId : 1;
+            LoadSelectedJacket(song);
+        }
+
+        private void LoadSelectedJacket(SongInfo song)
+        {
+            if (song == null || song.id == _selectedJacketSongId)
+            {
+                return;
+            }
+            _selectedJacketSongId = song.id;
+            _selectedJacketTex = null;
+            if (string.IsNullOrEmpty(song.jacketBundle) || _loader == null || !_store.Exists(song.jacketBundle))
+            {
+                return;
+            }
+            try
+            {
+                AssetBundle ab = _loader.LoadWithDependencies(song.jacketBundle);
+                Texture2D[] texs = ab.LoadAllAssets<Texture2D>();
+                if (texs != null && texs.Length > 0)
+                {
+                    _selectedJacketTex = texs[0];
+                }
+            }
+            catch (Exception)
+            {
+                _selectedJacketTex = null;
             }
         }
 
@@ -103,6 +171,62 @@ namespace ProSek.Viewer
             {
                 PlayerPrefs.SetInt("ProSek.LastSong", _selected.id);
                 PlayerPrefs.Save();
+            }
+        }
+
+        private void BuildStageBrowserItems()
+        {
+            _stageItems.Clear();
+            _cachedStages.Clear();
+            if (_master == null)
+            {
+                return;
+            }
+            foreach (StageInfo st in _master.Stages)
+            {
+                if (st == null) continue;
+                string bundle = string.IsNullOrEmpty(st.bundle) ? PjskPaths.Stage(st.id) : st.bundle;
+                bool cached = _store != null && _store.Exists(bundle);
+                st.bundle = bundle;
+                st.cached = cached;
+                if (cached)
+                {
+                    _cachedStages.Add(st);
+                }
+                _stageItems.Add(new StageBrowserItem
+                {
+                    Kind = "Stage",
+                    Label = $"{st.id:0000}  {st.name}",
+                    Bundle = bundle,
+                    StageId = st.id,
+                    Cached = cached,
+                });
+            }
+            foreach (SceneBundleInfo deco in _master.StageDecorations)
+            {
+                if (deco == null) continue;
+                bool cached = _store != null && _store.Exists(deco.bundle);
+                _stageItems.Add(new StageBrowserItem
+                {
+                    Kind = "Deco",
+                    Label = deco.name,
+                    Bundle = deco.bundle,
+                    StageId = 0,
+                    Cached = cached,
+                });
+            }
+            foreach (SceneBundleInfo area in _master.Areas)
+            {
+                if (area == null) continue;
+                bool cached = _store != null && _store.Exists(area.bundle);
+                _stageItems.Add(new StageBrowserItem
+                {
+                    Kind = "Area",
+                    Label = string.IsNullOrEmpty(area.name) ? area.id : $"{area.id}  {area.name}",
+                    Bundle = area.bundle,
+                    StageId = 0,
+                    Cached = cached,
+                });
             }
         }
 
@@ -124,7 +248,7 @@ namespace ProSek.Viewer
                 _assetBrowser.OnOpenAnimationBundle = OpenArbitraryAnimation;
                 _assetBrowser.OnOpenLive2DBundle = OpenArbitraryLive2D;
 
-                _mvSongs = _master.MvSongs();
+                _allSongs = _master.AllSongs();
                 _videos = PjskVideoPlayer.Scan(_store.Root);
                 if (!string.IsNullOrEmpty(_store.FallbackRoot))
                 {
@@ -133,22 +257,23 @@ namespace ProSek.Viewer
                         _videos.Add(vid);
                     }
                 }
-                if (_videos.Count > 0)
+                foreach (int vid in PjskVideoPlayer.Scan(PjskStore.ResolveDiskCacheRoot()))
                 {
-                    var listed = new HashSet<int>();
-                    foreach (SongInfo song in _mvSongs) listed.Add(song.id);
-                    foreach (SongInfo song in _master.Songs)
-                    {
-                        if (!song.hasMv && _videos.Contains(song.id) && listed.Add(song.id))
-                        {
-                            _mvSongs.Add(song);
-                        }
-                    }
+                    _videos.Add(vid);
                 }
+                BuildStageBrowserItems();
                 _cardList = new List<CardInfo>(_master.Cards);
                 _live2dList = new List<Live2DInfo>(_master.Live2Ds);
                 RestoreSelection();
-                _status = $"{_master.Songs.Length} songs, {_mvSongs.Count} MV, {_cardList.Count} cards, {_live2dList.Count} Live2D";
+
+                int mv3dCount = 0;
+                int mv2dCount = 0;
+                foreach (SongInfo s in _allSongs)
+                {
+                    if (s.MvPlayable) mv3dCount++;
+                    if (s.Any2dVideoPlayable || _videos.Contains(s.id)) mv2dCount++;
+                }
+                _status = $"{_allSongs.Count} songs ({mv3dCount} 3D, {mv2dCount} 2D/Orig), {_cachedStages.Count} stages, {_master.Areas.Length} areas";
             }
             catch (Exception e)
             {
@@ -233,7 +358,6 @@ namespace ProSek.Viewer
             }
 
             bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-            // Pan with Middle-drag or Shift+Right-drag
             if (Input.GetMouseButton(2) || (Input.GetMouseButton(1) && shift))
             {
                 float panScale = Mathf.Max(0.002f, _distance * 0.0025f);
@@ -331,11 +455,14 @@ namespace ProSek.Viewer
                 {
                     GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _video.Image, ScaleMode.ScaleToFit);
                 }
-                if (GUI.Button(new Rect(Screen.width - 130f, 12f, 110f, 30f), "Stop 2D MV"))
+                if (GUI.Button(new Rect(Screen.width - 130f, 12f, 110f, 30f), "Stop MV"))
                 {
                     _stopVideoRequested = true;
                 }
-                GUILayout.Label($"2D MV {_video.Time:F1}s / {_video.Length:F1}s");
+                string audioInfo = _audio != null && _audio.IsReady
+                    ? $"  |  audio {_audio.Time:F1}s / {_audio.Length:F1}s"
+                    : (_audio != null && _audio.IsDecoding ? "  |  decoding audio..." : string.Empty);
+                GUI.Box(new Rect(12f, 12f, 360f, 28f), $"2D/Orig MV {_video.Time:F1}s / {_video.Length:F1}s{audioInfo}");
                 return;
             }
 
@@ -367,7 +494,9 @@ namespace ProSek.Viewer
                 DrawCameraAndLightingPanel();
             }
 
-            if (_assetBrowser != null && _assetBrowser.IsBusy)
+            if ((_assetBrowser != null && _assetBrowser.IsBusy) ||
+                (_video != null && _video.IsExtracting) ||
+                (_audio != null && _audio.IsDecoding))
             {
                 DrawBusyBanner();
             }
@@ -376,6 +505,9 @@ namespace ProSek.Viewer
             {
                 case Mode.Songs:
                     DrawDetails();
+                    break;
+                case Mode.Stages:
+                    DrawStageDetails();
                     break;
                 case Mode.Characters:
                     DrawCharacterDetails();
@@ -397,12 +529,19 @@ namespace ProSek.Viewer
 
         private void DrawBusyBanner()
         {
+            string msg = (_video != null && _video.IsExtracting)
+                ? "Extracting 2D/Original MV video..."
+                : (_audio != null && _audio.IsDecoding)
+                    ? "Decoding song audio..."
+                    : _assetBrowser.BusyMessage;
             GUILayout.BeginArea(new Rect(336f, Screen.height - 42f, 480f, 34f), GUI.skin.box);
             GUILayout.BeginHorizontal();
-            GUILayout.Label(_assetBrowser.BusyMessage, GUILayout.Width(370f));
+            GUILayout.Label(msg, GUILayout.Width(370f));
             if (GUILayout.Button("Cancel", GUILayout.Width(80f)))
             {
-                _assetBrowser.CancelCurrentOperation();
+                _assetBrowser?.CancelCurrentOperation();
+                _video?.Stop();
+                _audio?.Unload();
             }
             GUILayout.EndHorizontal();
             GUILayout.EndArea();
@@ -412,11 +551,12 @@ namespace ProSek.Viewer
         {
             GUILayout.BeginArea(new Rect(336, 8, Screen.width - 344, 30));
             GUILayout.BeginHorizontal(GUI.skin.box);
-            if (GUILayout.Button("Songs", GUILayout.Width(68))) _deferred = () => SwitchMode(Mode.Songs);
-            if (GUILayout.Button("Characters", GUILayout.Width(92))) _deferred = () => SwitchMode(Mode.Characters);
-            if (GUILayout.Button("Cards", GUILayout.Width(64))) _deferred = () => SwitchMode(Mode.Cards);
-            if (GUILayout.Button("Live2D", GUILayout.Width(68))) _deferred = () => SwitchMode(Mode.Live2D);
-            if (GUILayout.Button("Audio", GUILayout.Width(64)))
+            if (GUILayout.Button("Songs", GUILayout.Width(62))) _deferred = () => SwitchMode(Mode.Songs);
+            if (GUILayout.Button("Stages", GUILayout.Width(64))) _deferred = () => SwitchMode(Mode.Stages);
+            if (GUILayout.Button("Characters", GUILayout.Width(86))) _deferred = () => SwitchMode(Mode.Characters);
+            if (GUILayout.Button("Cards", GUILayout.Width(58))) _deferred = () => SwitchMode(Mode.Cards);
+            if (GUILayout.Button("Live2D", GUILayout.Width(64))) _deferred = () => SwitchMode(Mode.Live2D);
+            if (GUILayout.Button("Audio", GUILayout.Width(58)))
             {
                 _deferred = () =>
                 {
@@ -424,7 +564,7 @@ namespace ProSek.Viewer
                     _assetBrowser?.SetFilterPreset("audio");
                 };
             }
-            if (GUILayout.Button("Assets", GUILayout.Width(68)))
+            if (GUILayout.Button("Assets", GUILayout.Width(62)))
             {
                 _deferred = () =>
                 {
@@ -432,12 +572,12 @@ namespace ProSek.Viewer
                     _assetBrowser?.EnsureIndexLoaded();
                 };
             }
-            if (GUILayout.Button("Cam/Light", GUILayout.Width(84)))
+            if (GUILayout.Button("Cam/Light", GUILayout.Width(78)))
             {
                 _deferred = () => _showLightingPanel = !_showLightingPanel;
             }
-            if (GUILayout.Button("Hide UI", GUILayout.Width(68))) _deferred = () => _uiHidden = true;
-            if (GUILayout.Button("Capture", GUILayout.Width(72)))
+            if (GUILayout.Button("Hide UI", GUILayout.Width(64))) _deferred = () => _uiHidden = true;
+            if (GUILayout.Button("Capture", GUILayout.Width(66)))
             {
                 string file = $"ProSek_{DateTime.Now:yyyyMMdd_HHmmss}.png";
                 ScreenCapture.CaptureScreenshot(file);
@@ -445,7 +585,7 @@ namespace ProSek.Viewer
             }
             GUILayout.FlexibleSpace();
             GUILayout.Label($"{_fps:F0} fps");
-            GUILayout.Label(Shorten(_status, 80));
+            GUILayout.Label(Shorten(_status, 72));
             GUILayout.EndHorizontal();
             GUILayout.EndArea();
         }
@@ -555,6 +695,9 @@ namespace ProSek.Viewer
                 case Mode.Songs:
                     DrawSongList();
                     break;
+                case Mode.Stages:
+                    DrawStageList();
+                    break;
                 case Mode.Characters:
                     DrawCharacterList();
                     break;
@@ -572,7 +715,7 @@ namespace ProSek.Viewer
                     break;
             }
 
-            GUILayout.Label($"bundles cached in RAM: {(_loader != null ? _loader.LoadedCount : 0)} (evicted: {(_loader != null ? _loader.EvictionCount : 0)})");
+            GUILayout.Label($"bundles in RAM: {(_loader != null ? _loader.LoadedCount : 0)} (evicted: {(_loader != null ? _loader.EvictionCount : 0)})");
             GUILayout.EndArea();
         }
 
@@ -607,15 +750,29 @@ namespace ProSek.Viewer
             GUILayout.EndScrollView();
         }
 
+        private bool MatchesSongFilterMode(SongInfo song)
+        {
+            switch (_songFilterMode)
+            {
+                case 1: return song.hasMv || song.cameraCached;
+                case 2: return song.has2dMv || song.sekaiMvCached;
+                case 3: return song.hasOriginalMv || song.originalMvCached;
+                case 4: return song.audioCached;
+                default: return true;
+            }
+        }
+
         private void RefreshViews()
         {
             _songView.Clear();
             string songNeedle = (_filter ?? string.Empty).Trim();
-            if (_mvSongs != null)
+            if (_allSongs != null)
             {
-                foreach (SongInfo song in _mvSongs)
+                foreach (SongInfo song in _allSongs)
                 {
-                    if (_showOnlyCached && !song.MvPlayable) continue;
+                    if (!MatchesSongFilterMode(song)) continue;
+                    bool playable = song.AnyPlayable || _videos.Contains(song.id);
+                    if (_showOnlyCached && !playable) continue;
                     if (songNeedle.Length > 0 &&
                         song.title.IndexOf(songNeedle, StringComparison.OrdinalIgnoreCase) < 0 &&
                         song.id.ToString().IndexOf(songNeedle, StringComparison.Ordinal) < 0)
@@ -636,6 +793,22 @@ namespace ProSek.Viewer
             {
                 _songNeedle = songNeedle;
                 _songScroll = Vector2.zero;
+            }
+
+            _stageView.Clear();
+            string stageNeedle = (_stageFilter ?? string.Empty).Trim();
+            foreach (StageBrowserItem item in _stageItems)
+            {
+                if (_stageFilterMode == 1 && item.Kind != "Stage") continue;
+                if (_stageFilterMode == 2 && item.Kind != "Deco") continue;
+                if (_stageFilterMode == 3 && item.Kind != "Area") continue;
+                if (stageNeedle.Length > 0 &&
+                    item.Label.IndexOf(stageNeedle, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    item.Bundle.IndexOf(stageNeedle, StringComparison.OrdinalIgnoreCase) < 0)
+                {
+                    continue;
+                }
+                _stageView.Add(item);
             }
 
             _cardView.Clear();
@@ -683,33 +856,219 @@ namespace ProSek.Viewer
             return character != null ? character.FullName : $"#{characterId}";
         }
 
+        private string SongBadges(SongInfo song)
+        {
+            var tags = new List<string>(3);
+            if (song.MvPlayable) tags.Add("3D");
+            if (song.sekaiMvCached) tags.Add("2D");
+            if (song.originalMvCached) tags.Add("Orig");
+            if (tags.Count == 0 && _videos.Contains(song.id)) tags.Add("2D");
+            if (tags.Count == 0 && song.audioCached) tags.Add("Aud");
+            return tags.Count > 0 ? "[" + string.Join("/", tags) + "]" : string.Empty;
+        }
+
         private void DrawSongList()
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Filter", GUILayout.Width(40));
-            _filter = GUILayout.TextField(_filter ?? string.Empty, GUILayout.Width(180));
-            _showOnlyCached = GUILayout.Toggle(_showOnlyCached, "cached", GUILayout.Width(64));
+            GUILayout.Label("Filter", GUILayout.Width(38));
+            _filter = GUILayout.TextField(_filter ?? string.Empty, GUILayout.Width(174));
+            _showOnlyCached = GUILayout.Toggle(_showOnlyCached, "ready", GUILayout.Width(60));
             GUILayout.EndHorizontal();
 
-            _songScroll = GUILayout.BeginScrollView(_songScroll, GUILayout.ExpandHeight(true));
-            foreach (SongInfo song in _songView)
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < SongFilterLabels.Length; i++)
             {
-                string label = $"{song.id,4}  {song.title}";
                 Color prev = GUI.color;
-                GUI.color = song.MvPlayable ? Color.white : new Color(1f, 1f, 1f, 0.45f);
-                if (GUILayout.Button(label))
+                if (_songFilterMode == i) GUI.color = Color.cyan;
+                if (GUILayout.Button(SongFilterLabels[i]))
+                {
+                    _songFilterMode = i;
+                    _songScroll = Vector2.zero;
+                }
+                GUI.color = prev;
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label($"showing {_songView.Count} / {_allSongs.Count} songs");
+
+            // Virtualized scroll list so 746 songs stay buttery smooth
+            const float rowHeight = 23f;
+            float viewHeight = Mathf.Max(160f, Screen.height - 165f);
+            _songScroll = GUILayout.BeginScrollView(_songScroll, GUILayout.Height(viewHeight));
+            int total = _songView.Count;
+            int first = Mathf.Clamp(Mathf.FloorToInt(_songScroll.y / rowHeight), 0, Mathf.Max(0, total - 1));
+            int visibleCount = Mathf.CeilToInt(viewHeight / rowHeight) + 3;
+            int last = Mathf.Min(total, first + visibleCount);
+
+            if (first > 0) GUILayout.Space(first * rowHeight);
+            for (int i = first; i < last; i++)
+            {
+                SongInfo song = _songView[i];
+                bool playable = song.AnyPlayable || _videos.Contains(song.id);
+                string badge = SongBadges(song);
+                string label = $"{song.id,3} {badge} {song.title}";
+                Color prev = GUI.color;
+                if (_selected != null && _selected.id == song.id)
+                {
+                    GUI.color = Color.cyan;
+                }
+                else
+                {
+                    GUI.color = playable ? Color.white : new Color(1f, 1f, 1f, 0.45f);
+                }
+                if (GUILayout.Button(label, GUILayout.Height(rowHeight - 2f)))
                 {
                     SongInfo picked = song;
                     _deferred = () =>
                     {
                         if (_player != null && _player.IsLoaded) StopPlayback();
-                        _selected = picked;
+                        SelectSong(picked);
                     };
                 }
                 GUI.color = prev;
             }
-            if (_songView.Count == 0) GUILayout.Label("(nothing matches)");
+            if (last < total) GUILayout.Space((total - last) * rowHeight);
+            if (total == 0) GUILayout.Label("(nothing matches)");
             GUILayout.EndScrollView();
+        }
+
+        private void DrawStageList()
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Filter", GUILayout.Width(38));
+            _stageFilter = GUILayout.TextField(_stageFilter ?? string.Empty, GUILayout.Width(240));
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < StageFilterLabels.Length; i++)
+            {
+                Color prev = GUI.color;
+                if (_stageFilterMode == i) GUI.color = Color.cyan;
+                if (GUILayout.Button(StageFilterLabels[i]))
+                {
+                    _stageFilterMode = i;
+                    _stageScroll = Vector2.zero;
+                }
+                GUI.color = prev;
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label($"showing {_stageView.Count} / {_stageItems.Count} scenes");
+
+            _stageScroll = GUILayout.BeginScrollView(_stageScroll, GUILayout.ExpandHeight(true));
+            foreach (StageBrowserItem item in _stageView)
+            {
+                Color prev = GUI.color;
+                if (_selectedStageItem == item) GUI.color = Color.cyan;
+                else GUI.color = item.Cached ? Color.white : new Color(1f, 1f, 1f, 0.45f);
+                if (GUILayout.Button($"[{item.Kind}] {item.Label}"))
+                {
+                    StageBrowserItem picked = item;
+                    _deferred = () => LoadStageBrowserItem(picked);
+                }
+                GUI.color = prev;
+            }
+            if (_stageView.Count == 0) GUILayout.Label("(nothing matches)");
+            GUILayout.EndScrollView();
+        }
+
+        private void LoadStageBrowserItem(StageBrowserItem item)
+        {
+            StopPlayback();
+            ClearLive2D();
+            _mode = Mode.Stages;
+            _selectedStageItem = item;
+            if (_dancers != null) _dancers.Clear();
+            if (_player != null) _player.UnloadStage();
+            if (_freeCamera != null) _freeCamera.enabled = true;
+            _activeStageOrSceneGo = null;
+
+            if (item.Kind == "Stage" && item.StageId > 0)
+            {
+                GameObject stage = _player.LoadStage(item.StageId);
+                _activeStageOrSceneGo = stage;
+                if (stage != null)
+                {
+                    int broken = PjskMaterialRemap.CountBrokenShaders(stage, out int totalMats);
+                    _status = $"Loaded {item.Label} ({_player.StageRendererCount} renderers, {totalMats} mats, {broken} broken)";
+                    FocusOnSceneBounds(stage);
+                }
+                else
+                {
+                    _status = "Stage load failed: " + _player.LastError;
+                }
+            }
+            else
+            {
+                _dancers = gameObject.GetComponent<CharacterPlayer>() ?? gameObject.AddComponent<CharacterPlayer>();
+                _dancers.Initialize(_loader, _master);
+                bool ok = _dancers.LoadArbitraryModelBundle(item.Bundle);
+                if (ok && _dancers.DancerCount > 0)
+                {
+                    _activeStageOrSceneGo = _dancers.Dancers[0];
+                    int broken = PjskMaterialRemap.CountBrokenShaders(_activeStageOrSceneGo, out int totalMats);
+                    int rcnt = _activeStageOrSceneGo.GetComponentsInChildren<Renderer>(true).Length;
+                    _status = $"Loaded {item.Label} ({rcnt} renderers, {totalMats} mats, {broken} broken)";
+                    FocusOnSceneBounds(_activeStageOrSceneGo);
+                }
+                else
+                {
+                    _status = "Scene load failed: " + _dancers.LastError;
+                }
+            }
+        }
+
+        private void FocusOnSceneBounds(GameObject root)
+        {
+            if (root == null) return;
+            Renderer[] renderers = root.GetComponentsInChildren<Renderer>(true);
+            if (renderers.Length == 0)
+            {
+                ApplyCameraPreset("stage");
+                return;
+            }
+            Bounds b = renderers[0].bounds;
+            for (int i = 1; i < renderers.Length; i++)
+            {
+                if (renderers[i].enabled) b.Encapsulate(renderers[i].bounds);
+            }
+            _pivot = b.center;
+            float radius = Mathf.Clamp(b.extents.magnitude, 2f, 45f);
+            _distance = Mathf.Clamp(radius * 1.4f, 4f, 60f);
+            _yaw = 180f;
+            _pitch = 16f;
+            UpdateFreeCamera();
+        }
+
+        private void DrawStageDetails()
+        {
+            float w = 360f;
+            GUILayout.BeginArea(new Rect(Screen.width - w - 8, 44, w, 250), GUI.skin.box);
+            GUILayout.Label("Stages, Decorations & 3D Sekai Areas");
+            GUILayout.Label("Right-drag: Orbit | Mid/Shift+Right: Pan | Scroll: Zoom");
+
+            if (_selectedStageItem != null)
+            {
+                GUILayout.Label($"[{_selectedStageItem.Kind}] {_selectedStageItem.Label}");
+                GUILayout.Label($"Bundle: {_selectedStageItem.Bundle}");
+                if (_activeStageOrSceneGo != null)
+                {
+                    int rcnt = _activeStageOrSceneGo.GetComponentsInChildren<Renderer>(true).Length;
+                    int broken = PjskMaterialRemap.CountBrokenShaders(_activeStageOrSceneGo, out int totalMats);
+                    GUILayout.Label($"Renderers: {rcnt}   Materials: {totalMats}   Broken: {broken}");
+
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button("Reframe")) FocusOnSceneBounds(_activeStageOrSceneGo);
+                    if (GUILayout.Button("Export glTF")) ExportLoadedModel(_activeStageOrSceneGo, null, true);
+                    if (GUILayout.Button("Export FBX")) ExportLoadedModel(_activeStageOrSceneGo, null, false);
+                    GUILayout.EndHorizontal();
+                }
+            }
+            else
+            {
+                GUILayout.Label($"Pick any of the {_stageItems.Count} Stages, Decorations, or 3D Areas on the left.");
+            }
+            GUILayout.EndArea();
         }
 
         private void DrawCharacterList()
@@ -734,30 +1093,123 @@ namespace ProSek.Viewer
         {
             if (_selected == null) return;
 
-            float w = 340f;
-            GUILayout.BeginArea(new Rect(Screen.width - w - 8, 44, w, 260), GUI.skin.box);
+            float w = 360f;
+            float h = _selectedJacketTex != null ? 440f : 330f;
+            GUILayout.BeginArea(new Rect(Screen.width - w - 8, 44, w, h), GUI.skin.box);
             GUILayout.Label($"{_selected.id}: {_selected.title}");
-            GUILayout.Label($"dancers: {_selected.dancerCount}   jacket: {_selected.jacket}");
-            GUILayout.Label($"mv data: {Mark(_selected.mvDataCached)}  camera: {Mark(_selected.cameraCached)}");
-            GUILayout.Label($"characters: {Mark(_selected.characterCached)}  stage: {Mark(_selected.stageCached)}");
+
+            if (_selectedJacketTex != null)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.FlexibleSpace();
+                GUILayout.Label(_selectedJacketTex, GUILayout.Width(110), GUILayout.Height(110));
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+            }
+
+            GUILayout.Label($"3D MV: {Mark(_selected.MvPlayable)} (mv_data: {Mark(_selected.mvDataCached)})  dancers: {_selected.dancerCount}");
+            GUILayout.Label($"2D MV: {Mark(_selected.sekaiMvCached)}   Orig MV: {Mark(_selected.originalMvCached)}   Audio: {Mark(_selected.audioCached)}");
+
+            // Vocal selector
+            if (_selected.vocals != null && _selected.vocals.Length > 0)
+            {
+                _selectedVocalIdx = Mathf.Clamp(_selectedVocalIdx, 0, _selected.vocals.Length - 1);
+                VocalInfo v = _selected.vocals[_selectedVocalIdx];
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("<", GUILayout.Width(26)))
+                {
+                    _selectedVocalIdx = (_selectedVocalIdx - 1 + _selected.vocals.Length) % _selected.vocals.Length;
+                }
+                GUILayout.Label($"Vocal {_selectedVocalIdx + 1}/{_selected.vocals.Length}: {v.type} ({v.assetbundleName})");
+                if (GUILayout.Button(">", GUILayout.Width(26)))
+                {
+                    _selectedVocalIdx = (_selectedVocalIdx + 1) % _selected.vocals.Length;
+                }
+                GUILayout.EndHorizontal();
+            }
+
+            // Stage selector for 3D MV playback
+            if (_selected.MvPlayable && _cachedStages.Count > 0)
+            {
+                int curStageIdx = 0;
+                for (int i = 0; i < _cachedStages.Count; i++)
+                {
+                    if (_cachedStages[i].id == _selectedStageOverrideId)
+                    {
+                        curStageIdx = i;
+                        break;
+                    }
+                }
+                StageInfo curSt = _cachedStages[curStageIdx];
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("<", GUILayout.Width(26)))
+                {
+                    curStageIdx = (curStageIdx - 1 + _cachedStages.Count) % _cachedStages.Count;
+                    _selectedStageOverrideId = _cachedStages[curStageIdx].id;
+                }
+                GUILayout.Label($"Stage: {curSt.id:0000} {curSt.name}");
+                if (GUILayout.Button(">", GUILayout.Width(26)))
+                {
+                    curStageIdx = (curStageIdx + 1) % _cachedStages.Count;
+                    _selectedStageOverrideId = _cachedStages[curStageIdx].id;
+                }
+                GUILayout.EndHorizontal();
+            }
 
             if (_player != null && _player.IsLoaded)
             {
                 DrawTransport();
             }
-            else if (GUILayout.Button("Play MV"))
+            else
             {
-                _deferred = PlaySelected;
-            }
+                GUILayout.BeginHorizontal();
+                if (_selected.MvPlayable && GUILayout.Button("Play 3D MV"))
+                {
+                    _deferred = PlaySelected;
+                }
+                if ((_selected.sekaiMvCached || _videos.Contains(_selected.id)) && GUILayout.Button("Play 2D MV"))
+                {
+                    _deferred = () => Play2DMV("sekai_mv");
+                }
+                if (_selected.originalMvCached && GUILayout.Button("Play Orig MV"))
+                {
+                    _deferred = () => Play2DMV("original_mv");
+                }
+                GUILayout.EndHorizontal();
 
-            if (_store != null && _videos.Contains(_selected.id) && GUILayout.Button("Play 2D MV"))
-            {
-                _deferred = Play2DMV;
+                if (_selected.audioCached)
+                {
+                    if (_audioOnlyMode && _audio != null && _audio.IsReady)
+                    {
+                        GUILayout.BeginHorizontal();
+                        if (GUILayout.Button(_audio.IsPlaying ? "Pause Audio" : "Resume Audio"))
+                        {
+                            _audio.TogglePlayDirect();
+                        }
+                        if (GUILayout.Button("Stop Audio", GUILayout.Width(90)))
+                        {
+                            _audioOnlyMode = false;
+                            _audio.Unload();
+                        }
+                        GUILayout.EndHorizontal();
+                        GUILayout.Label($"Audio {_audio.Time:F1}s / {_audio.Length:F1}s");
+                        float nextT = GUILayout.HorizontalSlider(_audio.Time, 0f, Mathf.Max(0.01f, _audio.Length));
+                        if (Mathf.Abs(nextT - _audio.Time) > 0.2f) _audio.SeekDirect(nextT);
+                    }
+                    else if (GUILayout.Button("Play Song Audio"))
+                    {
+                        _deferred = PlayAudioOnly;
+                    }
+                }
             }
 
             if (_player != null && !string.IsNullOrEmpty(_player.LastError))
             {
                 GUILayout.Label("error: " + _player.LastError);
+            }
+            if (_video != null && !string.IsNullOrEmpty(_video.LastError))
+            {
+                GUILayout.Label("video error: " + _video.LastError);
             }
             GUILayout.EndArea();
         }
@@ -786,7 +1238,9 @@ namespace ProSek.Viewer
 
             string audioState = _audio == null
                 ? "no audio"
-                : (_audio.IsReady ? $"audio {_audio.Length:F1}s" : (_audio.LastError ?? "loading audio"));
+                : (_audio.IsDecoding
+                    ? "decoding audio..."
+                    : (_audio.IsReady ? $"audio {_audio.Length:F1}s" : (_audio.LastError ?? "loading audio")));
             GUILayout.Label(audioState);
         }
 
@@ -802,7 +1256,6 @@ namespace ProSek.Viewer
                 GameObject modelGo = _dancers.Dancers[0];
                 GUILayout.Label($"Model: {modelGo.name}");
 
-                // Export controls (glTF primary, FBX secondary)
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button("Export glTF (.glb)"))
                 {
@@ -1064,7 +1517,7 @@ namespace ProSek.Viewer
             if (_dancers == null || _dancers.DancerCount == 0)
             {
                 _dancers = gameObject.GetComponent<CharacterPlayer>() ?? gameObject.AddComponent<CharacterPlayer>();
-                _dancers.Initialize(_loader);
+                _dancers.Initialize(_loader, _master);
                 _dancers.LoadDancers(0, new[] { 21 }, false);
                 FocusOnDancer();
             }
@@ -1112,14 +1565,26 @@ namespace ProSek.Viewer
             UpdateFreeCamera();
         }
 
+        private string SelectedVocalSuffix(SongInfo song)
+        {
+            if (song == null || song.vocals == null || song.vocals.Length == 0)
+            {
+                return null;
+            }
+            int idx = Mathf.Clamp(_selectedVocalIdx, 0, song.vocals.Length - 1);
+            return song.vocals[idx].assetbundleName;
+        }
+
         private void PlaySelected()
         {
             if (_player == null || _selected == null) return;
 
+            _audioOnlyMode = false;
             RememberSelection();
             ClearLive2D();
             _assetBrowser?.StopAudio();
-            _player.LoadStage(_selected.ResolvedStageId);
+            int stageToUse = _selectedStageOverrideId > 0 ? _selectedStageOverrideId : _selected.ResolvedStageId;
+            _player.LoadStage(stageToUse);
             _player.LoadStageAccessories(_selected.id);
             _player.PlayStageClips(_selected.id);
             _player.LoadEffectTimeline(_selected.id);
@@ -1136,61 +1601,91 @@ namespace ProSek.Viewer
             if (_dancers == null)
             {
                 _dancers = gameObject.GetComponent<CharacterPlayer>() ?? gameObject.AddComponent<CharacterPlayer>();
-                _dancers.Initialize(_loader);
+                _dancers.Initialize(_loader, _master);
             }
             int dancers = _dancers.LoadDancers(_selected.id, _selected.mvCharacters);
             _player.AddSink(_dancers);
 
-            LoadAudioFor(_selected);
+            LoadAudioFor(_selected, 6f, false, true);
 
             if (_freeCamera != null) _freeCamera.enabled = false;
 
             _player.Seek(0f);
             _player.Play();
-            _status = $"{_selected.title}: {dancers} dancer(s), {moved.Count} camera binding(s)";
+            _status = $"{_selected.title}: stage {stageToUse:0000}, {dancers} dancer(s)";
         }
 
-        private void LoadAudioFor(SongInfo song)
+        private void PlayAudioOnly()
+        {
+            if (_selected == null) return;
+            StopPlayback();
+            _audioOnlyMode = true;
+            LoadAudioFor(_selected, 0f, true, false);
+            _status = "Playing audio: " + _selected.title;
+        }
+
+        private void LoadAudioFor(SongInfo song, float offset, bool playImmediately, bool attachToPlayer)
         {
             if (_audio == null)
             {
                 _audio = gameObject.GetComponent<PjskAudio>() ?? gameObject.AddComponent<PjskAudio>();
             }
-            _player.AddSink(_audio);
-            string suffix = song.vocals != null && song.vocals.Length > 0 ? song.vocals[0].assetbundleName : null;
+            _audio.AudioOffset = offset;
+            if (attachToPlayer)
+            {
+                _player.AddSink(_audio);
+            }
+            else
+            {
+                _player?.RemoveSink(_audio);
+            }
+            string suffix = SelectedVocalSuffix(song);
             if (string.IsNullOrEmpty(suffix))
             {
                 _status = song.title + ": no vocal bundle for this song";
                 return;
             }
-            StartCoroutine(_audio.LoadCoroutine(_store, suffix));
+            StartCoroutine(_audio.LoadCoroutine(_store, _loader, suffix, playImmediately));
         }
 
-        private void Play2DMV()
+        private void Play2DMV(string variant)
         {
             if (_selected == null || _store == null) return;
-            string path = PjskVideoPlayer.Find(_store.Root, _selected.id)
-                          ?? (!string.IsNullOrEmpty(_store.FallbackRoot)
-                              ? PjskVideoPlayer.Find(_store.FallbackRoot, _selected.id)
-                              : null);
-            if (path == null)
-            {
-                _status = "no converted 2D MV for this song";
-                return;
-            }
             StopPlayback();
             _mode = Mode.Songs;
+            string bundle = variant == "original_mv" ? _selected.originalMvBundle : _selected.sekaiMvBundle;
             _video = gameObject.GetComponent<PjskVideoPlayer>() ?? gameObject.AddComponent<PjskVideoPlayer>();
-            _status = _video.Play(path) ? $"2D MV: {Path.GetFileName(path)}" : "2D MV failed: " + _video.LastError;
+            SongInfo targetSong = _selected;
+            StartCoroutine(_video.EnsureAndPlayCoroutine(
+                _store,
+                bundle,
+                targetSong.id,
+                variant,
+                msg => _status = msg,
+                ok =>
+                {
+                    if (ok)
+                    {
+                        _videos.Add(targetSong.id);
+                        _status = $"Playing {variant}: {targetSong.title}";
+                        LoadAudioFor(targetSong, 0f, true, false);
+                    }
+                    else
+                    {
+                        _status = "2D MV failed: " + _video.LastError;
+                    }
+                }));
         }
 
         private void StopVideo()
         {
             if (_video != null) _video.Stop();
+            if (_audio != null && !_player.IsLoaded) _audio.Unload();
         }
 
         private void StopPlayback()
         {
+            _audioOnlyMode = false;
             StopVideo();
             if (_player != null)
             {

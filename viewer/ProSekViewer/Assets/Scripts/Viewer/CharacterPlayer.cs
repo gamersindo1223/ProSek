@@ -739,6 +739,13 @@ namespace ProSek.Viewer
                 {
                     PjskMaterialRemap.Apply(root);
                 }
+                foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (r.name.IndexOf("lookat_axis", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        r.enabled = false;
+                    }
+                }
                 int broken = PjskMaterialRemap.CountBrokenShaders(root, out int totalMats);
                 if (broken > 0)
                 {

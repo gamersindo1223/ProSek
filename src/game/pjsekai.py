@@ -523,9 +523,9 @@ class CriUsmParser:
             chunk_counts[fourcc] = chunk_counts.get(fourcc, 0) + 1
 
             if fourcc_raw == self.video_magic and chunk_size >= self.frame_header_size + 4:
-                data_off = struct.unpack_from(">H", data, payload_start + 2)[0]
-                pad_size = struct.unpack_from(">H", data, payload_start + 4)[0]
-                payload_type = data[payload_start + 9]
+                data_off = struct.unpack_from(">H", data, payload_start)[0]
+                pad_size = struct.unpack_from(">H", data, payload_start + 2)[0]
+                payload_type = data[payload_start + 7]
                 body_start = payload_start + data_off
                 body_end = payload_end - pad_size
                 if payload_type == 0 and body_start + 4 <= body_end:

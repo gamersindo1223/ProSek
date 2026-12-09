@@ -206,3 +206,24 @@
 - Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `stripEngineCode: False`, `ProSek/StageTransparent` pinned).
 - Headless previews verified across songs `1`, `51` (WxS, 5 dancers), `54` (VBS, 5 dancers), `57` (MMJ, 5 dancers), `60` (N25, 5 dancers), `63` (Leo/need, 5 dancers), and `live2d/model/21miku_normal`: **`unsupported=0` shaders across every stage and dancer**, all 5 dancers loaded with clean hair/rigging and stage accessories, and on-demand Live2D transcode verified (`212` drawables).
 - `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS** (including `test_hardcode_lint`).
+
+## 2026-12-09 — Complete 746-Song Catalog, Stages/Areas Tab & On-Demand Audio/2D MV Playback
+
+### What Was Fixed
+1. **All 746 Songs Exposed (Previously 199)**:
+   - Updated `tools/export_viewer_data.py` and `PjskMaster.cs` to export every song in `musicAlls` (`746` total) with full media availability flags (`193` 3D MVs, `251` 2D MVs, `162` Original MVs, `744` audio tracks) plus `stages` (`9`), `stageDecorations` (`14`), and `areas` (`48` 3D Sekai worlds).
+   - Updated `ViewerBootstrap.cs` to show all 746 songs with virtualized scrolling, `All | 3D | 2D | Orig | Audio` filter buttons, `[3D]`/`[2D]`/`[Orig]`/`[Aud]` badges, jacket artwork preview, vocal track selector, and 3D MV stage override selector.
+2. **New `Stages` Tab (Stages, Stage Decorations & 48 3D Sekai Areas)**:
+   - Added `Stages` mode to the top bar (`Songs | Stages | Characters | Cards | Live2D | Audio | Assets`) with `All | Stages | Decos | Areas` filters, automatic bounding-box camera framing, orbit/pan/zoom/relight controls, and glTF/FBX export.
+3. **On-Demand Audio Decoding & 2D/Original MV Extraction**:
+   - Updated `PjskAudio.cs` to decode CRI ACB bundles from `music/long/*` via `vgmstream-cli.exe` on demand into the disk cache (`744` songs now play with audio across 3D MV, 2D/Original MV, and standalone audio playback).
+   - Updated `PjskVideoPlayer.cs` to extract CRI USM `live/2dmode/*` bundles on demand via `tools/extract_usm.py` and play synced audio.
+   - Fixed a 2-byte CRI USM `@SFV` header offset bug in `CriUsmParser.parse_usm` (`src/game/pjsekai.py` + `tests/fixtures.py`), verified on real Song 6 (`live/2dmode/sekai_mv/0006` -> `2,460` frames, `13.5 MB` H.264 MP4).
+4. **Emulator Sweep Delta**:
+   - Completed additional unlocked 3DMV sweeps on `MainVM` (`39,314 / 39,314` bundles cached, `9` exported `mv_data` files, `14` stage decorations, `2,738` desktop-transcoded core 3D bundles).
+
+### Verification
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `size=77,882,914 B`).
+- `ProSekViewer.exe --preview 63`: `Stage_2 accessories=1`, `5` dancers, `stage materials=8 unsupported=0 | dancer materials=37 unsupported=0`.
+- `tools/extract_usm.py live/2dmode/sekai_mv/0006`: `OK frames=2460 mp4=13535495`.
+- `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.

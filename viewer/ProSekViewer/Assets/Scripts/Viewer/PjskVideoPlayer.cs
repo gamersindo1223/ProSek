@@ -1,37 +1,35 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Video;
+using ProSek.Core;
 using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
     /// <summary>
-    /// Plays the game's 2D MVs after `tools/extract_usm.py` has converted the
-    /// CRI USM TextAsset inside a `live/2dmode/*` bundle into an H.264 MP4.
-    ///
-    /// The frame is rendered into a RenderTexture and drawn by ViewerBootstrap
-    /// as a full-screen texture, which needs no scene camera and keeps the
-    /// viewer's IMGUI shell untouched.
+    /// Plays the game's 2D / Original MVs, extracting CRI USM bundles from
+    /// <c>live/2dmode/*</c> into cached H.264 MP4 files on demand via <c>tools/extract_usm.py</c>.
     /// </summary>
     public class PjskVideoPlayer : MonoBehaviour
     {
         private VideoPlayer _player;
         private RenderTexture _texture;
         private string _path;
+        private int _extractGeneration;
 
         public bool IsPlaying => _player != null && _player.isPlaying;
+        public bool IsExtracting { get; private set; }
         public Texture Image => _texture;
         public string LastError { get; private set; }
         public string Path => _path;
 
         public double Time => _player != null ? _player.time : 0d;
 
-        /// <summary>
-        /// A Url-source VideoPlayer has no `clip`, so the duration has to come
-        /// from the frame count instead or the transport would always read 0.0s.
-        /// </summary>
         public double Length
         {
             get
@@ -48,10 +46,6 @@ namespace ProSek.Viewer
             }
         }
 
-        /// <summary>
-        /// Music ids that already have a converted MP4 in the store. Scanning once
-        /// at startup keeps the song list from calling File.Exists per song per frame.
-        /// </summary>
         public static HashSet<int> Scan(string root)
         {
             var ids = new HashSet<int>();
@@ -77,22 +71,114 @@ namespace ProSek.Viewer
             return ids;
         }
 
-        /// <summary>True when a converted MP4 exists for this song and variant.</summary>
-        public static string Find(string root, int musicId)
+        public static string Find(string root, int musicId, string preferredVariant = null)
         {
             if (string.IsNullOrEmpty(root))
             {
                 return null;
             }
-            foreach (string variant in new[] { "original_mv", "sekai_mv" })
+            string[] variants = !string.IsNullOrEmpty(preferredVariant)
+                ? new[] { preferredVariant }
+                : new[] { "original_mv", "sekai_mv" };
+            foreach (string variant in variants)
             {
-                string path = System.IO.Path.Combine(root, "video", $"{musicId:0000}_{variant}{PjskGeneratedConfig.VideoOutputExtension}");
+                string path = System.IO.Path.Combine(
+                    root, "video", $"{musicId:0000}_{variant}{PjskGeneratedConfig.VideoOutputExtension}");
                 if (File.Exists(path))
                 {
                     return path;
                 }
             }
             return null;
+        }
+
+        public static string FindAcrossStores(PjskStore store, int musicId, string preferredVariant = null)
+        {
+            string diskCache = PjskStore.ResolveDiskCacheRoot();
+            return Find(store?.Root, musicId, preferredVariant)
+                   ?? Find(store?.FallbackRoot, musicId, preferredVariant)
+                   ?? Find(diskCache, musicId, preferredVariant);
+        }
+
+        /// <summary>
+        /// Locate an already-extracted MP4 or extract <paramref name="bundleName"/> on demand
+        /// off the main thread, then begin playback.
+        /// </summary>
+        public IEnumerator EnsureAndPlayCoroutine(
+            PjskStore store,
+            string bundleName,
+            int musicId,
+            string variant,
+            Action<string> onStatus,
+            Action<bool> onComplete)
+        {
+            Stop();
+            int gen = ++_extractGeneration;
+            string path = FindAcrossStores(store, musicId, variant);
+
+            if (string.IsNullOrEmpty(path) && !Application.isMobilePlatform && store != null && store.Exists(bundleName))
+            {
+                string repo = PjskStore.FindRepoRoot();
+                string script = !string.IsNullOrEmpty(repo)
+                    ? System.IO.Path.Combine(repo, "tools", "extract_usm.py")
+                    : null;
+                if (!string.IsNullOrEmpty(script) && File.Exists(script))
+                {
+                    string outDir = System.IO.Path.Combine(PjskStore.ResolveDiskCacheRoot(), "video");
+                    Directory.CreateDirectory(outDir);
+                    IsExtracting = true;
+                    onStatus?.Invoke($"Extracting {variant} for song {musicId:0000}...");
+                    string errText = null;
+                    Task task = Task.Run(() =>
+                    {
+                        var psi = new ProcessStartInfo(
+                            "python",
+                            $"-I \"{script}\" \"{bundleName}\" --out \"{outDir}\"")
+                        {
+                            CreateNoWindow = true,
+                            UseShellExecute = false,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true,
+                            WorkingDirectory = repo,
+                        };
+                        using (Process proc = Process.Start(psi))
+                        {
+                            if (proc != null)
+                            {
+                                errText = proc.StandardError.ReadToEnd();
+                                proc.WaitForExit(180000);
+                            }
+                        }
+                    });
+                    while (!task.IsCompleted)
+                    {
+                        yield return null;
+                    }
+                    IsExtracting = false;
+                    if (gen != _extractGeneration)
+                    {
+                        yield break;
+                    }
+                    path = FindAcrossStores(store, musicId, variant);
+                    if (string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(errText))
+                    {
+                        LastError = errText.Trim();
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(path))
+            {
+                if (string.IsNullOrEmpty(LastError))
+                {
+                    LastError = $"no extracted 2D MV for {bundleName}";
+                }
+                onComplete?.Invoke(false);
+                yield break;
+            }
+
+            bool ok = Play(path);
+            onComplete?.Invoke(ok);
         }
 
         public bool Play(string path)
@@ -115,7 +201,6 @@ namespace ProSek.Viewer
                 _player.isLooping = true;
                 _player.renderMode = VideoRenderMode.RenderTexture;
                 _player.targetTexture = _texture;
-                // The 2D MVs are 576x328, not 16:9; letterbox rather than stretch.
                 _player.aspectRatio = VideoAspectRatio.FitInside;
                 _player.source = VideoSource.Url;
                 _player.url = new Uri(path).AbsoluteUri;
@@ -150,6 +235,8 @@ namespace ProSek.Viewer
 
         public void Stop()
         {
+            _extractGeneration++;
+            IsExtracting = false;
             if (_player != null)
             {
                 _player.Stop();

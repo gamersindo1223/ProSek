@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export compact viewer catalog + manifest index (with dependency graph) into `StreamingAssets/prosek/`."""
+"""Export compact viewer catalog (all 746 songs, 3D/2D/Orig MVs, stages, decorations, 3D areas) + manifest index."""
 
 from __future__ import annotations
 
@@ -34,14 +34,15 @@ def is_cached_in_store(bundle_name: str, cfg: GameConfig) -> bool:
     return False
 
 
-def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int]:
+def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int, list[str]]:
     """Write a compact manifest asset browser index (`manifest_index.json`) including `deps`."""
     manifest_raw = cfg.store_root / cfg.raw["formats"]["manifest"]["filename"]
     if not manifest_raw.is_file():
-        return 0, 0
+        return 0, 0, []
     info = ManifestParser(cfg).parse_bytes(manifest_raw.read_bytes(), source=manifest_raw)
     entries = []
     cached_count = 0
+    cached_names: list[str] = []
     for name, el in sorted(info.bundles.items()):
         prefix = name.split("/", 1)[0] if "/" in name else "root"
         if name.startswith("live_pv/model/") or "/model/" in name or name.startswith(("area/", "area_sd/")):
@@ -63,6 +64,7 @@ def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int]:
         cached = is_cached_in_store(name, cfg)
         if cached:
             cached_count += 1
+            cached_names.append(name)
         rec: dict = {
             "name": name,
             "type": asset_type,
@@ -81,7 +83,7 @@ def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int]:
         json.dumps({"version": info.version, "count": len(entries), "bundles": entries}, ensure_ascii=False),
         encoding="utf-8",
     )
-    return len(entries), cached_count
+    return len(entries), cached_count, cached_names
 
 
 def _load_mv_data_stage_overrides(cfg: GameConfig) -> dict[int, int]:
@@ -125,6 +127,18 @@ def _load_character_units(master_dir: Path) -> list[dict]:
     return [by_id[k] for k in sorted(by_id)]
 
 
+def _load_music_categories(master_dir: Path) -> dict[int, set[str]]:
+    by_music: dict[int, set[str]] = {}
+    for row in load_table(master_dir, "musicCategories"):
+        if not isinstance(row, dict):
+            continue
+        mid = row.get("musicId")
+        cname = row.get("musicCategoryName")
+        if mid and cname:
+            by_music.setdefault(int(mid), set()).add(str(cname))
+    return by_music
+
+
 def main(argv: list[str] | None = None) -> int:
     cfg = load_game_config()
     default_out = cfg.resolve_path(cfg.raw["paths"]["viewer_data_json"])
@@ -133,14 +147,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=str(default_out))
     args = ap.parse_args(argv)
 
+    out_path = Path(args.out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_cnt, manifest_cached, cached_names = export_manifest_index(cfg, out_path.parent)
+    cached_set = set(cached_names)
+
     tmpl = cfg.raw["bundles"]["templates"]
     master_dir = cfg.master_dir
     mv_stage_overrides = _load_mv_data_stage_overrides(cfg)
+    music_cats = _load_music_categories(master_dir)
 
     songs = load_table(master_dir, "musicAlls")
     characters = load_table(master_dir, "gameCharacters")
     character_units = _load_character_units(master_dir)
-    stages = load_table(master_dir, "liveStages")
+    stages_master = load_table(master_dir, "liveStages")
     vocals = load_table(master_dir, "musicVocals")
 
     vocals_by_music: dict[int, list] = {}
@@ -155,6 +175,7 @@ def main(argv: list[str] | None = None) -> int:
             continue
         mid = int(music_id)
         mv_chars = row.get("musicVideoCharacters") or []
+        cats = music_cats.get(mid, set())
         stage_id = mv_stage_overrides.get(mid) or int(music.get("liveStageId") or 1)
         stage_bundle = tmpl["stage"].format(stage_id=stage_id)
         camera_bundle = tmpl["timeline"].format(music_id=mid, kind="camera")
@@ -162,34 +183,52 @@ def main(argv: list[str] | None = None) -> int:
         mv_data_bundle = tmpl["mv_data"].format(music_id=mid)
         jacket = music.get("assetbundleName") or ""
         jacket_bundle = tmpl["jacket"].format(assetbundle_name=jacket) if jacket else ""
+        sekai_mv_bundle = tmpl["live2d_mv"].format(variant="sekai_mv", music_id=mid)
+        orig_mv_bundle = tmpl["live2d_mv"].format(variant="original_mv", music_id=mid)
+        sekai_mv_cached = sekai_mv_bundle in cached_set or is_cached_in_store(sekai_mv_bundle, cfg)
+        orig_mv_cached = orig_mv_bundle in cached_set or is_cached_in_store(orig_mv_bundle, cfg)
+        song_vocals = [
+            {
+                "id": v.get("id"),
+                "type": v.get("musicVocalType") or "",
+                "assetbundleName": v.get("assetbundleName") or "",
+            }
+            for v in sorted(vocals_by_music.get(mid, []), key=lambda x: x.get("seq") or 0)
+        ]
+        audio_cached = any(
+            (tmpl["music_long"].format(assetbundle_name=v["assetbundleName"]) in cached_set)
+            or is_cached_in_store(tmpl["music_long"].format(assetbundle_name=v["assetbundleName"]), cfg)
+            for v in song_vocals
+            if v["assetbundleName"]
+        )
         out_songs.append(
             {
                 "id": mid,
                 "title": music.get("title") or "",
                 "pronunciation": music.get("pronunciation") or "",
                 "dancerCount": music.get("dancerCount") or 0,
-                "hasMv": bool(mv_chars),
+                "hasMv": bool(mv_chars) or ("mv" in cats),
+                "has2dMv": ("mv_2d" in cats) or sekai_mv_cached,
+                "hasOriginalMv": ("original" in cats) or orig_mv_cached,
                 "mvCharacters": [c.get("gameCharacterUnitId") for c in mv_chars],
                 "jacket": jacket,
                 "jacketBundle": jacket_bundle,
-                "jacketCached": is_cached_in_store(jacket_bundle, cfg),
+                "jacketCached": jacket_bundle in cached_set if jacket_bundle else False,
                 "cameraBundle": camera_bundle,
-                "cameraCached": is_cached_in_store(camera_bundle, cfg),
+                "cameraCached": camera_bundle in cached_set,
                 "characterBundle": character_bundle,
-                "characterCached": is_cached_in_store(character_bundle, cfg),
+                "characterCached": character_bundle in cached_set,
                 "mvDataBundle": mv_data_bundle,
-                "mvDataCached": is_cached_in_store(mv_data_bundle, cfg),
+                "mvDataCached": mv_data_bundle in cached_set,
                 "stageBundle": stage_bundle,
-                "stageCached": is_cached_in_store(stage_bundle, cfg),
+                "stageCached": stage_bundle in cached_set,
                 "stageId": stage_id,
-                "vocals": [
-                    {
-                        "id": v.get("id"),
-                        "type": v.get("musicVocalType"),
-                        "assetbundleName": v.get("assetbundleName"),
-                    }
-                    for v in sorted(vocals_by_music.get(mid, []), key=lambda x: x.get("seq") or 0)
-                ],
+                "sekaiMvBundle": sekai_mv_bundle,
+                "sekaiMvCached": sekai_mv_cached,
+                "originalMvBundle": orig_mv_bundle,
+                "originalMvCached": orig_mv_cached,
+                "audioCached": audio_cached,
+                "vocals": song_vocals,
             }
         )
 
@@ -206,10 +245,53 @@ def main(argv: list[str] | None = None) -> int:
         for c in characters
     ]
 
-    out_stages = [
-        {"id": s["id"], "name": s.get("name") or "", "assetbundleName": s.get("assetbundleName") or ""}
-        for s in stages
+    # Build complete stage catalog from BOTH liveStages master table AND every cached live_pv/model/stage/* bundle
+    stage_names_by_id = {int(s["id"]): str(s.get("name") or "") for s in stages_master if s.get("id")}
+    stage_ids: set[int] = set(stage_names_by_id.keys())
+    for bname in cached_names:
+        if bname.startswith("live_pv/model/stage/"):
+            tail = bname.rsplit("/", 1)[-1]
+            if tail.isdigit():
+                stage_ids.add(int(tail))
+    out_stages = []
+    for sid in sorted(stage_ids):
+        bname = tmpl["stage"].format(stage_id=sid)
+        out_stages.append(
+            {
+                "id": sid,
+                "name": stage_names_by_id.get(sid) or f"Stage {sid:04d}",
+                "assetbundleName": f"{sid:04d}",
+                "bundle": bname,
+                "cached": bname in cached_set or is_cached_in_store(bname, cfg),
+            }
+        )
+
+    # Export all cached stage decorations & 3D Sekai areas
+    out_stage_decos = [
+        {
+            "id": bname.rsplit("/", 1)[-1],
+            "name": f"Stage Decoration {bname.rsplit('/', 1)[-1]}",
+            "bundle": bname,
+            "cached": True,
+        }
+        for bname in sorted(n for n in cached_names if n.startswith("live_pv/model/stage_decoration/"))
     ]
+    area_names_by_asset = {
+        str(a.get("assetbundleName") or ""): str(a.get("name") or "")
+        for a in load_table(master_dir, "areas")
+        if isinstance(a, dict) and a.get("assetbundleName")
+    }
+    out_areas = []
+    for bname in sorted(n for n in cached_names if n.startswith("area/")):
+        tail = bname.split("/", 1)[1]
+        out_areas.append(
+            {
+                "id": tail,
+                "name": area_names_by_asset.get(tail) or tail,
+                "bundle": bname,
+                "cached": True,
+            }
+        )
 
     out_cards = []
     for card in load_table(master_dir, "cards"):
@@ -224,7 +306,7 @@ def main(argv: list[str] | None = None) -> int:
                 "attr": card.get("attr") or "",
                 "assetbundleName": bundle_name,
                 "bundle": full_bundle,
-                "cached": is_cached_in_store(full_bundle, cfg),
+                "cached": full_bundle in cached_set if full_bundle else False,
             }
         )
 
@@ -249,7 +331,7 @@ def main(argv: list[str] | None = None) -> int:
                 "characterId": char2d.get("characterId") or 0,
                 "assetName": asset_name,
                 "bundle": bundle,
-                "cached": is_cached_in_store(bundle, cfg),
+                "cached": bundle in cached_set,
             }
         )
 
@@ -259,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
             "songs": len(out_songs),
             "characters": len(out_chars),
             "stages": len(out_stages),
+            "stageDecorations": len(out_stage_decos),
+            "areas": len(out_areas),
             "cards": len(out_cards),
             "live2d": len(out_live2d),
         },
@@ -266,16 +350,14 @@ def main(argv: list[str] | None = None) -> int:
         "characters": out_chars,
         "characterUnits": character_units,
         "stages": out_stages,
+        "stageDecorations": out_stage_decos,
+        "areas": out_areas,
         "cards": out_cards,
         "live2d": out_live2d,
     }
 
-    out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
-    manifest_cnt, manifest_cached = export_manifest_index(cfg, out_path.parent)
 
-    # Mirror into desktop_store_root/prosek when desktop store exists so viewer never reads stale copies
     if cfg.desktop_store_root.is_dir():
         mirror_dir = cfg.desktop_store_root / "prosek"
         mirror_dir.mkdir(parents=True, exist_ok=True)
@@ -284,10 +366,15 @@ def main(argv: list[str] | None = None) -> int:
         if idx_file.is_file():
             shutil.copy2(idx_file, mirror_dir / idx_file.name)
 
+    mv3d_c = sum(1 for s in out_songs if s["cameraCached"])
+    mv2d_c = sum(1 for s in out_songs if s["sekaiMvCached"])
+    orig_c = sum(1 for s in out_songs if s["originalMvCached"])
+    aud_c = sum(1 for s in out_songs if s["audioCached"])
     print(
-        f"wrote {out_path} ({out_path.stat().st_size} B), "
-        f"manifest_index={manifest_cnt} (cached={manifest_cached}), "
-        f"characterUnits={len(character_units)}, mv_stage_overrides={len(mv_stage_overrides)}",
+        f"wrote {out_path} ({out_path.stat().st_size} B): songs={len(out_songs)} "
+        f"(3DMV={mv3d_c}, 2DMV={mv2d_c}, OrigMV={orig_c}, Audio={aud_c}), "
+        f"stages={len(out_stages)}, decos={len(out_stage_decos)}, areas={len(out_areas)}, "
+        f"manifest_index={manifest_cnt} (cached={manifest_cached})",
         file=sys.stderr,
     )
     return 0

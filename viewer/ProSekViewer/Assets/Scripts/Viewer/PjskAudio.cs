@@ -1,50 +1,43 @@
 using System;
 using System.Collections;
+using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Networking;
 using ProSek.Core;
 using ProSek.Generated;
+using Debug = UnityEngine.Debug;
 
 namespace ProSek.Viewer
 {
     /// <summary>
-    /// Song audio for a Live PV.
+    /// Song audio for Live PVs, 2D/Original MVs, and standalone playback.
     ///
-    /// The game stores music as CRI ACB inside a TextAsset, which Unity cannot
-    /// decode, so <c>tools/decode_audio.py</c> converts each song to Ogg and drops
-    /// it in the asset store. This component streams that file at runtime and
-    /// keeps it locked to the MV clock: the clock stays authoritative and the
-    /// audio is only nudged when it drifts, so seeking stays instant and playback
-    /// never stutters from being re-seeked every frame.
+    /// Resolves pre-decoded Ogg Vorbis files first, then disk-cached WAV files, and on
+    /// desktop automatically decodes CRI ACB bundles from <c>music/long/*</c> on demand
+    /// via <c>vgmstream-cli</c> so every cached song plays with full audio.
     /// </summary>
     public class PjskAudio : MonoBehaviour, IPvTimeSink, IPvTransportSink
     {
-        /// <summary>
-        /// The song begins this many seconds before the camera timeline does. The
-        /// MV timeline places its camera and motion clips at 6.00 s while the song
-        /// starts at 0, so the audio runs that much ahead of the clip clock.
-        /// </summary>
         public float AudioOffset { get; set; } = 6f;
-
-        /// <summary>How far the audio may drift before it is pulled back in line.</summary>
         public float DriftTolerance { get; set; } = 0.12f;
 
         private AudioSource _source;
         private string _loadedFor;
-        // The transport usually starts before the async load finishes. Remember
-        // the request so the clip plays as soon as it exists instead of staying
-        // silent until the user presses pause/play again.
         private bool _wantPlaying;
         private float _wantTime;
+        private int _loadGeneration;
 
         public bool IsReady => _source != null && _source.clip != null;
+        public bool IsPlaying => _source != null && _source.isPlaying;
+        public float Time => _source != null ? _source.time : 0f;
         public float Length => IsReady ? _source.clip.length : 0f;
         public string LastError { get; private set; }
+        public bool IsDecoding { get; private set; }
 
         private float _volume = 1f;
 
-        /// <summary>Kept even before the AudioSource exists, so the slider works during load.</summary>
         public float Volume
         {
             get => _source != null ? _source.volume : _volume;
@@ -73,25 +66,133 @@ namespace ProSek.Viewer
             return File.Exists(fallback) ? fallback : primary;
         }
 
-        /// <summary>
-        /// Stream a decoded song into an AudioSource. Returns null when the song
-        /// has not been decoded, which is the normal state for most of the
-        /// catalogue until <c>decode_audio.py</c> has run over it.
-        /// </summary>
+        public static string CachedWavPathFor(string bundleSuffix)
+        {
+            string diskCache = PjskStore.ResolveDiskCacheRoot();
+            return Path.Combine(diskCache, "audio", bundleSuffix + ".wav");
+        }
+
         public IEnumerator LoadCoroutine(PjskStore store, string bundleSuffix)
         {
+            return LoadCoroutine(store, null, bundleSuffix, false);
+        }
+
+        public IEnumerator LoadCoroutine(PjskStore store, PjskBundleLoader loader, string bundleSuffix, bool playImmediately = false)
+        {
             Unload();
-            string path = PathFor(store, bundleSuffix);
-            if (path == null || !File.Exists(path))
+            int gen = ++_loadGeneration;
+            if (playImmediately)
             {
-                LastError = "no decoded audio at " + path;
+                _wantPlaying = true;
+                _wantTime = 0f;
+            }
+
+            string path = PathFor(store, bundleSuffix);
+            AudioType audioType = AudioType.OGGVORBIS;
+
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                string wavCache = CachedWavPathFor(bundleSuffix);
+                if (File.Exists(wavCache) && new FileInfo(wavCache).Length > 1024)
+                {
+                    path = wavCache;
+                    audioType = AudioType.WAV;
+                }
+                else if (!Application.isMobilePlatform && store != null && loader != null)
+                {
+                    string repo = PjskStore.FindRepoRoot();
+                    string vgm = !string.IsNullOrEmpty(repo)
+                        ? Path.Combine(repo, "tools", "bin", "vgmstream", "vgmstream-cli.exe")
+                        : null;
+                    string bundleName = PjskPaths.MusicLong(bundleSuffix);
+                    if (!string.IsNullOrEmpty(vgm) && File.Exists(vgm) && store.Exists(bundleName))
+                    {
+                        IsDecoding = true;
+                        AssetBundle ab = null;
+                        string loadErr = null;
+                        yield return loader.LoadAsync(bundleName, b => ab = b, e => loadErr = e, () => gen != _loadGeneration);
+                        if (gen != _loadGeneration)
+                        {
+                            IsDecoding = false;
+                            yield break;
+                        }
+                        if (ab != null)
+                        {
+                            TextAsset[] texts = ab.LoadAllAssets<TextAsset>();
+                            if (texts != null && texts.Length > 0)
+                            {
+                                byte[] acbBytes = texts[0].bytes;
+                                string wavDir = Path.GetDirectoryName(wavCache);
+                                string tmpWav = wavCache + ".tmp_" + Guid.NewGuid().ToString("N") + ".wav";
+                                string tmpAcb = Path.Combine(Application.temporaryCachePath, bundleSuffix + "_" + gen + ".acb");
+                                Task decodeTask = Task.Run(() =>
+                                {
+                                    Directory.CreateDirectory(wavDir);
+                                    File.WriteAllBytes(tmpAcb, acbBytes);
+                                    try
+                                    {
+                                        var psi = new ProcessStartInfo(vgm, $"-o \"{tmpWav}\" \"{tmpAcb}\"")
+                                        {
+                                            CreateNoWindow = true,
+                                            UseShellExecute = false,
+                                            RedirectStandardOutput = true,
+                                            RedirectStandardError = true,
+                                        };
+                                        using (Process proc = Process.Start(psi))
+                                        {
+                                            proc?.WaitForExit(30000);
+                                        }
+                                        if (File.Exists(tmpWav) && new FileInfo(tmpWav).Length > 1024)
+                                        {
+                                            if (File.Exists(wavCache)) File.Delete(wavCache);
+                                            File.Move(tmpWav, wavCache);
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        try { if (File.Exists(tmpAcb)) File.Delete(tmpAcb); } catch (IOException) { }
+                                        try { if (File.Exists(tmpWav)) File.Delete(tmpWav); } catch (IOException) { }
+                                    }
+                                });
+                                while (!decodeTask.IsCompleted)
+                                {
+                                    yield return null;
+                                }
+                                if (gen != _loadGeneration)
+                                {
+                                    IsDecoding = false;
+                                    yield break;
+                                }
+                                if (File.Exists(wavCache) && new FileInfo(wavCache).Length > 1024)
+                                {
+                                    path = wavCache;
+                                    audioType = AudioType.WAV;
+                                }
+                            }
+                        }
+                        else if (!string.IsNullOrEmpty(loadErr))
+                        {
+                            Debug.LogWarning($"[ProSek] audio bundle load failed for '{bundleName}': {loadErr}");
+                        }
+                        IsDecoding = false;
+                    }
+                }
+            }
+
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                LastError = "no decoded audio for " + bundleSuffix;
                 yield break;
             }
 
             using (UnityWebRequest request = UnityWebRequestMultimedia.GetAudioClip(
-                       new Uri(path).AbsoluteUri, AudioType.OGGVORBIS))
+                       new Uri(path).AbsoluteUri, audioType))
             {
                 yield return request.SendWebRequest();
+                if (gen != _loadGeneration)
+                {
+                    yield break;
+                }
                 if (request.result != UnityWebRequest.Result.Success)
                 {
                     LastError = request.error;
@@ -118,14 +219,31 @@ namespace ProSek.Viewer
                 LastError = null;
                 if (_wantPlaying)
                 {
-                    _source.time = Mathf.Clamp(_wantTime + AudioOffset, 0f, clip.length);
+                    _source.time = Mathf.Clamp(_wantTime + AudioOffset, 0f, Mathf.Max(0f, clip.length - 0.01f));
                     _source.Play();
                 }
             }
         }
 
+        public void SeekDirect(float time)
+        {
+            if (IsReady)
+            {
+                _source.time = Mathf.Clamp(time, 0f, Mathf.Max(0f, _source.clip.length - 0.01f));
+            }
+        }
+
+        public void TogglePlayDirect()
+        {
+            if (!IsReady) return;
+            if (_source.isPlaying) _source.Pause();
+            else _source.Play();
+        }
+
         public void Unload()
         {
+            _loadGeneration++;
+            IsDecoding = false;
             if (_source != null)
             {
                 _source.Stop();
@@ -137,11 +255,6 @@ namespace ProSek.Viewer
 
         public string LoadedFor => _loadedFor;
 
-        /// <summary>
-        /// Keep the audio near the clock without fighting it. Small differences are
-        /// left alone so playback is smooth; a real jump (a seek, a loop wrap) is
-        /// corrected immediately.
-        /// </summary>
         public void Sample(float time)
         {
             if (!IsReady || !_source.isPlaying)
@@ -157,9 +270,6 @@ namespace ProSek.Viewer
 
         public void OnTransportChanged(bool playing, float time)
         {
-            // Record the request even when there is no clip yet: the transport
-            // fires before the async audio load completes, and that first request
-            // is exactly the one the loader has to honour later.
             _wantTime = time;
             _wantPlaying = playing;
             if (!IsReady)
