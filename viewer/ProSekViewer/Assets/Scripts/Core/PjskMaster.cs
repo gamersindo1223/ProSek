@@ -18,6 +18,8 @@ namespace ProSek.Core
     {
         public int id;
         public string title;
+        public string artist;
+        public float fillerSec;
         public string pronunciation;
         public int dancerCount;
         public bool hasMv;
@@ -37,6 +39,8 @@ namespace ProSek.Core
         public bool stageCached;
         /// <summary>Stage model id from the song's mv_data; 0 when it was never downloaded.</summary>
         public int stageId;
+        public bool skipBaseStage;
+        public int[] stageDecorationIds;
         public string sekaiMvBundle;
         public bool sekaiMvCached;
         public string originalMvBundle;
@@ -55,6 +59,9 @@ namespace ProSek.Core
 
         /// <summary>Stage to build, falling back to the default arena.</summary>
         public int ResolvedStageId => stageId > 0 ? stageId : 1;
+
+        /// <summary>Lead-in seconds in CRI ACB audio before the 3D MV timeline starts (defaults to 6s).</summary>
+        public float ResolvedFillerSec => fillerSec > 0.01f ? fillerSec : 6f;
     }
 
     [Serializable]
@@ -288,7 +295,7 @@ namespace ProSek.Core
                         continue;
                     }
                     s.cameraCached = store.Exists(s.cameraBundle);
-                    s.stageCached = store.Exists(s.stageBundle);
+                    s.stageCached = s.skipBaseStage || store.Exists(s.stageBundle);
                     s.mvDataCached = store.Exists(s.mvDataBundle);
                     s.characterCached = store.Exists(s.characterBundle);
                     s.jacketCached = store.Exists(s.jacketBundle);
@@ -300,7 +307,8 @@ namespace ProSek.Core
                         foreach (VocalInfo v in s.vocals)
                         {
                             if (v != null && !string.IsNullOrEmpty(v.assetbundleName) &&
-                                store.Exists(PjskPaths.MusicLong(v.assetbundleName)))
+                                (store.Exists(PjskPaths.MusicLong(v.assetbundleName)) ||
+                                 store.Exists(PjskPaths.MusicShort(v.assetbundleName))))
                             {
                                 anyAudio = true;
                                 break;

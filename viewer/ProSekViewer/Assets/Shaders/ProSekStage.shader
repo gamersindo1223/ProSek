@@ -39,6 +39,7 @@ Shader "ProSek/Stage"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma multi_compile_fog
             #include "UnityCG.cginc"
             #include "Lighting.cginc"
 
@@ -78,6 +79,7 @@ Shader "ProSek/Stage"
                 float2 uv : TEXCOORD0;
                 float2 uv2 : TEXCOORD1;
                 float3 worldNormal : TEXCOORD2;
+                UNITY_FOG_COORDS(3)
                 fixed4 color : COLOR;
             };
 
@@ -89,6 +91,7 @@ Shader "ProSek/Stage"
                 o.uv2 = v.uv2;
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
                 o.color = v.color;
+                UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
             }
 
@@ -167,6 +170,7 @@ Shader "ProSek/Stage"
                     clip(albedo.a - 0.001);
                 }
 
+                UNITY_APPLY_FOG(i.fogCoord, albedo);
                 return albedo;
             }
             ENDCG

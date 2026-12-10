@@ -61,6 +61,8 @@ namespace ProSek.Viewer
         private AnimationClipPlayable _cameraPlayable;
         private AnimationClip _cameraClip;
         private Camera _camera;
+        private Transform _camParam;
+        private PjskPostProcess _postProcess;
         private readonly List<Transform> _rigLeaves = new List<Transform>();
         private readonly List<IPvTimeSink> _sinks = new List<IPvTimeSink>();
 
@@ -749,7 +751,7 @@ namespace ProSek.Viewer
             {
                 Color colour = _ambientLight.ambientColor;
                 float intensity = Mathf.Clamp01(_ambientLight.intensity);
-                Color ambient = Color.Lerp(Color.white, colour, 0.15f) * Mathf.Lerp(0.92f, 1.06f, intensity);
+                Color ambient = Color.Lerp(Color.white, colour, 0.9f) * Mathf.Lerp(0.55f, 1.1f, intensity);
                 PjskMaterialRemap.AmbientColor = ambient;
 
                 if (_lightLogAt < 0f || Mathf.Abs(time - _lightLogAt) > 10f)
@@ -764,7 +766,7 @@ namespace ProSek.Viewer
             {
                 Color c = _charAmbientLight.ambientColor;
                 float ci = Mathf.Clamp(_charAmbientLight.intensity, 0.5f, 1.4f);
-                Color safeCharAmb = Color.Lerp(Color.white, c, 0.22f) * Mathf.Lerp(0.92f, 1.08f, Mathf.Clamp01(ci));
+                Color safeCharAmb = Color.Lerp(Color.white, c, 0.8f) * Mathf.Lerp(0.6f, 1.1f, Mathf.Clamp01(ci));
                 safeCharAmb.a = 1f;
                 PjskMaterialRemap.CharAmbientColor = safeCharAmb;
             }
@@ -828,6 +830,10 @@ namespace ProSek.Viewer
                     current = child;
                 }
                 _rigLeaves.Add(current);
+                if (candidate.EndsWith("CamParam", StringComparison.Ordinal))
+                {
+                    _camParam = current;
+                }
             }
 
             GameObject cameraGo = new GameObject("ProSekCamera");
@@ -836,6 +842,7 @@ namespace ProSek.Viewer
             _camera.nearClipPlane = 0.05f;
             _camera.farClipPlane = 500f;
             cameraGo.tag = "MainCamera";
+            _postProcess = cameraGo.AddComponent<PjskPostProcess>();
         }
 
         /// <summary>Human-readable state, for the log and the details panel.</summary>
@@ -963,6 +970,11 @@ namespace ProSek.Viewer
                     throw new InvalidOperationException($"no main_camera clip in '{bundleName}'");
                 }
 
+                if (_postProcess != null)
+                {
+                    _postProcess.LoadFromTimeline(bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault());
+                }
+
                 // Manual update: the graph is evaluated from SampleCamera, so the
                 // playable's own clock never advances behind the shared one.
                 _graph = PlayableGraph.Create("ProSekCamera");
@@ -1017,6 +1029,14 @@ namespace ProSek.Viewer
             CameraTime = Mathf.Clamp(time, 0f, _cameraClip.length);
             _cameraPlayable.SetTime(CameraTime);
             _graph.Evaluate(0f);
+            if (_camParam != null && _camParam.localPosition.z > 0.03f)
+            {
+                _camera.fieldOfView = Mathf.Clamp(_camParam.localPosition.z * 100f, 5f, 95f);
+            }
+            if (_postProcess != null)
+            {
+                _postProcess.Sample((float)CameraTime);
+            }
             SampleStage((float)CameraTime);
             SampleEffects((float)CameraTime);
             SampleLights((float)CameraTime);
@@ -1138,6 +1158,7 @@ namespace ProSek.Viewer
             SampleCamera(_cameraClip.length * 0.5f);
             foreach (Transform t in _rigLeaves)
             {
+                if (t.name == "CamParam") continue;
                 (Vector3 p0, Quaternion r0) = atStart[t];
                 if ((t.localPosition - p0).sqrMagnitude > 1e-8f || Quaternion.Angle(t.localRotation, r0) > 0.01f)
                 {

@@ -327,7 +327,7 @@ namespace ProSek.Viewer
                     }
 
                     GameObject face = Instantiate(prefab);
-                    face.name = "Face";
+                    face.name = "FaceRig";
                     face.transform.SetParent(dancer.transform, false);
                     face.transform.localPosition = Vector3.zero;
                     face.transform.localRotation = Quaternion.identity;
@@ -380,6 +380,16 @@ namespace ProSek.Viewer
                     if (RemapShaders)
                     {
                         PjskMaterialRemap.Apply(face, true);
+                    }
+
+                    // Face clips bind blendshapes to the path "Face" directly under the root.
+                    foreach (SkinnedMeshRenderer smr in face.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                    {
+                        if (smr.name == "Face")
+                        {
+                            smr.transform.SetParent(dancer.transform, true);
+                            break;
+                        }
                     }
 
                     _attachments.Add(face);

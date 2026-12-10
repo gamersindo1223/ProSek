@@ -32,8 +32,53 @@ UNITY_SERIALIZABLE_CS_TYPES = {
     "Vector4",
     "GameObject",
     "AnimationClip",
+    "AnimationCurve",
+    "Texture3D",
     "Transform",
+    "int[]",
+    "float[]",
+    "string[]",
+    "CharacterInfo[]",
+    "StageInfo",
+    "CameraInfo",
+    "PostEffectInfo",
+    "CutinInfo",
+    "MotionInfo",
+    "MusicItemInfo[]",
+    "PenlightInfo",
+    "StageDecorationInfo[]",
+    "LutBehaviour",
+    "ReferenceColorBlend",
+    "ReferenceFloatBlend",
+    "ReferenceVector2Blend",
+    "ReferenceVector3Blend",
+    "ReferenceBoolParam",
 }
+
+ENUM_LIKE_CS_TYPES = {
+    "ModelPrefabType",
+    "FaceModelType",
+    "MotionType",
+    "SubCameraResolution",
+    "PropCameraFovType",
+    "SaturationBlurType",
+    "SekaiGlobalSettings.GraphicsQuality",
+    "CameraAdjustment.Target",
+    "SekaiCharacterDirectionalLight.FadeMode",
+    "CharacterPartsAmbientLightClip.BlendMode",
+}
+
+
+def _map_unity_field_type(raw_type: str) -> str | None:
+    if raw_type in UNITY_SERIALIZABLE_CS_TYPES:
+        if raw_type.startswith("Reference"):
+            return f"Sekai.Timeline.Common.{raw_type}"
+        return raw_type
+    if raw_type in ENUM_LIKE_CS_TYPES:
+        return "int"
+    if raw_type.startswith("ReferenceEnumParam<"):
+        return "Sekai.Timeline.Common.ReferenceIntParam"
+    return None
 
 PY_TYPE_MAP = {
     "string": "str",
@@ -331,6 +376,7 @@ def _emit_csharp_types(
         f'        public const string TransparentSubstituteShader = "{_cs_escape(sh_cfg["substitutes"]["transparent"])}";',
         f'        public const string AdditiveSubstituteShader = "{_cs_escape(sh_cfg["substitutes"]["additive"])}";',
         f'        public const string CharacterSubstituteShader = "{_cs_escape(sh_cfg["substitutes"]["character"])}";',
+        f'        public const string PostProcessSubstituteShader = "{_cs_escape(sh_cfg["substitutes"]["post_process"])}";',
         f'        public const string Live2DSubstituteShader = "{_cs_escape(sh_cfg["substitutes"]["live2d"])}";',
         f'        public const string AmbientGlobalProperty = "{_cs_escape(sh_cfg["ambient_global"])}";',
         "",
@@ -403,10 +449,18 @@ def _emit_csharp_types(
         ]
     )
 
-    # Emit Sekai and Sekai.Core light mirror MonoBehaviours from dump.cs fields
+    # Emit Sekai, Sekai.Core, Sekai.Timeline.Common, and Sekai.Core.Live mirror types from dump.cs fields
     for ns_name, cls_names in (
-        ("Sekai", ["Sekai.SekaiAmbientLight", "Sekai.SekaiDirectionalLight"]),
-        ("Sekai.Core", ["Sekai.Core.SekaiCharacterAmbientLight", "Sekai.Core.SekaiCharacterRimLight"]),
+        ("Sekai", ["Sekai.SekaiAmbientLight", "Sekai.SekaiDirectionalLight", "Sekai.SekaiCharacterDirectionalLight"]),
+        (
+            "Sekai.Core",
+            [
+                "Sekai.Core.SekaiCharacterAmbientLight",
+                "Sekai.Core.SekaiCharacterRimLight",
+                "Sekai.Core.SekaiGlobalSettings",
+                "Sekai.Core.CameraAdjustment",
+            ],
+        ),
     ):
         lines.extend(["", f"namespace {ns_name}", "{"])
         for full_cls in cls_names:
@@ -417,16 +471,183 @@ def _emit_csharp_types(
             for f in ct["fields"]:
                 if f["is_static"] or f["name"].startswith("<"):
                     continue
-                if f["type"] not in UNITY_SERIALIZABLE_CS_TYPES:
+                mapped = _map_unity_field_type(f["type"])
+                if not mapped:
                     continue
                 default_sfx = ""
-                if f["type"] == "Color":
+                if mapped == "Color":
                     default_sfx = " = Color.white"
-                elif f["type"] == "float":
+                elif mapped == "float":
                     default_sfx = " = 1f"
-                lines.append(f"        public {f['type']} {f['name']}{default_sfx}; // {f['offset']}")
+                lines.append(f"        public {mapped} {f['name']}{default_sfx}; // {f['offset']}")
             lines.append("    }")
         lines.append("}")
+
+    # Emit Sekai.Core.MusicVideoData ScriptableObject + nested structs
+    lines.extend(["", "namespace Sekai.Core", "{"])
+    mv_structs = [
+        "Sekai.Core.MotionInfo",
+        "Sekai.Core.MusicItemInfo",
+        "Sekai.Core.CharacterInfo",
+        "Sekai.Core.PenlightInfo",
+        "Sekai.Core.StageDecorationInfo",
+        "Sekai.Core.StageInfo",
+        "Sekai.Core.CameraInfo",
+        "Sekai.Core.PostEffectInfo",
+        "Sekai.Core.CutinInfo",
+    ]
+    for full_st in mv_structs:
+        st = _find_type(types_map, full_st)
+        lines.append(f"    // Generated from {st['full_name']} (TypeDefIndex: {st['type_def_index']})")
+        lines.append("    [Serializable]")
+        lines.append(f"    public struct {st['name']}")
+        lines.append("    {")
+        for f in st["fields"]:
+            if f["is_static"] or f["name"].startswith("<"):
+                continue
+            mapped = _map_unity_field_type(f["type"])
+            if mapped:
+                lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
+        lines.append("    }")
+    mvd = _find_type(types_map, "Sekai.Core.MusicVideoData")
+    lines.append(f"    // Generated from {mvd['full_name']} (TypeDefIndex: {mvd['type_def_index']})")
+    lines.append(f"    public class {mvd['name']} : ScriptableObject")
+    lines.append("    {")
+    for f in mvd["fields"]:
+        if f["is_static"] or f["name"].startswith("<"):
+            continue
+        mapped = _map_unity_field_type(f["type"])
+        if mapped:
+            lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
+    lines.append("    }")
+    lines.append("}")
+
+    # Emit Sekai.Timeline.Common BlendBase/ParamBase serializable wrappers
+    lines.extend(
+        [
+            "",
+            "namespace Sekai.Timeline.Common",
+            "{",
+            "    [Serializable]",
+            "    public class ReferenceColorBlend",
+            "    {",
+            "        public int blendType;",
+            "        public AnimationCurve blendCurve;",
+            "        public Color beginValue = Color.white;",
+            "        public Color endValue = Color.white;",
+            "        public Color Evaluate(float normalizedT)",
+            "        {",
+            "            if (blendType == 0) return beginValue;",
+            "            float w = (blendCurve != null && blendCurve.length > 0) ? blendCurve.Evaluate(normalizedT) : normalizedT;",
+            "            return Color.LerpUnclamped(beginValue, endValue, w);",
+            "        }",
+            "    }",
+            "    [Serializable]",
+            "    public class ReferenceFloatBlend",
+            "    {",
+            "        public int blendType;",
+            "        public AnimationCurve blendCurve;",
+            "        public float beginValue;",
+            "        public float endValue;",
+            "        public float Evaluate(float normalizedT)",
+            "        {",
+            "            if (blendType == 0) return beginValue;",
+            "            float w = (blendCurve != null && blendCurve.length > 0) ? blendCurve.Evaluate(normalizedT) : normalizedT;",
+            "            return Mathf.LerpUnclamped(beginValue, endValue, w);",
+            "        }",
+            "    }",
+            "    [Serializable]",
+            "    public class ReferenceVector2Blend",
+            "    {",
+            "        public int blendType;",
+            "        public AnimationCurve blendCurve;",
+            "        public Vector2 beginValue;",
+            "        public Vector2 endValue;",
+            "        public Vector2 Evaluate(float normalizedT)",
+            "        {",
+            "            if (blendType == 0) return beginValue;",
+            "            float w = (blendCurve != null && blendCurve.length > 0) ? blendCurve.Evaluate(normalizedT) : normalizedT;",
+            "            return Vector2.LerpUnclamped(beginValue, endValue, w);",
+            "        }",
+            "    }",
+            "    [Serializable]",
+            "    public class ReferenceVector3Blend",
+            "    {",
+            "        public int blendType;",
+            "        public AnimationCurve blendCurve;",
+            "        public Vector3 beginValue;",
+            "        public Vector3 endValue;",
+            "        public Vector3 Evaluate(float normalizedT)",
+            "        {",
+            "            if (blendType == 0) return beginValue;",
+            "            float w = (blendCurve != null && blendCurve.length > 0) ? blendCurve.Evaluate(normalizedT) : normalizedT;",
+            "            return Vector3.LerpUnclamped(beginValue, endValue, w);",
+            "        }",
+            "    }",
+            "    [Serializable]",
+            "    public class ReferenceBoolParam { public bool param; }",
+            "    [Serializable]",
+            "    public class ReferenceIntParam { public int param; }",
+            "}",
+        ]
+    )
+
+    # Emit Sekai.Core.Live Timeline Clips, Behaviours, and Tracks
+    lines.extend(["", "namespace Sekai.Core.Live", "{"])
+    lut_beh = _find_type(types_map, "Sekai.Core.Live.LutBehaviour")
+    lines.append(f"    // Generated from {lut_beh['full_name']} (TypeDefIndex: {lut_beh['type_def_index']})")
+    lines.append("    [Serializable]")
+    lines.append(f"    public class {lut_beh['name']}")
+    lines.append("    {")
+    for f in lut_beh["fields"]:
+        if not f["is_static"] and not f["name"].startswith("<"):
+            mapped = _map_unity_field_type(f["type"])
+            if mapped:
+                lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
+    lines.append("    }")
+
+    live_clip_track_pairs = [
+        ("Sekai.Core.Live.CharacterOverrideClip", "Sekai.Core.Live.CharacterOverrideTrack", False),
+        ("Sekai.Core.Live.WaterEyeClip", "Sekai.Core.Live.WaterEyeTrack", False),
+        ("Sekai.Core.Live.CharacterPartsAmbientLightClip", "Sekai.Core.Live.CharacterPartsAmbientLightTrack", False),
+        ("Sekai.Core.Live.LutClip", "Sekai.Core.Live.LutTrack", False),
+        ("Sekai.Core.Live.VignetteClip", "Sekai.Core.Live.VignetteTrack", True),
+        ("Sekai.Core.Live.LightOverlayClip", "Sekai.Core.Live.LightOverlayTrack", True),
+        ("Sekai.Core.Live.LegacyBloomClip", "Sekai.Core.Live.LegacyBloomTrack", True),
+        ("Sekai.Core.Live.SaturationClip", "Sekai.Core.Live.SaturationTrack", True),
+        ("Sekai.Core.Live.SaturationBlurClip", "Sekai.Core.Live.SaturationBlurTrack", True),
+        ("Sekai.Core.Live.FadeOutClip", "Sekai.Core.Live.FadeOutTrack", True),
+        ("Sekai.Core.Live.MeshFlareParaClip", "Sekai.Core.Live.MeshFlareParaTrack", False),
+    ]
+    for clip_full, track_full, has_param_type in live_clip_track_pairs:
+        c_t = _find_type(types_map, clip_full)
+        t_t = _find_type(types_map, track_full)
+        lines.append(f"    // Generated from {c_t['full_name']} (TypeDefIndex: {c_t['type_def_index']})")
+        lines.append(f"    public class {c_t['name']} : PlayableAsset")
+        lines.append("    {")
+        for f in c_t["fields"]:
+            if f["is_static"] or f["name"].startswith("<") or f["name"] == "_flags" or f["name"] == "_preset":
+                continue
+            mapped = _map_unity_field_type(f["type"])
+            if mapped:
+                lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
+        lines.append("        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;")
+        lines.append("    }")
+
+        lines.append(f"    // Generated from {t_t['full_name']} (TypeDefIndex: {t_t['type_def_index']})")
+        lines.append(f"    [TrackClipType(typeof({c_t['name']}))]")
+        lines.append(f"    public class {t_t['name']} : TrackAsset")
+        lines.append("    {")
+        if has_param_type:
+            lines.append("        public int m_ParamType; // PostEffectTrackBase.m_ParamType")
+        for f in t_t["fields"]:
+            if f["is_static"] or f["name"].startswith("<") or f["name"] == "playableDirector":
+                continue
+            mapped = _map_unity_field_type(f["type"])
+            if mapped:
+                lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
+        lines.append("    }")
+    lines.append("}")
 
     lines.append("")
     return "\n".join(lines)

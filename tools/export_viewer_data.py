@@ -86,23 +86,20 @@ def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int, lis
     return len(entries), cached_count, cached_names
 
 
-def _load_mv_data_stage_overrides(cfg: GameConfig) -> dict[int, int]:
-    """Read exported `catalog/mv_data/*.json` files to resolve authoritative stageId per musicId."""
-    overrides: dict[int, int] = {}
+def _load_mv_data_docs(cfg: GameConfig) -> dict[int, dict]:
+    """Read exported `catalog/mv_data/*.json` files to resolve authoritative MV metadata per musicId."""
+    docs: dict[int, dict] = {}
     mv_dir = cfg.resolve_path(cfg.raw["paths"]["mv_data_dir"])
     if not mv_dir.is_dir():
-        return overrides
+        return docs
     for p in mv_dir.glob("*.json"):
         if not p.stem.isdigit():
             continue
         try:
-            doc = json.loads(p.read_text(encoding="utf-8"))
-            sid = int(doc.get("stageId") or 0)
-            if sid > 0:
-                overrides[int(p.stem)] = sid
+            docs[int(p.stem)] = json.loads(p.read_text(encoding="utf-8"))
         except Exception:
             continue
-    return overrides
+    return docs
 
 
 def _load_character_units(master_dir: Path) -> list[dict]:
@@ -154,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
 
     tmpl = cfg.raw["bundles"]["templates"]
     master_dir = cfg.master_dir
-    mv_stage_overrides = _load_mv_data_stage_overrides(cfg)
+    mv_docs = _load_mv_data_docs(cfg)
     music_cats = _load_music_categories(master_dir)
 
     songs = load_table(master_dir, "musicAlls")
@@ -170,13 +167,26 @@ def main(argv: list[str] | None = None) -> int:
     out_songs = []
     for row in songs:
         music = row.get("music") or {}
+        artist_obj = row.get("musicArtist") or {}
         music_id = row.get("id") or music.get("id")
         if not music_id:
             continue
         mid = int(music_id)
         mv_chars = row.get("musicVideoCharacters") or []
         cats = music_cats.get(mid, set())
-        stage_id = mv_stage_overrides.get(mid) or int(music.get("liveStageId") or 1)
+        mv_doc = mv_docs.get(mid) or {}
+        mv_stage_id = int(mv_doc.get("stageId") or 0)
+        stage_id = mv_stage_id or int(music.get("liveStageId") or 1)
+        skip_base_stage = bool(mv_doc.get("skipBaseStageLoad", False))
+        stage_decos = list(mv_doc.get("stageDecorationIds") or []) + [
+            d for d in (mv_doc.get("additionalStageDecorationIds") or []) if d not in (mv_doc.get("stageDecorationIds") or [])
+        ]
+        artist_name = (
+            str(artist_obj.get("name") or "").strip()
+            or str(music.get("composer") or "").strip()
+            or str(music.get("lyricist") or "").strip()
+        )
+        filler_sec = float(music.get("fillerSec") if music.get("fillerSec") is not None else 6.0)
         stage_bundle = tmpl["stage"].format(stage_id=stage_id)
         camera_bundle = tmpl["timeline"].format(music_id=mid, kind="camera")
         character_bundle = tmpl["timeline"].format(music_id=mid, kind="character")
@@ -198,6 +208,8 @@ def main(argv: list[str] | None = None) -> int:
         audio_cached = any(
             (tmpl["music_long"].format(assetbundle_name=v["assetbundleName"]) in cached_set)
             or is_cached_in_store(tmpl["music_long"].format(assetbundle_name=v["assetbundleName"]), cfg)
+            or (tmpl["music_short"].format(assetbundle_name=v["assetbundleName"]) in cached_set)
+            or is_cached_in_store(tmpl["music_short"].format(assetbundle_name=v["assetbundleName"]), cfg)
             for v in song_vocals
             if v["assetbundleName"]
         )
@@ -205,6 +217,8 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "id": mid,
                 "title": music.get("title") or "",
+                "artist": artist_name,
+                "fillerSec": filler_sec,
                 "pronunciation": music.get("pronunciation") or "",
                 "dancerCount": music.get("dancerCount") or 0,
                 "hasMv": bool(mv_chars) or ("mv" in cats),
@@ -221,8 +235,10 @@ def main(argv: list[str] | None = None) -> int:
                 "mvDataBundle": mv_data_bundle,
                 "mvDataCached": mv_data_bundle in cached_set,
                 "stageBundle": stage_bundle,
-                "stageCached": stage_bundle in cached_set,
+                "stageCached": stage_bundle in cached_set or skip_base_stage,
                 "stageId": stage_id,
+                "skipBaseStage": skip_base_stage,
+                "stageDecorationIds": stage_decos,
                 "sekaiMvBundle": sekai_mv_bundle,
                 "sekaiMvCached": sekai_mv_cached,
                 "originalMvBundle": orig_mv_bundle,

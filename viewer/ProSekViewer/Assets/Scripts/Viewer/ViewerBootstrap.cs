@@ -488,6 +488,7 @@ namespace ProSek.Viewer
 
             DrawTopBar();
             DrawSidebar();
+            DrawCredit();
 
             if (_showLightingPanel)
             {
@@ -525,6 +526,18 @@ namespace ProSek.Viewer
                     _assetBrowser?.DrawDetailsPanel(false);
                     break;
             }
+        }
+
+        private void DrawCredit()
+        {
+            if (_selected == null || _player == null || !_player.IsLoaded) return;
+            string text = "\u266a " + _selected.title + (string.IsNullOrEmpty(_selected.artist) ? "" : "/" + _selected.artist);
+            var style = new GUIStyle(GUI.skin.label) { fontSize = 20, fontStyle = FontStyle.Bold };
+            var r = new Rect(344f, Screen.height - 48f, 700f, 36f);
+            style.normal.textColor = new Color(0f, 0f, 0f, 0.6f);
+            GUI.Label(new Rect(r.x + 1.5f, r.y + 1.5f, r.width, r.height), text, style);
+            style.normal.textColor = Color.white;
+            GUI.Label(r, text, style);
         }
 
         private void DrawBusyBanner()
@@ -1137,7 +1150,7 @@ namespace ProSek.Viewer
                     {
                         float t = (float)_player.CameraTime;
                         bool playing = _player.IsPlaying;
-                        _deferred = () => LoadAudioFor(activeSong, 6f, playing, true, t);
+                        _deferred = () => LoadAudioFor(activeSong, activeSong.ResolvedFillerSec, playing, true, t);
                     }
                     else if (_video != null && _video.IsPlaying)
                     {
@@ -1649,7 +1662,7 @@ namespace ProSek.Viewer
             int dancers = _dancers.LoadDancers(_selected.id, _selected.mvCharacters);
             _player.AddSink(_dancers);
 
-            LoadAudioFor(_selected, 6f, false, true);
+            LoadAudioFor(_selected, _selected.ResolvedFillerSec, false, true);
 
             if (_freeCamera != null) _freeCamera.enabled = false;
 

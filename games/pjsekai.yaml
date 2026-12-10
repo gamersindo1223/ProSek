@@ -137,6 +137,7 @@ bundles:
     mv_data: "live_pv/mv_data/{music_id:04d}"
     timeline: "live_pv/timeline/{music_id:04d}/{kind}"
     stage: "live_pv/model/stage/{stage_id:04d}"
+    stage_override_texture: "live_pv/model/stage_override_texture/{id:04d}"
     stage_decoration: "live_pv/model/stage_decoration/{id:04d}"
     penlight: "live_pv/model/penlight/{id:04d}"
     music_item: "live_pv/model/music_item/{id:04d}"
@@ -164,6 +165,7 @@ skeleton:
   hair_bone_substrings: ["hair"]
   camera_rig_candidates:
     - mainCam
+    - mainCam/CamParam
     - Camera
     - MainCamera
     - main_camera
@@ -182,6 +184,7 @@ shaders:
     transparent: ProSek/StageTransparent
     additive: ProSek/StageAdd
     character: ProSek/CharacterToon
+    post_process: ProSek/PostProcess
     live2d: ProSek/Live2D
   game_prefixes:
     - "Sekai/"
@@ -240,5 +243,41 @@ codegen:
     - LiveEffectTrack
     - Sekai.SekaiAmbientLight
     - Sekai.SekaiDirectionalLight
+    - Sekai.SekaiCharacterDirectionalLight
     - Sekai.Core.SekaiCharacterAmbientLight
     - Sekai.Core.SekaiCharacterRimLight
+    - Sekai.Core.SekaiGlobalSettings
+    - Sekai.Core.CameraAdjustment
+    - Sekai.Core.MusicVideoData
+    - Sekai.Core.CharacterInfo
+    - Sekai.Core.MotionInfo
+    - Sekai.Core.MusicItemInfo
+    - Sekai.Core.StageInfo
+    - Sekai.Core.PenlightInfo
+    - Sekai.Core.StageDecorationInfo
+    - Sekai.Core.CameraInfo
+    - Sekai.Core.PostEffectInfo
+    - Sekai.Core.CutinInfo
+    - Sekai.Core.Live.CharacterOverrideTrack
+    - Sekai.Core.Live.CharacterOverrideClip
+    - Sekai.Core.Live.WaterEyeTrack
+    - Sekai.Core.Live.WaterEyeClip
+    - Sekai.Core.Live.CharacterPartsAmbientLightTrack
+    - Sekai.Core.Live.CharacterPartsAmbientLightClip
+    - Sekai.Core.Live.LutTrack
+    - Sekai.Core.Live.LutClip
+    - Sekai.Core.Live.LutBehaviour
+    - Sekai.Core.Live.VignetteTrack
+    - Sekai.Core.Live.VignetteClip
+    - Sekai.Core.Live.LightOverlayTrack
+    - Sekai.Core.Live.LightOverlayClip
+    - Sekai.Core.Live.LegacyBloomTrack
+    - Sekai.Core.Live.LegacyBloomClip
+    - Sekai.Core.Live.SaturationTrack
+    - Sekai.Core.Live.SaturationClip
+    - Sekai.Core.Live.SaturationBlurTrack
+    - Sekai.Core.Live.SaturationBlurClip
+    - Sekai.Core.Live.FadeOutTrack
+    - Sekai.Core.Live.FadeOutClip
+    - Sekai.Core.Live.MeshFlareParaTrack
+    - Sekai.Core.Live.MeshFlareParaClip

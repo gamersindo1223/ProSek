@@ -18,6 +18,9 @@ namespace ProSek.Core
         public static string Stage(int stageId) =>
             Tmpl("stage").Replace("{stage_id:04d}", $"{stageId:0000}");
 
+        public static string StageOverrideTexture(int id) =>
+            Tmpl("stage_override_texture").Replace("{id:04d}", $"{id:0000}");
+
         public static string StageDecoration(int id) =>
             Tmpl("stage_decoration").Replace("{id:04d}", $"{id:0000}");
 

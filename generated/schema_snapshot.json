@@ -6965,6 +6965,2186 @@
       ],
       "type_def_index": 4482
     },
+    "Sekai.Core.CameraAdjustment": {
+      "base_types": [
+        "MonoBehaviour"
+      ],
+      "constants": [
+        {
+          "name": "ADJUSTMENT_HEIGHT",
+          "type": "float",
+          "value": "0,883",
+          "visibility": "private"
+        }
+      ],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "defaultHeight",
+          "offset": "0x20",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "secondDefaultHeight",
+          "offset": "0x24",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "target",
+          "offset": "0x28",
+          "type": "CameraAdjustment.Target"
+        },
+        {
+          "is_static": false,
+          "name": "secondTarget",
+          "offset": "0x2C",
+          "type": "CameraAdjustment.Target"
+        },
+        {
+          "is_static": false,
+          "name": "targetLerp",
+          "offset": "0x30",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "heightArray",
+          "offset": "0x38",
+          "type": "float[]"
+        },
+        {
+          "is_static": false,
+          "name": "heightOffsetArray",
+          "offset": "0x40",
+          "type": "float[]"
+        },
+        {
+          "is_static": false,
+          "name": "defaultHeightOffsetArray",
+          "offset": "0x48",
+          "type": "float[]"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "SetCharacterHeight",
+          "params": "float[] heightArray, float[] heightOffsets, float[] defaultHeightOffsets",
+          "return_type": "void",
+          "rva": "0x541107C"
+        },
+        {
+          "name": "LateUpdate",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x54110D0"
+        },
+        {
+          "name": "GetHeightOffset",
+          "params": "CameraAdjustment.Target t",
+          "return_type": "float",
+          "rva": "0x541117C"
+        },
+        {
+          "name": "GetCharacterIndex",
+          "params": "CameraAdjustment.Target t",
+          "return_type": "int",
+          "rva": "0x541125C"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5411324"
+        }
+      ],
+      "type_def_index": 15140
+    },
+    "Sekai.Core.CameraInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "hasCameraDecoration",
+          "offset": "0x0",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "useSubCamera",
+          "offset": "0x1",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "subCameraResolution",
+          "offset": "0x4",
+          "type": "SubCameraResolution"
+        },
+        {
+          "is_static": false,
+          "name": "isRenderManyCharacter",
+          "offset": "0x8",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "subCameraCustomWidth",
+          "offset": "0xC",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "subCameraCustomHeight",
+          "offset": "0x10",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "propCameraFovType",
+          "offset": "0x14",
+          "type": "PropCameraFovType"
+        },
+        {
+          "is_static": false,
+          "name": "propCameraFixedFov",
+          "offset": "0x18",
+          "type": "float"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_HasCameraDecoration",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC540"
+        },
+        {
+          "name": "get_UseSubCamera",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC548"
+        },
+        {
+          "name": "get_SubCameraResolution",
+          "params": "",
+          "return_type": "SubCameraResolution",
+          "rva": "0x53EC550"
+        },
+        {
+          "name": "get_IsRenderManyCharacter",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC558"
+        },
+        {
+          "name": "get_SubCameraCustomWidth",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC560"
+        },
+        {
+          "name": "get_SubCameraCustomHeight",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC568"
+        },
+        {
+          "name": "get_PropCameraFovType",
+          "params": "",
+          "return_type": "PropCameraFovType",
+          "rva": "0x53EC570"
+        },
+        {
+          "name": "get_PropCameraFixedFov",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x53EC578"
+        }
+      ],
+      "type_def_index": 15092
+    },
+    "Sekai.Core.CharacterInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "id",
+          "offset": "0x0",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "headOptional",
+          "offset": "0x8",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "face",
+          "offset": "0x10",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "body",
+          "offset": "0x18",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "colorVariation",
+          "offset": "0x20",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "headOptionalColorVariation",
+          "offset": "0x28",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "prefabType",
+          "offset": "0x30",
+          "type": "ModelPrefabType"
+        },
+        {
+          "is_static": false,
+          "name": "isHeelOffset",
+          "offset": "0x34",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "defaultHeelOffset",
+          "offset": "0x38",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "motionInfo",
+          "offset": "0x40",
+          "type": "MotionInfo"
+        },
+        {
+          "is_static": false,
+          "name": "musicItemInfos",
+          "offset": "0x50",
+          "type": "MusicItemInfo[]"
+        },
+        {
+          "is_static": false,
+          "name": "useHairShadow",
+          "offset": "0x58",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "disinheritCharacterInfo",
+          "offset": "0x59",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "isLoadInActive",
+          "offset": "0x5A",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "isInsertCharacter",
+          "offset": "0x5B",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "isUseSpringBoneController",
+          "offset": "0x5C",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "<FaceModelType>k__BackingField",
+          "offset": "0x60",
+          "type": "FaceModelType"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_Id",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC120"
+        },
+        {
+          "name": "get_HeadOptional",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x53EC128"
+        },
+        {
+          "name": "get_Face",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x53EC130"
+        },
+        {
+          "name": "get_Body",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x53EC138"
+        },
+        {
+          "name": "get_ColorVariation",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x53EC140"
+        },
+        {
+          "name": "get_HeadOptionalColorVariation",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x53EC148"
+        },
+        {
+          "name": "get_PrefabType",
+          "params": "",
+          "return_type": "ModelPrefabType",
+          "rva": "0x53EC150"
+        },
+        {
+          "name": "get_FaceModelType",
+          "params": "",
+          "return_type": "FaceModelType",
+          "rva": "0x53EC158"
+        },
+        {
+          "name": "set_FaceModelType",
+          "params": "FaceModelType value",
+          "return_type": "void",
+          "rva": "0x53EC160"
+        },
+        {
+          "name": "get_IsHeelOffset",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC168"
+        },
+        {
+          "name": "get_DefaultHeelOffset",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x53EC170"
+        },
+        {
+          "name": "get_MotionInfo",
+          "params": "",
+          "return_type": "MotionInfo",
+          "rva": "0x53EC178"
+        },
+        {
+          "name": "get_MusicItemInfos",
+          "params": "",
+          "return_type": "MusicItemInfo[]",
+          "rva": "0x53EC184"
+        },
+        {
+          "name": "get_UseHairShadow",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC18C"
+        },
+        {
+          "name": "get_DisinheritCharacterInfo",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC194"
+        },
+        {
+          "name": "get_IsLoadInActive",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC19C"
+        },
+        {
+          "name": "get_IsInsertCharacter",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC1A4"
+        },
+        {
+          "name": "get_IsUseSpringBoneController",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC1AC"
+        },
+        {
+          "name": ".ctor",
+          "params": "int id = 1",
+          "return_type": "void",
+          "rva": "0x53EC1B4"
+        },
+        {
+          "name": "SetDefaultHeelOffset",
+          "params": "float heelOffset",
+          "return_type": "void",
+          "rva": "0x53EC2CC"
+        }
+      ],
+      "type_def_index": 15087
+    },
+    "Sekai.Core.CutinInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "ChildIds",
+          "offset": "0x0",
+          "type": "int[]"
+        },
+        {
+          "is_static": false,
+          "name": "ParentId",
+          "offset": "0x8",
+          "type": "int"
+        }
+      ],
+      "kind": "struct",
+      "methods": [],
+      "type_def_index": 15094
+    },
+    "Sekai.Core.Live.CharacterOverrideClip": {
+      "base_types": [
+        "PlayableAsset",
+        "ITimelineClipAsset"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "characterIndex",
+          "offset": "0x18",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "characterUnitId",
+          "offset": "0x1C",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "characterPosition",
+          "offset": "0x20",
+          "type": "Vector3"
+        },
+        {
+          "is_static": false,
+          "name": "hideCharacter",
+          "offset": "0x2C",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "<Track>k__BackingField",
+          "offset": "0x30",
+          "type": "CharacterOverrideTrack"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5479330"
+        },
+        {
+          "name": "get_Track",
+          "params": "",
+          "return_type": "CharacterOverrideTrack",
+          "rva": "0x5479338"
+        },
+        {
+          "name": "set_Track",
+          "params": "CharacterOverrideTrack value",
+          "return_type": "void",
+          "rva": "0x5479340"
+        },
+        {
+          "name": "SetTrack",
+          "params": "TrackAsset track",
+          "return_type": "void",
+          "rva": "0x5479348"
+        },
+        {
+          "name": "CreatePlayable",
+          "params": "PlayableGraph graph, GameObject owner",
+          "return_type": "Playable",
+          "rva": "0x54793CC"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5479468"
+        }
+      ],
+      "type_def_index": 15409
+    },
+    "Sekai.Core.Live.CharacterOverrideTrack": {
+      "base_types": [
+        "TrackAsset",
+        "ICustomizableTrackDisplayLabel"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "_characterIndex",
+          "offset": "0xA0",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "_isInsertCharacter",
+          "offset": "0xA4",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "_formationId",
+          "offset": "0xA8",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "<OverrideCharacterIndex>k__BackingField",
+          "offset": "0xAC",
+          "type": "int"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_CharacterIndex",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x547A620"
+        },
+        {
+          "name": "get_IsInsertCharacter",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x547A628"
+        },
+        {
+          "name": "get_FormationId",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x547A630"
+        },
+        {
+          "name": "get_OverrideCharacterIndex",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x547A638"
+        },
+        {
+          "name": "set_OverrideCharacterIndex",
+          "params": "int value",
+          "return_type": "void",
+          "rva": "0x547A640"
+        },
+        {
+          "name": "Setup",
+          "params": "int characterIndex, bool isInsertCharacter, int formationId",
+          "return_type": "void",
+          "rva": "0x547A648"
+        },
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject gameObject, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x547A65C"
+        },
+        {
+          "name": "GetDisplayLabel",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x547A8F0"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547A930"
+        }
+      ],
+      "type_def_index": 15411
+    },
+    "Sekai.Core.Live.CharacterPartsAmbientLightClip": {
+      "base_types": [
+        "CharacterClip"
+      ],
+      "constants": [
+        {
+          "name": "FlagCount",
+          "type": "int",
+          "value": 9,
+          "visibility": "public"
+        }
+      ],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "color",
+          "offset": "0x18",
+          "type": "ReferenceColorBlend"
+        },
+        {
+          "is_static": false,
+          "name": "blendMode",
+          "offset": "0x20",
+          "type": "CharacterPartsAmbientLightClip.BlendMode"
+        },
+        {
+          "is_static": false,
+          "name": "face",
+          "offset": "0x24",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "eye",
+          "offset": "0x25",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "eyebrow",
+          "offset": "0x26",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "eyelash",
+          "offset": "0x27",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "eyehighlight",
+          "offset": "0x28",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "hair",
+          "offset": "0x29",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "body",
+          "offset": "0x2A",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "acc",
+          "offset": "0x2B",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "other",
+          "offset": "0x2C",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "_flags",
+          "offset": "0x30",
+          "type": "bool[]"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Color",
+          "params": "",
+          "return_type": "ReferenceColorBlend",
+          "rva": "0x547E5E8"
+        },
+        {
+          "name": "get_Mode",
+          "params": "",
+          "return_type": "CharacterPartsAmbientLightClip.BlendMode",
+          "rva": "0x547E5F0"
+        },
+        {
+          "name": "get_flags",
+          "params": "",
+          "return_type": "bool[]",
+          "rva": "0x547E5F8"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547E6A8"
+        }
+      ],
+      "type_def_index": 15436
+    },
+    "Sekai.Core.Live.CharacterPartsAmbientLightTrack": {
+      "base_types": [
+        "CharacterTrackAsset<CharacterPartsAmbientLightClip>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "CreatePlayable",
+          "params": "PlayableGraph graph, GameObject gameObject, TimelineClip clip",
+          "return_type": "Playable",
+          "rva": "0x547EDD0"
+        },
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject gameObject, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x547EF98"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547F16C"
+        }
+      ],
+      "type_def_index": 15439
+    },
+    "Sekai.Core.Live.FadeOutClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<FadeOutParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "fadeOut",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "fadeOutLerp",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "fadeOutBeforeProp",
+          "offset": "0x28",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "fadeOutBeforePropLerp",
+          "offset": "0x30",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x38",
+          "type": "FadeOutParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_FadeOut",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548AC80"
+        },
+        {
+          "name": "get_FadeOutLerp",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548AC88"
+        },
+        {
+          "name": "get_FadeOutBeforeProp",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548AC90"
+        },
+        {
+          "name": "get_FadeOutBeforePropLerp",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548AC98"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "FadeOutParamType",
+          "rva": "0x548ACA0"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "FadeOutParamType value",
+          "return_type": "void",
+          "rva": "0x548ACA8"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x548ACB0"
+        },
+        {
+          "name": "SetParamType",
+          "params": "FadeOutParamType paramType",
+          "return_type": "void",
+          "rva": "0x548ACB8"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548ACC0"
+        }
+      ],
+      "type_def_index": 15510
+    },
+    "Sekai.Core.Live.FadeOutTrack": {
+      "base_types": [
+        "PostEffectTrackBase<FadeOutMixerBehaviour",
+        "FadeOutClip",
+        "FadeOutParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548B7FC"
+        }
+      ],
+      "type_def_index": 15514
+    },
+    "Sekai.Core.Live.LegacyBloomClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<LegacyBloomParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "newBloomBlend",
+          "offset": "0x18",
+          "type": "ReferenceBoolParam"
+        },
+        {
+          "is_static": false,
+          "name": "intensity",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "scatter",
+          "offset": "0x28",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x30",
+          "type": "LegacyBloomParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_NewBloomBlend",
+          "params": "",
+          "return_type": "ReferenceBoolParam",
+          "rva": "0x548C2F0"
+        },
+        {
+          "name": "get_Intensity",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548C2F8"
+        },
+        {
+          "name": "get_Scatter",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548C300"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "LegacyBloomParamType",
+          "rva": "0x548C308"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "LegacyBloomParamType value",
+          "return_type": "void",
+          "rva": "0x548C310"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x548C318"
+        },
+        {
+          "name": "SetParamType",
+          "params": "LegacyBloomParamType paramType",
+          "return_type": "void",
+          "rva": "0x548C320"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548C328"
+        }
+      ],
+      "type_def_index": 15521
+    },
+    "Sekai.Core.Live.LegacyBloomTrack": {
+      "base_types": [
+        "PostEffectTrackBase<LegacyBloomMixerBehaviour",
+        "LegacyBloomClip",
+        "LegacyBloomParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548CC28"
+        }
+      ],
+      "type_def_index": 15525
+    },
+    "Sekai.Core.Live.LightOverlayClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<LightOverlayParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "brightColor",
+          "offset": "0x18",
+          "type": "ReferenceColorBlend"
+        },
+        {
+          "is_static": false,
+          "name": "darkColor",
+          "offset": "0x20",
+          "type": "ReferenceColorBlend"
+        },
+        {
+          "is_static": false,
+          "name": "brightPosition",
+          "offset": "0x28",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "darkPosition",
+          "offset": "0x30",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x38",
+          "type": "LightOverlayParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_BrightColor",
+          "params": "",
+          "return_type": "ReferenceColorBlend",
+          "rva": "0x548D360"
+        },
+        {
+          "name": "get_DarkColor",
+          "params": "",
+          "return_type": "ReferenceColorBlend",
+          "rva": "0x548D368"
+        },
+        {
+          "name": "get_BrightPosition",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x548D370"
+        },
+        {
+          "name": "get_DarkPosition",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x548D378"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "LightOverlayParamType",
+          "rva": "0x548D380"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "LightOverlayParamType value",
+          "return_type": "void",
+          "rva": "0x548D388"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x548D390"
+        },
+        {
+          "name": "SetParamType",
+          "params": "LightOverlayParamType paramType",
+          "return_type": "void",
+          "rva": "0x548D398"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548D3A0"
+        }
+      ],
+      "type_def_index": 15531
+    },
+    "Sekai.Core.Live.LightOverlayTrack": {
+      "base_types": [
+        "PostEffectTrackBase<LightOverlayMixerBehaviour",
+        "LightOverlayClip",
+        "LightOverlayParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548DFB8"
+        }
+      ],
+      "type_def_index": 15535
+    },
+    "Sekai.Core.Live.LutBehaviour": {
+      "base_types": [
+        "PlayableBehaviour"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "texture3D",
+          "offset": "0x10",
+          "type": "Texture3D"
+        },
+        {
+          "is_static": false,
+          "name": "isWholeLut",
+          "offset": "0x18",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "lutPosition",
+          "offset": "0x1C",
+          "type": "Vector2"
+        },
+        {
+          "is_static": false,
+          "name": "nonLutPosition",
+          "offset": "0x24",
+          "type": "Vector2"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5470F3C"
+        }
+      ],
+      "type_def_index": 15377
+    },
+    "Sekai.Core.Live.LutClip": {
+      "base_types": [
+        "PlayableAsset",
+        "ITimelineClipAsset"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "template",
+          "offset": "0x18",
+          "type": "LutBehaviour"
+        },
+        {
+          "is_static": false,
+          "name": "<Behaviour>k__BackingField",
+          "offset": "0x20",
+          "type": "LutBehaviour"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Behaviour",
+          "params": "",
+          "return_type": "LutBehaviour",
+          "rva": "0x5470F4C"
+        },
+        {
+          "name": "set_Behaviour",
+          "params": "LutBehaviour value",
+          "return_type": "void",
+          "rva": "0x5470F54"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5470F5C"
+        },
+        {
+          "name": "CreatePlayable",
+          "params": "PlayableGraph graph, GameObject owner",
+          "return_type": "Playable",
+          "rva": "0x5470F64"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547105C"
+        }
+      ],
+      "type_def_index": 15378
+    },
+    "Sekai.Core.Live.LutTrack": {
+      "base_types": [
+        "TrackAsset"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject go, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x5471B70"
+        },
+        {
+          "name": "RenameClipDisplayName",
+          "params": "TimelineClip clip",
+          "return_type": "void",
+          "rva": "0x5471F8C"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x54720B8"
+        }
+      ],
+      "type_def_index": 15380
+    },
+    "Sekai.Core.Live.MeshFlareParaClip": {
+      "base_types": [
+        "PostEffectClipBase"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "meshFlareParaBlendMode",
+          "offset": "0x18",
+          "type": "ReferenceEnumParam<MeshFlareParaClip.MeshBlendMode>"
+        },
+        {
+          "is_static": false,
+          "name": "meshFlareParaColor",
+          "offset": "0x20",
+          "type": "ReferenceColorBlend"
+        },
+        {
+          "is_static": false,
+          "name": "meshFlareParaPosition",
+          "offset": "0x28",
+          "type": "ReferenceVector3Blend"
+        },
+        {
+          "is_static": false,
+          "name": "meshFlareParaRadius",
+          "offset": "0x30",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "meshFlareParaTheta",
+          "offset": "0x38",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "meshFlareParaTiling",
+          "offset": "0x40",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "meshFlareParaZTest",
+          "offset": "0x48",
+          "type": "ReferenceBoolParam"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x50",
+          "type": "MeshFlareParaOrder"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_MeshFlareParaBlendMode",
+          "params": "",
+          "return_type": "ReferenceEnumParam<MeshFlareParaClip.MeshBlendMode>",
+          "rva": "0x548E910"
+        },
+        {
+          "name": "get_MeshFlareParaColor",
+          "params": "",
+          "return_type": "ReferenceColorBlend",
+          "rva": "0x548E918"
+        },
+        {
+          "name": "get_MeshFlareParaPosition",
+          "params": "",
+          "return_type": "ReferenceVector3Blend",
+          "rva": "0x548E920"
+        },
+        {
+          "name": "get_MeshFlareParaRadius",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x548E928"
+        },
+        {
+          "name": "get_MeshFlareParaTheta",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548E930"
+        },
+        {
+          "name": "get_MeshFlareParaTiling",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x548E938"
+        },
+        {
+          "name": "get_MeshFlareParaZTest",
+          "params": "",
+          "return_type": "ReferenceBoolParam",
+          "rva": "0x548E940"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "MeshFlareParaOrder",
+          "rva": "0x548E948"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "MeshFlareParaOrder value",
+          "return_type": "void",
+          "rva": "0x548E950"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x548E958"
+        },
+        {
+          "name": "SetParamType",
+          "params": "MeshFlareParaOrder paramType",
+          "return_type": "void",
+          "rva": "0x548E960"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548E968"
+        }
+      ],
+      "type_def_index": 15542
+    },
+    "Sekai.Core.Live.MeshFlareParaTrack": {
+      "base_types": [
+        "TrackAsset"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "_meshFlareParaOrder",
+          "offset": "0xA0",
+          "type": "MeshFlareParaOrder"
+        },
+        {
+          "is_static": false,
+          "name": "needUpdateTrackName",
+          "offset": "0xA4",
+          "type": "bool"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_MeshFlareParaTrackOrder",
+          "params": "",
+          "return_type": "MeshFlareParaOrder",
+          "rva": "0x548FC38"
+        },
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject go, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x548FC40"
+        },
+        {
+          "name": "OnCreateClip",
+          "params": "TimelineClip clip",
+          "return_type": "void",
+          "rva": "0x548FF10"
+        },
+        {
+          "name": "OnValidate",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548FFE4"
+        },
+        {
+          "name": "OnBeforeTrackSerialize",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548FFF0"
+        },
+        {
+          "name": "SetParamTypeForClip",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548FE68"
+        },
+        {
+          "name": "SetParamTypeForClip",
+          "params": "TimelineClip clip",
+          "return_type": "void",
+          "rva": "0x548FF14"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5490064"
+        }
+      ],
+      "type_def_index": 15546
+    },
+    "Sekai.Core.Live.SaturationBlurClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<SaturationBlurParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "sat",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "satAlpha",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x28",
+          "type": "SaturationBlurParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Sat",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x54906DC"
+        },
+        {
+          "name": "get_SatAlpha",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x54906E4"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "SaturationBlurParamType",
+          "rva": "0x54906EC"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "SaturationBlurParamType value",
+          "return_type": "void",
+          "rva": "0x54906F4"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x54906FC"
+        },
+        {
+          "name": "SetParamType",
+          "params": "SaturationBlurParamType paramType",
+          "return_type": "void",
+          "rva": "0x5490704"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x549070C"
+        }
+      ],
+      "type_def_index": 15552
+    },
+    "Sekai.Core.Live.SaturationBlurTrack": {
+      "base_types": [
+        "PostEffectTrackBase<SaturationBlurMixerBehaviour",
+        "SaturationBlurClip",
+        "SaturationBlurParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5490E38"
+        }
+      ],
+      "type_def_index": 15556
+    },
+    "Sekai.Core.Live.SaturationClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<SaturationParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "saturation",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x20",
+          "type": "SaturationParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Saturation",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x54900C4"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "SaturationParamType",
+          "rva": "0x54900CC"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "SaturationParamType value",
+          "return_type": "void",
+          "rva": "0x54900D4"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x54900DC"
+        },
+        {
+          "name": "SetParamType",
+          "params": "SaturationParamType paramType",
+          "return_type": "void",
+          "rva": "0x54900E4"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x54900EC"
+        }
+      ],
+      "type_def_index": 15547
+    },
+    "Sekai.Core.Live.SaturationTrack": {
+      "base_types": [
+        "PostEffectTrackBase<SaturationMixerBehaviour",
+        "SaturationClip",
+        "SaturationParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5490694"
+        }
+      ],
+      "type_def_index": 15551
+    },
+    "Sekai.Core.Live.VignetteClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<VignetteParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "color",
+          "offset": "0x18",
+          "type": "ReferenceColorBlend"
+        },
+        {
+          "is_static": false,
+          "name": "centerX",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "centerY",
+          "offset": "0x28",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "intensity",
+          "offset": "0x30",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "smoothness",
+          "offset": "0x38",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "roundness",
+          "offset": "0x40",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x48",
+          "type": "VignetteParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "VignetteParamType",
+          "rva": "0x5492E44"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "VignetteParamType value",
+          "return_type": "void",
+          "rva": "0x5492E4C"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5492E54"
+        },
+        {
+          "name": "get_Color",
+          "params": "",
+          "return_type": "ReferenceColorBlend",
+          "rva": "0x5492E5C"
+        },
+        {
+          "name": "set_Color",
+          "params": "ReferenceColorBlend value",
+          "return_type": "void",
+          "rva": "0x5492E64"
+        },
+        {
+          "name": "get_CenterX",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5492E6C"
+        },
+        {
+          "name": "set_CenterX",
+          "params": "ReferenceFloatBlend value",
+          "return_type": "void",
+          "rva": "0x5492E74"
+        },
+        {
+          "name": "get_CenterY",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5492E7C"
+        },
+        {
+          "name": "set_CenterY",
+          "params": "ReferenceFloatBlend value",
+          "return_type": "void",
+          "rva": "0x5492E84"
+        },
+        {
+          "name": "get_Intensity",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5492E8C"
+        },
+        {
+          "name": "set_Intensity",
+          "params": "ReferenceFloatBlend value",
+          "return_type": "void",
+          "rva": "0x5492E94"
+        },
+        {
+          "name": "get_Smoothness",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5492E9C"
+        },
+        {
+          "name": "set_Smoothness",
+          "params": "ReferenceFloatBlend value",
+          "return_type": "void",
+          "rva": "0x5492EA4"
+        },
+        {
+          "name": "get_Roundness",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5492EAC"
+        },
+        {
+          "name": "set_Roundness",
+          "params": "ReferenceFloatBlend value",
+          "return_type": "void",
+          "rva": "0x5492EB4"
+        },
+        {
+          "name": "SetParamType",
+          "params": "VignetteParamType paramType",
+          "return_type": "void",
+          "rva": "0x5492EBC"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5492EC4"
+        }
+      ],
+      "type_def_index": 15572
+    },
+    "Sekai.Core.Live.VignetteTrack": {
+      "base_types": [
+        "PostEffectTrackBase<VignetteMixerBehaviour",
+        "VignetteClip",
+        "VignetteParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5493C84"
+        }
+      ],
+      "type_def_index": 15576
+    },
+    "Sekai.Core.Live.WaterEyeClip": {
+      "base_types": [
+        "CharacterClip"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "displayName",
+          "offset": "0x18",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "presetId",
+          "offset": "0x20",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "_preset",
+          "offset": "0x28",
+          "type": "WaterEyePreset"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "SetPreset",
+          "params": "string displayName, string presetId",
+          "return_type": "void",
+          "rva": "0x547AD18"
+        },
+        {
+          "name": "get_Preset",
+          "params": "",
+          "return_type": "WaterEyePreset",
+          "rva": "0x547AE38"
+        },
+        {
+          "name": "LoadPreset",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547AD50"
+        },
+        {
+          "name": "Log",
+          "params": "string s",
+          "return_type": "void",
+          "rva": "0x547B014"
+        },
+        {
+          "name": "get_DisplayName",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x547B06C"
+        },
+        {
+          "name": "get_PresetId",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x547B074"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547B07C"
+        }
+      ],
+      "type_def_index": 15414
+    },
+    "Sekai.Core.Live.WaterEyeTrack": {
+      "base_types": [
+        "CharacterTrackAsset<WaterEyeClip>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "playableDirector",
+          "offset": "0xA8",
+          "type": "PlayableDirector"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "CreatePlayable",
+          "params": "PlayableGraph graph, GameObject gameObject, TimelineClip clip",
+          "return_type": "Playable",
+          "rva": "0x547BD38"
+        },
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject gameObject, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x547BF00"
+        },
+        {
+          "name": "GetBindingCharacter",
+          "params": "",
+          "return_type": "CharacterModel",
+          "rva": "0x547B108"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547C038"
+        }
+      ],
+      "type_def_index": 15422
+    },
+    "Sekai.Core.MotionInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "motionType",
+          "offset": "0x0",
+          "type": "MotionType"
+        },
+        {
+          "is_static": false,
+          "name": "uniqueCharacterIds",
+          "offset": "0x8",
+          "type": "int[]"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_MotionType",
+          "params": "",
+          "return_type": "MotionType",
+          "rva": "0x53EC110"
+        },
+        {
+          "name": "get_UniqueCharacterIds",
+          "params": "",
+          "return_type": "int[]",
+          "rva": "0x53EC118"
+        }
+      ],
+      "type_def_index": 15086
+    },
+    "Sekai.Core.MusicItemInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "id",
+          "offset": "0x0",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "useNonDefaultShader",
+          "offset": "0x4",
+          "type": "bool"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_Id",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC2D4"
+        },
+        {
+          "name": "get_UseNonDefaultShader",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC2DC"
+        },
+        {
+          "name": ".ctor",
+          "params": "int id = 1",
+          "return_type": "void",
+          "rva": "0x53EC2E4"
+        }
+      ],
+      "type_def_index": 15088
+    },
+    "Sekai.Core.MusicVideoData": {
+      "base_types": [
+        "ScriptableObject"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "id",
+          "offset": "0x18",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "name",
+          "offset": "0x20",
+          "type": "string"
+        },
+        {
+          "is_static": false,
+          "name": "characterInfos",
+          "offset": "0x28",
+          "type": "CharacterInfo[]"
+        },
+        {
+          "is_static": false,
+          "name": "stageInfo",
+          "offset": "0x30",
+          "type": "StageInfo"
+        },
+        {
+          "is_static": false,
+          "name": "cameraInfo",
+          "offset": "0x70",
+          "type": "CameraInfo"
+        },
+        {
+          "is_static": false,
+          "name": "postEffectInfo",
+          "offset": "0x8C",
+          "type": "PostEffectInfo"
+        },
+        {
+          "is_static": false,
+          "name": "cutinInfo",
+          "offset": "0x98",
+          "type": "CutinInfo"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Id",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC08C"
+        },
+        {
+          "name": "get_Name",
+          "params": "",
+          "return_type": "string",
+          "rva": "0x53EC094"
+        },
+        {
+          "name": "set_Name",
+          "params": "string value",
+          "return_type": "void",
+          "rva": "0x53EC09C"
+        },
+        {
+          "name": "get_CharacterInfos",
+          "params": "",
+          "return_type": "CharacterInfo[]",
+          "rva": "0x53EC0A4"
+        },
+        {
+          "name": "set_StageInfo",
+          "params": "StageInfo value",
+          "return_type": "void",
+          "rva": "0x53EC0AC"
+        },
+        {
+          "name": "get_StageInfo",
+          "params": "",
+          "return_type": "StageInfo",
+          "rva": "0x53EC0CC"
+        },
+        {
+          "name": "get_CameraInfo",
+          "params": "",
+          "return_type": "CameraInfo",
+          "rva": "0x53EC0E0"
+        },
+        {
+          "name": "get_PostEffectInfo",
+          "params": "",
+          "return_type": "PostEffectInfo",
+          "rva": "0x53EC0F4"
+        },
+        {
+          "name": "get_CutinInfo",
+          "params": "",
+          "return_type": "CutinInfo",
+          "rva": "0x53EC0FC"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x53EC108"
+        }
+      ],
+      "type_def_index": 15078
+    },
+    "Sekai.Core.PenlightInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "id",
+          "offset": "0x0",
+          "type": "int"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_Id",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC520"
+        },
+        {
+          "name": ".ctor",
+          "params": "int id = 1",
+          "return_type": "void",
+          "rva": "0x53EC528"
+        }
+      ],
+      "type_def_index": 15090
+    },
+    "Sekai.Core.PostEffectInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "enableMeshFlarePara",
+          "offset": "0x0",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "SaturationBlurType",
+          "offset": "0x4",
+          "type": "SaturationBlurType"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_EnableMeshFlarePara",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC580"
+        },
+        {
+          "name": ".ctor",
+          "params": "bool enableMeshFlarePara, SaturationBlurType saturationBlurType",
+          "return_type": "void",
+          "rva": "0x53EC588"
+        }
+      ],
+      "type_def_index": 15093
+    },
     "Sekai.Core.SekaiCharacterAmbientLight": {
       "base_types": [
         "MonoBehaviour"
@@ -7321,6 +9501,377 @@
         }
       ],
       "type_def_index": 15106
+    },
+    "Sekai.Core.SekaiGlobalSettings": {
+      "base_types": [
+        "MonoBehaviour"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "fogColor",
+          "offset": "0x20",
+          "type": "Color"
+        },
+        {
+          "is_static": false,
+          "name": "fogStart",
+          "offset": "0x30",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "fogEnd",
+          "offset": "0x34",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "intensity",
+          "offset": "0x38",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "quality",
+          "offset": "0x3C",
+          "type": "SekaiGlobalSettings.GraphicsQuality"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_FogColor",
+          "params": "",
+          "return_type": "Color",
+          "rva": "0x540C370"
+        },
+        {
+          "name": "set_FogColor",
+          "params": "Color value",
+          "return_type": "void",
+          "rva": "0x540C37C"
+        },
+        {
+          "name": "get_FogStart",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x540C388"
+        },
+        {
+          "name": "set_FogStart",
+          "params": "float value",
+          "return_type": "void",
+          "rva": "0x540C390"
+        },
+        {
+          "name": "get_FogEnd",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x540C398"
+        },
+        {
+          "name": "set_FogEnd",
+          "params": "float value",
+          "return_type": "void",
+          "rva": "0x540C3A0"
+        },
+        {
+          "name": "get_Intensity",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x540C3A8"
+        },
+        {
+          "name": "set_Intensity",
+          "params": "float value",
+          "return_type": "void",
+          "rva": "0x540C3B0"
+        },
+        {
+          "name": "get_Quality",
+          "params": "",
+          "return_type": "SekaiGlobalSettings.GraphicsQuality",
+          "rva": "0x540C3B8"
+        },
+        {
+          "name": "set_Quality",
+          "params": "SekaiGlobalSettings.GraphicsQuality value",
+          "return_type": "void",
+          "rva": "0x540C3C0"
+        },
+        {
+          "name": "Update",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x540C3C8"
+        },
+        {
+          "name": "ResetFog",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x540C4B8"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x540C4C4"
+        }
+      ],
+      "type_def_index": 15110
+    },
+    "Sekai.Core.StageDecorationInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "id",
+          "offset": "0x0",
+          "type": "int"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_Id",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC530"
+        },
+        {
+          "name": ".ctor",
+          "params": "int id = 1",
+          "return_type": "void",
+          "rva": "0x53EC538"
+        }
+      ],
+      "type_def_index": 15091
+    },
+    "Sekai.Core.StageInfo": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "id",
+          "offset": "0x0",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "overrideTexture",
+          "offset": "0x4",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "penlightInfo",
+          "offset": "0x8",
+          "type": "PenlightInfo"
+        },
+        {
+          "is_static": false,
+          "name": "stageDecorationInfos",
+          "offset": "0x10",
+          "type": "StageDecorationInfo[]"
+        },
+        {
+          "is_static": false,
+          "name": "enableLensFlare",
+          "offset": "0x18",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "enableWaterCaustics",
+          "offset": "0x19",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "enableHeightFog",
+          "offset": "0x1A",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "enablePlanarReflection",
+          "offset": "0x1B",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "enablePlanarReflectionSorting",
+          "offset": "0x1C",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "enableEffectDistortion",
+          "offset": "0x1D",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "inheritStage",
+          "offset": "0x1E",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "additionalOverrideTextureMusicVideoIds",
+          "offset": "0x20",
+          "type": "int[]"
+        },
+        {
+          "is_static": false,
+          "name": "overrideAdditionalStageTexture",
+          "offset": "0x28",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "additionalStageDecorationInfos",
+          "offset": "0x30",
+          "type": "StageDecorationInfo[]"
+        },
+        {
+          "is_static": false,
+          "name": "skipBaseStageLoad",
+          "offset": "0x38",
+          "type": "bool"
+        }
+      ],
+      "kind": "struct",
+      "methods": [
+        {
+          "name": "get_Id",
+          "params": "",
+          "return_type": "int",
+          "rva": "0x53EC2F0"
+        },
+        {
+          "name": "get_OverrideTexture",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC2F8"
+        },
+        {
+          "name": "get_PenlightInfo",
+          "params": "",
+          "return_type": "PenlightInfo",
+          "rva": "0x53EC300"
+        },
+        {
+          "name": "get_StageDecorationInfos",
+          "params": "",
+          "return_type": "StageDecorationInfo[]",
+          "rva": "0x53EC308"
+        },
+        {
+          "name": "get_EnableLensFlare",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC310"
+        },
+        {
+          "name": "get_EnableWaterCaustics",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC318"
+        },
+        {
+          "name": "get_EnableHeightFog",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC320"
+        },
+        {
+          "name": "get_EnablePlanarReflection",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC328"
+        },
+        {
+          "name": "get_EnablePlanarReflectionSorting",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC330"
+        },
+        {
+          "name": "get_EnableEffectDistortion",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC338"
+        },
+        {
+          "name": "get_InheritStage",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC340"
+        },
+        {
+          "name": "get_AdditionalOverrideTextureMusicVideoIds",
+          "params": "",
+          "return_type": "int[]",
+          "rva": "0x53EC348"
+        },
+        {
+          "name": "set_AdditionalOverrideTextureMusicVideoIds",
+          "params": "int[] value",
+          "return_type": "void",
+          "rva": "0x53EC350"
+        },
+        {
+          "name": "get_OverrideAdditionalStageTexture",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC358"
+        },
+        {
+          "name": "set_OverrideAdditionalStageTexture",
+          "params": "bool value",
+          "return_type": "void",
+          "rva": "0x53EC360"
+        },
+        {
+          "name": "get_AdditionalStageDecorationInfos",
+          "params": "",
+          "return_type": "StageDecorationInfo[]",
+          "rva": "0x53EC36C"
+        },
+        {
+          "name": "set_AdditionalStageDecorationInfos",
+          "params": "StageDecorationInfo[] value",
+          "return_type": "void",
+          "rva": "0x53EC374"
+        },
+        {
+          "name": "get_SkipBaseStageLoad",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x53EC37C"
+        },
+        {
+          "name": ".ctor",
+          "params": "int id = 1",
+          "return_type": "void",
+          "rva": "0x53EC384"
+        },
+        {
+          "name": ".ctor",
+          "params": "int id, bool overrideTexture, PenlightInfo penlightInfo, StageDecorationInfo[] stageDecorationInfos, bool enableLensFlare, bool enableWaterCaustics, bool enableHeightFog, bool enablePlanarReflection, bool enablePlanarReflectionSorting, bool enableEffectDistortion, bool inheritStage, int[] additionalOverrideTextureMusicVideoIds, bool overrideAdditionalStageTexture, StageDecorationInfo[] additionalStageDecorationInfos, bool skipBaseStageLoad = False",
+          "return_type": "void",
+          "rva": "0x53EC434"
+        }
+      ],
+      "type_def_index": 15089
     },
     "Sekai.MasterDataManager": {
       "base_types": [
@@ -12652,6 +15203,194 @@
         }
       ],
       "type_def_index": 5051
+    },
+    "Sekai.SekaiCharacterDirectionalLight": {
+      "base_types": [
+        "MonoBehaviour"
+      ],
+      "constants": [
+        {
+          "name": "GROUP_NAME_CHARACTER_FACE_SHADOW",
+          "type": "string",
+          "value": "■ 顔影",
+          "visibility": "private"
+        },
+        {
+          "name": "GROUP_NAME_CHARACTER_SHADOW_WEIGHT",
+          "type": "string",
+          "value": "■ 影色調整",
+          "visibility": "private"
+        },
+        {
+          "name": "GROUP_NAME_CHARACTER_SHADOW_FADE",
+          "type": "string",
+          "value": "■ 影フェード",
+          "visibility": "private"
+        },
+        {
+          "name": "GROUP_NAME_CHARACTER_HSVC",
+          "type": "string",
+          "value": "■ 色調",
+          "visibility": "private"
+        }
+      ],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "useFaceShadowLimiter",
+          "offset": "0x20",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "faceShadowLimitRange",
+          "offset": "0x24",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "shadowTexWeight",
+          "offset": "0x28",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "useShadowFade",
+          "offset": "0x2C",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "fade",
+          "offset": "0x30",
+          "type": "SekaiCharacterDirectionalLight.FadeMode"
+        },
+        {
+          "is_static": false,
+          "name": "shadowWidth",
+          "offset": "0x34",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "useHsvControl",
+          "offset": "0x38",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "hue",
+          "offset": "0x3C",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "saturation",
+          "offset": "0x40",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "value",
+          "offset": "0x44",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "contrast",
+          "offset": "0x48",
+          "type": "float"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_UseFaceShadowLimiter",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x62A0710"
+        },
+        {
+          "name": "get_FaceShadowLimitRange",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x62A0718"
+        },
+        {
+          "name": "get_ShadowTexWeight",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x62A0720"
+        },
+        {
+          "name": "get_UseShadowFade",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x62A0728"
+        },
+        {
+          "name": "get_Fade",
+          "params": "",
+          "return_type": "SekaiCharacterDirectionalLight.FadeMode",
+          "rva": "0x62A0730"
+        },
+        {
+          "name": "get_ShadowWidth",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x62A0738"
+        },
+        {
+          "name": "get_UseHsvControl",
+          "params": "",
+          "return_type": "bool",
+          "rva": "0x62A0740"
+        },
+        {
+          "name": "get_Hue",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x62A0748"
+        },
+        {
+          "name": "get_Saturation",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x62A0750"
+        },
+        {
+          "name": "get_Value",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x62A0758"
+        },
+        {
+          "name": "get_Contrast",
+          "params": "",
+          "return_type": "float",
+          "rva": "0x62A0760"
+        },
+        {
+          "name": "Initialize",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x62A0768"
+        },
+        {
+          "name": "UpdateDatas",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x62A0798"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x62A079C"
+        }
+      ],
+      "type_def_index": 5053
     },
     "Sekai.SekaiDirectionalLight": {
       "base_types": [

@@ -22,26 +22,49 @@ def simplify(tree: dict) -> dict:
         {
             "id": info.get("id"),
             "headOptional": info.get("headOptional") or "",
+            "headOptionalColorVariation": info.get("headOptionalColorVariation") or "",
             "face": info.get("face") or "",
             "body": info.get("body") or "",
             "colorVariation": info.get("colorVariation") or "",
             "prefabType": info.get("prefabType", 0),
             "isHeelOffset": info.get("isHeelOffset", 0),
             "defaultHeelOffset": info.get("defaultHeelOffset", 0.0),
+            "isLoadInActive": bool(info.get("isLoadInActive", 0)),
+            "isInsertCharacter": bool(info.get("isInsertCharacter", 0)),
+            "musicItemIds": [
+                int(mi["id"])
+                for mi in (info.get("musicItemInfos") or [])
+                if isinstance(mi, dict) and mi.get("id")
+            ],
         }
         for info in (tree.get("characterInfos") or [])
     ]
     stage = tree.get("stageInfo") or {}
     camera = tree.get("cameraInfo") or {}
+    deco_ids = [
+        int(d["id"])
+        for d in (stage.get("stageDecorationInfos") or [])
+        if isinstance(d, dict) and d.get("id")
+    ]
+    add_deco_ids = [
+        int(d["id"])
+        for d in (stage.get("additionalStageDecorationInfos") or [])
+        if isinstance(d, dict) and d.get("id")
+    ]
     return {
         "id": tree.get("id"),
         "name": tree.get("name"),
         "characters": characters,
         "stageId": stage.get("id", 0),
+        "skipBaseStageLoad": bool(stage.get("skipBaseStageLoad", 0)),
+        "overrideTexture": bool(stage.get("overrideTexture", 0)),
+        "stageDecorationIds": deco_ids,
+        "additionalStageDecorationIds": add_deco_ids,
         "penlightId": (stage.get("penlightInfo") or {}).get("id", 0),
         "enableLensFlare": bool(stage.get("enableLensFlare", 0)),
         "enableHeightFog": bool(stage.get("enableHeightFog", 0)),
         "enablePlanarReflection": bool(stage.get("enablePlanarReflection", 0)),
+        "hasCameraDecoration": bool(camera.get("hasCameraDecoration", 0)),
         "useSubCamera": bool(camera.get("useSubCamera", 0)),
         "subCameraWidth": camera.get("subCameraCustomWidth", 0),
         "subCameraHeight": camera.get("subCameraCustomHeight", 0),
