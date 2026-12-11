@@ -246,3 +246,24 @@
 - Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `size=77,914,238 B`, `ProSek/CharacterToon` pinned).
 - Headless previews verified visually on songs `19` (*Charles*), `1` (*Tell Your World*), `51` (*WxS*), and `63` (*needLe*): **`0` unsupported shaders, `0` missing-property warnings**, crisp cel-shading + colored outlines + eyes + glowing stage neon & classroom lighting.
 - `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.
+
+## 2026-12-11 — 1:1 Decompiled Gamma-Space Shader, 3D MeshFlarePara, Post-FX & Timeline Parity (`幸福刑` `0630`)
+
+### Root Causes & Fixes
+1. **Native Gamma Color Space & Decompiled GLSL ES 3.00 Shader Parity**:
+   - Verified `PlayerSettings.m_ActiveColorSpace = 0` (`ColorSpace.Gamma`) in the shipped `base.apk` (`globalgamemanagers`) and switched `ProSekTools.cs` (`BuildWindows`, `BuildPlayer`, `BuildAndroid`) and `ProjectSettings.asset` to `ColorSpace.Gamma`.
+   - Decompiled `#version 300 es` shaders from `shader/live`, `shader/extend_live`, `live_pv/model/mesh_flare_para/common`, and `split_UnityDataAssetPack.apk` (`Hidden/Sekai/V2/UberPost`) alongside ARM64 `libil2cpp.so` methods (`SekaiAmbientLight.Update`, `SekaiPostProcessPass.UpdateLightOverlay`, `UpdateVignette`, `MeshFlareParaController.UpdatePositionAndScale`, `ScreenToWorldPoint`, `GetShaderBlendMode`), porting exact equations into:
+     - `Assets/Shaders/ProSekStage.shader`, `ProSekStageAdd.shader`, `ProSekStageTransparent.shader` (`_LightMapTex_ST`/`_ColorTex_ST` UV2 animation, `_UseTint` isolation against leftover URP 0.8 grey `_Color`, `0.25`-pivot stage Photoshop Overlay * `_SekaiLightIntensity`, `1.0x` `Brightness/*` base output, and programmable `Blend [_BlendSrc] [_BlendDst]` + `_Unlit` support).
+     - `Assets/Shaders/ProSekCharacterToon.shader` (Gamma-space RimLight -> `0.5`-neutral Character Ambient Overlay * Intensity -> `CharacterPartsAmbientLight` Screen/Multiply modes).
+     - `Assets/Shaders/ProSekMeshFlarePara.shader` & `Assets/Shaders/ProSekPostProcess.shader` (multi-line `#pragma target 3.0` compilation fix, native Windows D3D11 `Texture3D` LUT re-upload in `PjskPostProcess.cs`, real depth-tested 3D `MeshFlarePara` quads at `z = nearClipPlane + 0.10m` with `live_pv/model/mesh_flare_para/textures/{id}` radial textures and all 6 `MeshBlendMode`s, URP `1 / (smoothness * 5)` Vignette, and `0.5`-neutral `FadeOutBeforeProp` white/black fades).
+2. **Authoritative Shader-Family & `_BlendSrc`/`_BlendDst` Material Classification (`PjskMaterialRemap.cs`)**:
+   - Prioritized compiled `Sekai/Live/*` shader families and programmable `_BlendSrc`/`_BlendDst` properties over leftover URP `_Mode`/`_ZWrite`/`_SrcBlend`/`_DstBlend` floats (fixing `LightMap-Cutout` 2D sky/moon cutouts, `Brightness/ColorMap-Add` sunbeams, `Def_Trans_st_01_material` multiply decals, and `eff_0630_planes` `cir_add_00`/`c_shade`/`cir_01a_ab` light planes), and preserved `ParticleSystem` vertex color & lifetime alpha (`_VertexColor = 1`).
+3. **Camera FOV, Canonical Character Height, Muted GroupTracks, Effect Sockets & Audio Pre-Roll**:
+   - Fixed `mainCam/CamParam.localPosition.z * 100f` animated vertical FOV (`17.1°`..`51.3°`), disabled stage root motion, and honored `track.mutedInHierarchy` across all timelines (suppressing muted `debug_bloom` tracks).
+   - Exported canonical character heights (`cm`) into `songs.json` and scaled `PositionOffset` in `CharacterPlayer.cs` (`height * 0.01f`) while keeping `Position` formation curves in 1:1 meters.
+   - Bound `Character0..N` / `_insert` effect tracks to per-actor bone sockets (`GetActorRoot`), simulated `ParticleSystem`s when scrubbing/capturing, and aligned 3D MV audio start offset (`Mathf.Max(0f, song.ResolvedFillerSec - 6f)`).
+
+### Verification
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `0` shader warnings, `size=77,971,041 B`).
+- Verified `幸福刑` (`0630`) across all 5 reference shots against game frames (`12.00s` `MAE=11.87` `[232.6, 212.3, 229.5]` vs `[228.1, 205.8, 225.9]`; `26.00s` `MAE=17.84` `[38.4, 37.8, 42.6]` vs `[41.7, 40.8, 45.9]`; `51.00s` `MAE=22.33` `[58.4, 103.0, 67.0]` vs `[56.5, 85.4, 65.7]`; `67.83s` `MAE=39.34` `[149.4, 109.3, 91.8]` vs `[137.5, 102.1, 85.1]`; `98.75s` `MAE=44.12` `[145.6, 113.7, 102.9]` vs `[158.4, 123.3, 108.5]`), plus regression captures on `0063` (*needLe*) and `0001` (*Tell Your World*).
+- `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.

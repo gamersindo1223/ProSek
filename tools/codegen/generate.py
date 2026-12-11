@@ -33,6 +33,8 @@ UNITY_SERIALIZABLE_CS_TYPES = {
     "GameObject",
     "AnimationClip",
     "AnimationCurve",
+    "Texture2D",
+    "Texture2D[]",
     "Texture3D",
     "Transform",
     "int[]",
@@ -66,6 +68,7 @@ ENUM_LIKE_CS_TYPES = {
     "CameraAdjustment.Target",
     "SekaiCharacterDirectionalLight.FadeMode",
     "CharacterPartsAmbientLightClip.BlendMode",
+    "MeshFlareParaOrder",
 }
 
 
@@ -514,6 +517,17 @@ def _emit_csharp_types(
     lines.append(f"    public class {mvd['name']} : ScriptableObject")
     lines.append("    {")
     for f in mvd["fields"]:
+        if f["is_static"] or f["name"].startswith("<"):
+            continue
+        mapped = _map_unity_field_type(f["type"])
+        if mapped:
+            lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
+    lines.append("    }")
+    mftd = _find_type(types_map, "Sekai.Core.MeshFlareParaTexData")
+    lines.append(f"    // Generated from {mftd['full_name']} (TypeDefIndex: {mftd['type_def_index']})")
+    lines.append(f"    public class {mftd['name']} : ScriptableObject")
+    lines.append("    {")
+    for f in mftd["fields"]:
         if f["is_static"] or f["name"].startswith("<"):
             continue
         mapped = _map_unity_field_type(f["type"])

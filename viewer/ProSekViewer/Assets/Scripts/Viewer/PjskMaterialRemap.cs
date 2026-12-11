@@ -76,12 +76,21 @@ namespace ProSek.Viewer
             ResetLightingGlobals();
         }
 
+        public static void SetStageAmbient(Color rawAmbientColor, float intensity, float glowIntensity)
+        {
+            Shader.SetGlobalColor("_SekaiAmbientColor", new Color(rawAmbientColor.r, rawAmbientColor.g, rawAmbientColor.b, Mathf.Clamp(intensity, 0f, 2f)));
+            Shader.SetGlobalFloat("_SekaiGlowIntensity", Mathf.Clamp(glowIntensity, 0f, 2f));
+            Color compat = new Color(rawAmbientColor.r * 2f * intensity, rawAmbientColor.g * 2f * intensity, rawAmbientColor.b * 2f * intensity, 1f);
+            AmbientColor = compat;
+        }
+
         public static void ResetLightingGlobals()
         {
-            AmbientColor = Color.white;
-            CharAmbientColor = Color.white;
-            CharRimColor = new Color(1f, 1f, 1f, 0.55f);
-            CharShadowTint = Color.white;
+            SetStageAmbient(new Color(0.5f, 0.5f, 0.5f, 1f), 1f, 1f);
+            CharAmbientColor = new Color(0.5f, 0.5f, 0.5f, 1f);
+            CharRimColor = new Color(0.5f, 0.5f, 0.5f, 0.35f);
+            CharShadowTint = new Color(0.88f, 0.86f, 0.90f, 1f);
+            Shader.SetGlobalFloat("_ProSekCharAmbientIntensity", 1.0f);
         }
 
         private static string[] TextureProps => PjskGeneratedConfig.AlbedoProperties;
@@ -357,6 +366,10 @@ namespace ProSek.Viewer
                 tint = Color.white;
             }
 
+            bool hasSekaiBlend = props.HasFloat("_BlendSrc") && props.HasFloat("_BlendDst");
+            float sekaiBlendSrc = props.GetFloat("_BlendSrc", -1f);
+            float sekaiBlendDst = props.GetFloat("_BlendDst", -1f);
+
             bool hasBlendProps = props.HasFloat("_SrcBlend") || props.HasFloat("_DstBlend") || props.HasFloat("_Mode");
             float srcBlend = props.GetFloat("_SrcBlend", 1f);
             float dstBlend = props.GetFloat("_DstBlend", 0f);
@@ -377,41 +390,113 @@ namespace ProSek.Viewer
                 sourceShader.IndexOf("Reflection", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 source.name.IndexOf("reflection", StringComparison.OrdinalIgnoreCase) >= 0);
 
-            bool nameAdditive = ContainsAnyToken(sourceShader, PjskGeneratedConfig.AdditiveTokens) ||
-                                ContainsAnyToken(source.name, PjskGeneratedConfig.AdditiveTokens);
-            bool nameTransparent = ContainsAnyToken(sourceShader, PjskGeneratedConfig.TransparentTokens) ||
-                                   ContainsAnyToken(source.name, PjskGeneratedConfig.TransparentTokens);
+            // Authoritative Sekai shader-family classification from `shader/live`, `shader/extend_live`, `shader/particles`.
+            // Many opaque/cutout/effect materials carry leftover URP serialized floats (_Mode, _ZWrite, _SrcBlend, _DstBlend),
+            // whereas Sekai's programmable blend shaders (`Particle/Uber-*`, `Brightness/*-Transparent`, `Default/*-Transparent`)
+            // use `Blend [_BlendSrc] [_BlendDst]`!
+            bool isCutout = !character && !isParticle && (
+                sourceShader.IndexOf("Cutout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                source.name.IndexOf("Cutout", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (string.IsNullOrEmpty(sourceShader) && hasBlendProps && matMode >= 0.5f && matMode < 1.5f));
 
-            // Project Sekai Brightness light/spotlight/flare billboards carry RGB-only sprites
-            // (alpha = 1.0 everywhere, black surround) with Mode=3, ZWrite=0, SrcBlend=1, DstBlend=10.
-            // They must render additively with _AlphaFromLuma = 1 so spotlights glow instead of
-            // drawing opaque dark rectangles over the stage.
-            bool isBrightnessGlow = !character && !isMonitor && !isReflectionFloor && !explicitOpaque && (
-                sourceShader.IndexOf("Brightness/Transparent", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                sourceShader.IndexOf("Brightness/Billboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                sourceShader.IndexOf("Brightness/Add", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                sourceShader.IndexOf("Default/Add", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                sourceShader.IndexOf("ColorMap-Add", StringComparison.OrdinalIgnoreCase) >= 0);
+            bool isOpaqueStageShader = !character && !isParticle && !isCutout && (
+                string.Equals(sourceShader, "Sekai/Live/Stage/LightMap", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Stage/LightMap-Emission", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Stage/LightMap-Reflection", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Stage/Texture", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Default/Texture", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/CameraProp/Default", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/LightMap", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/ColorMap", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/Monitor", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/Penlight", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/FixedPenlight", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/Psylium", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/SphereMap", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Unlit/TextureColor", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Unlit/Color", StringComparison.OrdinalIgnoreCase));
 
-            bool glowCard = !character && !isMonitor && !isReflectionFloor && !explicitOpaque && (
-                isBrightnessGlow ||
-                (!nameTransparent && hasBlendProps && zWrite < 0.5f &&
+            bool isTrueAdditiveShader = !character && !isCutout && !isOpaqueStageShader && (
+                sourceShader.EndsWith("-Add", StringComparison.OrdinalIgnoreCase) ||
+                sourceShader.EndsWith("/Add", StringComparison.OrdinalIgnoreCase) ||
+                sourceShader.IndexOf("ColorMap-Add", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                string.Equals(sourceShader, "Sekai/Live/Stage/ColorMap", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Default/CrossLightFlare", StringComparison.OrdinalIgnoreCase) ||
+                sourceShader.IndexOf("Flare/", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                sourceShader.IndexOf("Particles/Additive", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            bool isProgrammableBrightness = !character && !isCutout && !isOpaqueStageShader && !isMonitor && (
+                string.Equals(sourceShader, "Sekai/Live/Brightness/Transparent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/Billboard-Transparent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/RimDark-Transparent", StringComparison.OrdinalIgnoreCase));
+
+            bool isSekaiProgrammableBlend = !character && !isCutout && !isOpaqueStageShader && !isTrueAdditiveShader && hasSekaiBlend && (
+                isProgrammableBrightness ||
+                isParticle ||
+                sourceShader.IndexOf("Sekai/Live/Particle/", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                string.Equals(sourceShader, "Sekai/Live/Default/Transparent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Default/Soft-Transparent", StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrEmpty(sourceShader));
+
+            bool sekaiProgOpaque = isSekaiProgrammableBlend &&
+                                   Mathf.Approximately(sekaiBlendSrc, 1f) && Mathf.Approximately(sekaiBlendDst, 0f);
+            bool sekaiProgAdditive = isSekaiProgrammableBlend && Mathf.Approximately(sekaiBlendDst, 1f);
+            bool sekaiProgMultiply = isSekaiProgrammableBlend &&
+                                     Mathf.Approximately(sekaiBlendSrc, 2f) &&
+                                     (Mathf.Approximately(sekaiBlendDst, 0f) || Mathf.Approximately(sekaiBlendDst, 2f));
+            bool sekaiProgAlpha = isSekaiProgrammableBlend && Mathf.Approximately(sekaiBlendDst, 10f);
+
+            bool isAlphaTransparentShader = !character && !isCutout && !isOpaqueStageShader && !isTrueAdditiveShader &&
+                !sekaiProgAdditive && !sekaiProgOpaque && (
+                sekaiProgAlpha ||
+                sekaiProgMultiply ||
+                (!isSekaiProgrammableBlend && !isProgrammableBrightness && (
+                    string.Equals(sourceShader, "Sekai/Live/Stage/LightMap-Transparent", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/Default/Transparent", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/Default/Soft-Transparent", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/Default/ColorMap-Smoke", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/Particle/ColorMap-Transparent", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/CameraProp/DefaultTransparentAdd", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/CameraProp/TransparentPure", StringComparison.OrdinalIgnoreCase) ||
+                    sourceShader.IndexOf("Particles/AlphaBlended", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    sourceShader.IndexOf("Unlit/Transparent", StringComparison.OrdinalIgnoreCase) >= 0)));
+
+            // Leftover serialized floats (_ZWrite=1, _DstBlend=0, _Mode=0) ONLY indicate opaque when the
+            // compiled shader itself is NOT an authoritative additive, alpha-transparent, or programmable-blend shader!
+            bool forceOpaque = isCutout || isOpaqueStageShader || isMonitor || isReflectionFloor || sekaiProgOpaque ||
+                               (!isTrueAdditiveShader && !isAlphaTransparentShader && !isSekaiProgrammableBlend && explicitOpaque) ||
+                               (isProgrammableBrightness && !hasSekaiBlend && hasBlendProps && zWrite > 0.5f && Mathf.Approximately(dstBlend, 0f));
+
+            bool nameAdditive = !forceOpaque && !isAlphaTransparentShader && (
+                ContainsAnyToken(sourceShader, PjskGeneratedConfig.AdditiveTokens) ||
+                ContainsAnyToken(source.name, PjskGeneratedConfig.AdditiveTokens));
+            bool nameTransparent = !forceOpaque && !sekaiProgAdditive && (
+                isAlphaTransparentShader ||
+                ContainsAnyToken(sourceShader, PjskGeneratedConfig.TransparentTokens) ||
+                ContainsAnyToken(source.name, PjskGeneratedConfig.TransparentTokens));
+
+            bool glowCard = !character && !forceOpaque && !isAlphaTransparentShader && (
+                (isProgrammableBrightness && !sekaiProgAlpha && !sekaiProgMultiply) ||
+                (!isTrueAdditiveShader && !isSekaiProgrammableBlend && !nameTransparent && hasBlendProps && zWrite < 0.5f &&
                  srcBlend > 0.5f && srcBlend < 1.5f &&
                  (Mathf.Approximately(dstBlend, 1f) || Mathf.Approximately(dstBlend, 10f))));
 
-            bool blendTransparent = !character && !isMonitor && !isReflectionFloor && !explicitOpaque && !glowCard &&
-                                    hasBlendProps && zWrite < 0.5f && (
-                (Mathf.Approximately(srcBlend, 5f) && Mathf.Approximately(dstBlend, 10f)) ||
-                (Mathf.Approximately(srcBlend, 1f) && Mathf.Approximately(dstBlend, 10f) && tint.a < 0.99f));
+            bool blendTransparent = !character && !forceOpaque && !glowCard && !isTrueAdditiveShader && !sekaiProgAdditive && (
+                isAlphaTransparentShader ||
+                (!isSekaiProgrammableBlend && hasBlendProps && zWrite < 0.5f && (
+                    (Mathf.Approximately(srcBlend, 5f) && Mathf.Approximately(dstBlend, 10f)) ||
+                    (Mathf.Approximately(srcBlend, 1f) && Mathf.Approximately(dstBlend, 10f) && tint.a < 0.99f))));
 
-            bool additive = (!explicitOpaque && !isMonitor && !isReflectionFloor) && (
+            bool additive = !forceOpaque && (
+                isTrueAdditiveShader ||
+                sekaiProgAdditive ||
                 glowCard ||
                 nameAdditive ||
-                (!character && hasBlendProps && zWrite < 0.5f && Mathf.Approximately(dstBlend, 1f)));
+                (!character && !isAlphaTransparentShader && !isSekaiProgrammableBlend && hasBlendProps && zWrite < 0.5f && Mathf.Approximately(dstBlend, 1f)));
 
-            bool transparent = !additive && !faceOverlay && !explicitOpaque && !isMonitor && !isReflectionFloor && (
+            bool transparent = !additive && !faceOverlay && !forceOpaque && (
                 blendTransparent ||
-                (nameTransparent && (!hasBlendProps || zWrite < 0.5f || matMode >= 1.5f)) ||
+                (nameTransparent && (!hasBlendProps || isSekaiProgrammableBlend || zWrite < 0.5f || matMode >= 1.5f)) ||
                 (isParticle && !nameAdditive));
 
             bool useCharacterToon = character && !additive && !transparent && CharacterToon != null;
@@ -498,11 +583,13 @@ namespace ProSek.Viewer
             {
                 material.SetTexture("_LightMapTex", lightMap);
                 if (material.HasProperty("_HasLightMap")) material.SetFloat("_HasLightMap", 1f);
+                CopyTexTransform(source, props, LightMapProps, material, "_LightMapTex");
             }
             if (material.HasProperty("_ColorTex") && colorTex != null)
             {
                 material.SetTexture("_ColorTex", colorTex);
                 if (material.HasProperty("_HasColorTex")) material.SetFloat("_HasColorTex", 1f);
+                CopyTexTransform(source, props, ColorMapProps, material, "_ColorTex");
             }
             if (material.HasProperty("_SubTex") && subTex != null)
             {
@@ -512,6 +599,22 @@ namespace ProSek.Viewer
             if (material.HasProperty("_EmissionTex") && emissionTex != null)
             {
                 material.SetTexture("_EmissionTex", emissionTex);
+            }
+
+            // Decompiled Sekai/Live/Stage/LightMap*, Brightness/ColorMap*, Brightness/Add, and Default/Add
+            // do NOT declare or multiply by `_Color` (whose leftover URP value is often 0.8 grey).
+            // Apply `_Color` on Particle/*, Particles/*, Transparent, Billboard, Sprites, Unlit, or animated effect meshes.
+            bool useTint =
+                isParticle ||
+                sourceShader.IndexOf("Particle", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                sourceShader.IndexOf("Transparent", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                sourceShader.IndexOf("Billboard", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                sourceShader.IndexOf("Sprites", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                sourceShader.IndexOf("Unlit", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                string.IsNullOrEmpty(sourceShader);
+            if (material.HasProperty("_UseTint"))
+            {
+                material.SetFloat("_UseTint", useTint ? 1f : 0f);
             }
 
             Color emission = props.GetColor("_EmissionColor", additive ? Color.white : Color.black);
@@ -536,9 +639,23 @@ namespace ProSek.Viewer
 
             if (additive)
             {
-                material.SetFloat("_AlphaFromLuma", glowCard ? 1f : 0f);
+                material.SetFloat("_AlphaFromLuma", 0f);
             }
-            else if (!transparent)
+            else if (transparent)
+            {
+                bool unlitTrans = lightMap == null &&
+                                  sourceShader.IndexOf("Stage/LightMap", StringComparison.OrdinalIgnoreCase) < 0;
+                if (material.HasProperty("_Unlit"))
+                {
+                    material.SetFloat("_Unlit", unlitTrans ? 1f : 0f);
+                }
+                if (sekaiProgMultiply && material.HasProperty("_BlendSrc") && material.HasProperty("_BlendDst"))
+                {
+                    material.SetFloat("_BlendSrc", sekaiBlendSrc);
+                    material.SetFloat("_BlendDst", sekaiBlendDst);
+                }
+            }
+            else
             {
                 bool selfLit = isMonitor ||
                                ContainsAnyToken(sourceShader, PjskGeneratedConfig.BrightnessTokens) ||
@@ -547,16 +664,38 @@ namespace ProSek.Viewer
                 {
                     material.SetFloat("_SelfLit", selfLit ? 1f : 0f);
                 }
-                material.SetFloat("_Mode", faceOverlay ? 1f : ResolveMode(source, sourceShader, matMode, hasBlendProps));
+
+                bool unlitStage = !selfLit && (
+                    sourceShader.IndexOf("CameraProp", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    sourceShader.IndexOf("Default/Texture", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    sourceShader.IndexOf("Stage/Texture", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    sourceShader.IndexOf("Unlit", StringComparison.OrdinalIgnoreCase) >= 0);
+                if (material.HasProperty("_Unlit"))
+                {
+                    material.SetFloat("_Unlit", unlitStage ? 1f : 0f);
+                }
+
+                if (material.HasProperty("_Cull"))
+                {
+                    float defaultCull = (
+                        sourceShader.IndexOf("Texture", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sourceShader.IndexOf("Reflection", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        sourceShader.IndexOf("SphereMap", StringComparison.OrdinalIgnoreCase) >= 0) ? 0f : 2f;
+                    float cull = Mathf.Clamp(Mathf.Round(props.GetFloat("_Cull", defaultCull)), 0f, 2f);
+                    material.SetFloat("_Cull", cull);
+                }
+
+                material.SetFloat("_Mode", (faceOverlay || isCutout) ? 1f : 0f);
             }
 
             if (material.HasProperty("_Cutoff"))
             {
-                material.SetFloat("_Cutoff", props.GetFloat("_Cutoff", faceOverlay ? 0.05f : 0.01f));
+                float defaultCutoff = faceOverlay ? 0.05f : (isCutout ? 0.5f : (sekaiProgMultiply ? 0f : 0.01f));
+                material.SetFloat("_Cutoff", sekaiProgMultiply ? 0f : props.GetFloat("_Cutoff", defaultCutoff));
             }
             if (material.HasProperty("_VertexColor"))
             {
-                material.SetFloat("_VertexColor", (character || isParticle) ? 0f : 1f);
+                material.SetFloat("_VertexColor", character ? 0f : 1f);
             }
 
             if (source.renderQueue >= 0 && (additive || transparent))
@@ -565,6 +704,27 @@ namespace ProSek.Viewer
             }
 
             return material;
+        }
+
+        private static void CopyTexTransform(Material source, SourceProps props, string[] candidates, Material dest, string destProp)
+        {
+            if (candidates == null) return;
+            foreach (string name in candidates)
+            {
+                if (!props.Textures.Contains(name) && !source.HasProperty(name)) continue;
+                try
+                {
+                    if (source.GetTexture(name) != null)
+                    {
+                        dest.SetTextureScale(destProp, source.GetTextureScale(name));
+                        dest.SetTextureOffset(destProp, source.GetTextureOffset(name));
+                        return;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
         }
 
         private static float ResolveMode(Material source, string shaderName, float matMode, bool hasBlendProps)
@@ -576,7 +736,8 @@ namespace ProSek.Viewer
                 return 1f;
             }
             if (shaderName.IndexOf("Transparent", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                shaderName.IndexOf("Alpha", StringComparison.OrdinalIgnoreCase) >= 0)
+                shaderName.IndexOf("Alpha", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                (hasBlendProps && matMode >= 2.5f))
             {
                 return 2f;
             }

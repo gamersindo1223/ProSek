@@ -124,8 +124,8 @@ namespace ProSek.Viewer
             }
 
             SongInfo song = master != null ? master.Song(musicId) : FindSong(musicId);
-            int stageId = song != null && song.stageId > 0 ? song.stageId : 1;
-            GameObject stage = _player.LoadStage(stageId);
+            int stageHint = song != null && song.stageId > 0 ? song.stageId : 1;
+            GameObject stage = _player.LoadSongStage(musicId, stageHint);
             int accCount = _player.LoadStageAccessories(musicId);
             _player.PlayStageClips(musicId);
             _player.LoadEffectTimeline(musicId);
@@ -167,14 +167,17 @@ namespace ProSek.Viewer
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = new Color(0.04f, 0.05f, 0.08f);
 
-            var lightGo = new GameObject("KeyLight");
-            var light = lightGo.AddComponent<Light>();
-            light.type = LightType.Directional;
-            light.intensity = 1.15f;
-            light.color = new Color(1f, 0.97f, 0.93f);
-            lightGo.transform.rotation = Quaternion.Euler(32f, 155f, 0f);
+            if (FindObjectsOfType<Light>().Length == 0)
+            {
+                var lightGo = new GameObject("KeyLight");
+                var light = lightGo.AddComponent<Light>();
+                light.type = LightType.Directional;
+                light.intensity = 1.0f;
+                light.color = Color.white;
+                lightGo.transform.rotation = Quaternion.Euler(20f, 175f, 0f);
+            }
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.3f, 0.32f, 0.38f);
+            RenderSettings.ambientLight = new Color(0.5f, 0.5f, 0.5f);
 
             yield return null;
 
@@ -183,7 +186,8 @@ namespace ProSek.Viewer
             cam.targetTexture = rt;
             var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);
 
-            foreach (float t in new[] { 0f, 6f, 20f, 45f, 75f, 105f })
+            float[] previewTimes = ResolvePreviewTimes(musicId, song);
+            foreach (float t in previewTimes)
             {
                 _player.SampleCamera(t);
                 yield return null;
@@ -194,9 +198,12 @@ namespace ProSek.Viewer
                 tex.Apply();
                 RenderTexture.active = null;
 
-                string file = Path.Combine(_outDir, $"player_{musicId:0000}_{t:000}.png");
+                string tag = Mathf.Approximately(t, Mathf.Round(t))
+                    ? $"{Mathf.RoundToInt(t):000}"
+                    : t.ToString("000.00", System.Globalization.CultureInfo.InvariantCulture).Replace('.', 'p');
+                string file = Path.Combine(_outDir, $"player_{musicId:0000}_{tag}.png");
                 File.WriteAllBytes(file, tex.EncodeToPNG());
-                Debug.Log($"[ProSek] wrote {file} cam={cam.transform.position}");
+                Debug.Log($"[ProSek] wrote {file} cam={cam.transform.position} fov={cam.fieldOfView:F1}");
             }
 
             string perfEnv = Environment.GetEnvironmentVariable("PROSEK_PERF_FRAMES");
@@ -236,6 +243,35 @@ namespace ProSek.Viewer
 
             Debug.Log("[ProSek] preview complete");
             Application.Quit(0);
+        }
+
+        private static float[] ResolvePreviewTimes(int musicId, SongInfo song)
+        {
+            string envTimes = Environment.GetEnvironmentVariable("PROSEK_PREVIEW_TIMES");
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (args[i] == "--preview-times")
+                {
+                    envTimes = args[i + 1];
+                    break;
+                }
+            }
+            if (!string.IsNullOrEmpty(envTimes))
+            {
+                var list = new System.Collections.Generic.List<float>();
+                foreach (string part in envTimes.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    if (float.TryParse(part.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v))
+                    {
+                        list.Add(v);
+                    }
+                }
+                if (list.Count > 0) return list.ToArray();
+            }
+
+            // Every 3D MV timeline has a 6.0s pre-roll before video frame 0 (`t_timeline = 6.0 + t_video`).
+            return new[] { 6f, 12f, 26f, 51f, 67.83f, 98.75f };
         }
 
         /// <summary>Load one Live2D model and dump frames of its idle animation.</summary>

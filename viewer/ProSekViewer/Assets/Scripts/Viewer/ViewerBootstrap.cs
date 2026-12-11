@@ -112,6 +112,11 @@ namespace ProSek.Viewer
         private float _lightIntensity = 1.1f;
         private float _ambientLevel = 1f;
         private Color _bgColor = new Color(0.05f, 0.06f, 0.09f);
+        private GUISkin _styledSkin;
+        private Texture2D _panelBgTex;
+        private Texture2D _btnBgTex;
+        private Texture2D _btnHoverTex;
+        private Texture2D _fieldBgTex;
 
         private void RestoreSelection()
         {
@@ -477,18 +482,29 @@ namespace ProSek.Viewer
                 RefreshViews();
             }
             GUI.depth = 0;
+            EnsureStyledSkin();
+            GUISkin prevSkin = GUI.skin;
+            if (_styledSkin != null)
+            {
+                GUI.skin = _styledSkin;
+            }
             if (_uiHidden)
             {
-                if (GUI.Button(new Rect(8, 8, 96, 26), "Show UI"))
+                DrawCredit(true);
+                Color prevCol = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, 0.55f);
+                if (GUI.Button(new Rect(10, 10, 86, 24), "Show UI"))
                 {
                     _uiHidden = false;
                 }
+                GUI.color = prevCol;
+                GUI.skin = prevSkin;
                 return;
             }
 
             DrawTopBar();
             DrawSidebar();
-            DrawCredit();
+            DrawCredit(false);
 
             if (_showLightingPanel)
             {
@@ -526,17 +542,74 @@ namespace ProSek.Viewer
                     _assetBrowser?.DrawDetailsPanel(false);
                     break;
             }
+            GUI.skin = prevSkin;
         }
 
-        private void DrawCredit()
+        private static Texture2D MakeSolidTex(Color col)
+        {
+            var t = new Texture2D(2, 2, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            t.SetPixels(new[] { col, col, col, col });
+            t.Apply();
+            return t;
+        }
+
+        private void EnsureStyledSkin()
+        {
+            if (_styledSkin != null) return;
+            _panelBgTex = MakeSolidTex(new Color(0.07f, 0.09f, 0.14f, 0.88f));
+            _btnBgTex = MakeSolidTex(new Color(0.16f, 0.20f, 0.29f, 0.94f));
+            _btnHoverTex = MakeSolidTex(new Color(0.24f, 0.33f, 0.48f, 0.98f));
+            _fieldBgTex = MakeSolidTex(new Color(0.10f, 0.13f, 0.19f, 0.95f));
+
+            _styledSkin = Instantiate(GUI.skin);
+            _styledSkin.hideFlags = HideFlags.HideAndDontSave;
+
+            _styledSkin.box.normal.background = _panelBgTex;
+            _styledSkin.box.normal.textColor = new Color(0.92f, 0.95f, 0.99f, 1f);
+            _styledSkin.box.padding = new RectOffset(10, 10, 8, 8);
+            _styledSkin.box.fontSize = 12;
+
+            _styledSkin.label.normal.textColor = new Color(0.92f, 0.95f, 0.99f, 1f);
+            _styledSkin.label.fontSize = 12;
+
+            _styledSkin.button.normal.background = _btnBgTex;
+            _styledSkin.button.normal.textColor = new Color(0.94f, 0.97f, 1f, 1f);
+            _styledSkin.button.hover.background = _btnHoverTex;
+            _styledSkin.button.hover.textColor = Color.white;
+            _styledSkin.button.active.background = _btnHoverTex;
+            _styledSkin.button.active.textColor = new Color(0.45f, 0.92f, 1f, 1f);
+            _styledSkin.button.border = new RectOffset(2, 2, 2, 2);
+            _styledSkin.button.margin = new RectOffset(3, 3, 2, 2);
+            _styledSkin.button.padding = new RectOffset(8, 8, 4, 4);
+            _styledSkin.button.fontSize = 12;
+
+            _styledSkin.textField.normal.background = _fieldBgTex;
+            _styledSkin.textField.focused.background = _btnBgTex;
+            _styledSkin.textField.normal.textColor = Color.white;
+            _styledSkin.textField.focused.textColor = Color.white;
+            _styledSkin.textField.padding = new RectOffset(6, 6, 4, 4);
+        }
+
+        private void DrawCredit(bool fullScreen)
         {
             if (_selected == null || _player == null || !_player.IsLoaded) return;
             string text = "\u266a " + _selected.title + (string.IsNullOrEmpty(_selected.artist) ? "" : "/" + _selected.artist);
-            var style = new GUIStyle(GUI.skin.label) { fontSize = 20, fontStyle = FontStyle.Bold };
-            var r = new Rect(344f, Screen.height - 48f, 700f, 36f);
-            style.normal.textColor = new Color(0f, 0f, 0f, 0.6f);
+            var style = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 19,
+                fontStyle = FontStyle.Normal,
+                alignment = TextAnchor.LowerLeft,
+            };
+            float x = fullScreen ? 28f : 344f;
+            var r = new Rect(x, Screen.height - 52f, 760f, 34f);
+            style.normal.textColor = new Color(0f, 0f, 0f, 0.72f);
             GUI.Label(new Rect(r.x + 1.5f, r.y + 1.5f, r.width, r.height), text, style);
-            style.normal.textColor = Color.white;
+            GUI.Label(new Rect(r.x - 1f, r.y + 1f, r.width, r.height), text, style);
+            style.normal.textColor = new Color(0.98f, 0.99f, 1f, 0.96f);
             GUI.Label(r, text, style);
         }
 
@@ -1109,7 +1182,8 @@ namespace ProSek.Viewer
             float w = 360f;
             float h = _selectedJacketTex != null ? 440f : 330f;
             GUILayout.BeginArea(new Rect(Screen.width - w - 8, 44, w, h), GUI.skin.box);
-            GUILayout.Label($"{_selected.id}: {_selected.title}");
+            string artistSuffix = string.IsNullOrEmpty(_selected.artist) ? string.Empty : $"  —  {_selected.artist}";
+            GUILayout.Label($"{_selected.id}: {_selected.title}{artistSuffix}");
 
             if (_selectedJacketTex != null)
             {
@@ -1150,7 +1224,8 @@ namespace ProSek.Viewer
                     {
                         float t = (float)_player.CameraTime;
                         bool playing = _player.IsPlaying;
-                        _deferred = () => LoadAudioFor(activeSong, activeSong.ResolvedFillerSec, playing, true, t);
+                        float mvAudioOffset = Mathf.Max(0f, activeSong.ResolvedFillerSec - 6f);
+                        _deferred = () => LoadAudioFor(activeSong, mvAudioOffset, playing, true, t);
                     }
                     else if (_video != null && _video.IsPlaying)
                     {
@@ -1639,8 +1714,9 @@ namespace ProSek.Viewer
             RememberSelection();
             ClearLive2D();
             _assetBrowser?.StopAudio();
+            bool userOverrodeStage = _selectedStageOverrideId > 0 && _selectedStageOverrideId != _selected.ResolvedStageId;
             int stageToUse = _selectedStageOverrideId > 0 ? _selectedStageOverrideId : _selected.ResolvedStageId;
-            _player.LoadStage(stageToUse);
+            _player.LoadSongStage(_selected.id, stageToUse, userOverrodeStage);
             _player.LoadStageAccessories(_selected.id);
             _player.PlayStageClips(_selected.id);
             _player.LoadEffectTimeline(_selected.id);
@@ -1662,7 +1738,8 @@ namespace ProSek.Viewer
             int dancers = _dancers.LoadDancers(_selected.id, _selected.mvCharacters);
             _player.AddSink(_dancers);
 
-            LoadAudioFor(_selected, _selected.ResolvedFillerSec, false, true);
+            float mvAudioOffset = Mathf.Max(0f, _selected.ResolvedFillerSec - 6f);
+            LoadAudioFor(_selected, mvAudioOffset, false, true);
 
             if (_freeCamera != null) _freeCamera.enabled = false;
 

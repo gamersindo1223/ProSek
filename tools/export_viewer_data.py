@@ -257,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
             "givenNameEnglish": c.get("givenNameEnglish") or "",
             "unit": c.get("unit") or "",
             "figure": c.get("figure") or "ladies",
+            "height": float(c.get("height") or 160.0),
         }
         for c in characters
     ]

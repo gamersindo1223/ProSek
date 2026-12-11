@@ -1,14 +1,13 @@
 Shader "ProSek/PostProcess"
 {
-    // Real-time camera post-processing shader driven by Project Sekai's
-    // `live_pv/timeline/{id}/camera` tracks:
-    //   - LegacyBloomClip (prefilter + 2-pass separable Gaussian blur)
-    //   - LutClip (16x16x16 Texture3D color-grading LUT, whole or split)
-    //   - LightOverlayClip (2D directional Soft-Light screen wash, 0.5 = neutral)
-    //   - MeshFlareParaClip (up to 3 radial bokeh / light-leak overlays)
-    //   - SaturationClip / SaturationBlurClip
-    //   - VignetteClip (rounded smooth screen vignette)
-    //   - FadeOutClip
+    // Exact Gamma-space camera post-processing shader matching decompiled
+    // `Hidden/Sekai/V2/UberPost`:
+    //   1. Bloom (emissive prefilter + 2-pass Gaussian blur, add or screen blend)
+    //   2. LightOverlay (aspect-scaled -1..+1 directional Photoshop Overlay, 0.5 = identity)
+    //   3. SaturationBlur (soft square-screen diffusion) + Rec.601 Saturation
+    //   4. 16x16x16 3D LUT (_FrontLut, whole or directional split, AFTER LightOverlay!)
+    //   5. FadeOutBeforeProp / FadeOutBeforePropLerp (-1 = black, 0 = neutral, +1 = white)
+    //   6. URP Vignette (exponent = 1 / (smoothness * 5))
     Properties
     {
         _MainTex ("Source", 2D) = "white" {}
@@ -23,34 +22,28 @@ Shader "ProSek/PostProcess"
     float4 _MainTex_TexelSize;
     sampler2D _BloomTex;
 
-    // Bloom: x = threshold, y = intensity, z = scatter
+    // Bloom: x = threshold, y = intensity, z = scatter, w = screenBlend (0 add, 1 screen)
     float4 _BloomParams;
 
     // 3D LUT: x = useLut, y = lutSize (16), z = isWholeLut, w = blendWeight
     float4 _LutParams;
-    float4 _LutPosParams; // xy = lutPos, zw = nonLutPos
+    float4 _LutPosParams; // xy = lutPos, zw = nonLutPos (-1..+1 aspect coords)
     sampler3D _LutTex;
 
-    // LightOverlay (Soft-Light, 0.5 = neutral)
+    // LightOverlay (Photoshop Overlay, 0.5 = exact identity)
     half4 _OverlayBrightColor;
     half4 _OverlayDarkColor;
-    float4 _OverlayPositions; // xy = brightPos, zw = darkPos
+    float4 _OverlayPositions; // xy = brightPos, zw = darkPos (-1..+1 aspect coords)
     half _UseLightOverlay;
 
-    // MeshFlarePara (up to 3 screen bokeh flares)
-    float4 _Flare0PosRad; // xy = screenUV, zw = radiusXY
-    half4 _Flare0Color;   // rgb = color, a = mode (0 off, 1 add, 2 screen)
-    float4 _Flare1PosRad;
-    half4 _Flare1Color;
-    float4 _Flare2PosRad;
-    half4 _Flare2Color;
-
-    // Color grading, vignette, fade
+    // SaturationBlur, Saturation, Vignette, FadeOut
+    half _SatAlpha;
     half _Saturation;
     half4 _VignetteColor;
     float4 _VignetteParams; // x = centerX, y = centerY, z = intensity, w = smoothness
     half _VignetteRoundness;
-    half _FadeOut;
+    half _FadeOutAdd;
+    half _FadeOutLerp;
 
     struct v2f_pp
     {
@@ -66,27 +59,16 @@ Shader "ProSek/PostProcess"
         return o;
     }
 
-    half3 SoftLight3(half3 baseCol, half3 blendCol)
+    // Exact Photoshop Overlay from Hidden/Sekai/V2/UberPost lines 222-233
+    half3 Overlay3(half3 baseCol, half3 blendCol)
     {
-        // Standard Soft-Light in sRGB space where blend = 0.5 is exact identity.
-        return (1.0 - 2.0 * blendCol) * (baseCol * baseCol) + 2.0 * blendCol * baseCol;
-    }
-
-    half3 ApplyFlare(half3 col, float2 uv, float4 posRad, half4 fcol, float aspect)
-    {
-        if (fcol.a < 0.5) return col;
-        float2 d = uv - posRad.xy;
-        d.x *= aspect;
-        float2 rad = max(float2(0.02, 0.02), posRad.zw);
-        float r2 = dot(d / rad, d / rad);
-        half mask = pow(saturate(1.0 - r2), 2.2);
-        half3 glow = fcol.rgb * mask;
-        if (fcol.a > 1.5)
-        {
-            // Screen-like soft glow
-            return 1.0 - saturate(1.0 - col) * saturate(1.0 - glow);
-        }
-        return col + glow;
+        half3 lo = 2.0 * baseCol * blendCol;
+        half3 hi = 1.0 - 2.0 * (1.0 - baseCol) * (1.0 - blendCol);
+        half3 res;
+        res.r = (baseCol.r >= 0.5) ? hi.r : lo.r;
+        res.g = (baseCol.g >= 0.5) ? hi.g : lo.g;
+        res.b = (baseCol.b >= 0.5) ? hi.b : lo.b;
+        return res;
     }
 
     fixed4 frag_prefilter(v2f_pp i) : SV_Target
@@ -98,9 +80,9 @@ Shader "ProSek/PostProcess"
         half3 c3 = tex2D(_MainTex, i.uv + float2( d.x,  d.y)).rgb;
         half3 c = (c0 + c1 + c2 + c3) * 0.25;
         half br = max(c.r, max(c.g, c.b));
-        half knee = _BloomParams.x * 0.5 + 0.0001;
+        half knee = 0.12;
         half soft = clamp(br - _BloomParams.x + knee, 0.0, 2.0 * knee);
-        soft = (soft * soft) / (4.0 * knee);
+        soft = (soft * soft) / (4.0 * knee + 0.0001);
         half contrib = max(soft, br - _BloomParams.x) / max(br, 0.0001);
         return fixed4(c * saturate(contrib), 1.0);
     }
@@ -130,72 +112,88 @@ Shader "ProSek/PostProcess"
     fixed4 frag_composite(v2f_pp i) : SV_Target
     {
         half3 col = tex2D(_MainTex, i.uv).rgb;
+        float aspect = _MainTex_TexelSize.z / max(1.0, _MainTex_TexelSize.w);
 
-        // 1. Dreamy Bloom
+        // 1. Bloom (UberPost lines 192-197: 3D MeshFlarePara quads have already rendered into _MainTex!)
+        half3 bloom = tex2D(_BloomTex, i.uv).rgb;
         if (_BloomParams.y > 0.0005)
         {
-            half3 bloom = tex2D(_BloomTex, i.uv).rgb;
-            col += bloom * _BloomParams.y;
+            half3 b = bloom * _BloomParams.y;
+            col = (_BloomParams.w > 0.5) ? (col + b * saturate(1.0 - col)) : (col + b);
         }
+        col = saturate(col);
 
-        // Convert Linear -> sRGB for Sekai's sRGB-authored LUT, LightOverlay, and Vignette
-        half3 srgb = LinearToGammaSpace(saturate(col));
+        // Aspect-scaled screen position matching UberPost lines 39-41:
+        // y in [-1..+1], x in [-aspect..+aspect]
+        float2 screenPos = float2((i.uv.x * 2.0 - 1.0) * aspect, i.uv.y * 2.0 - 1.0);
 
-        // 2. 16x16x16 3D Color-Grading LUT (LutClip)
-        if (_LutParams.x > 0.5)
-        {
-            float lutN = max(2.0, _LutParams.y);
-            float scale = (lutN - 1.0) / lutN;
-            float offset = 0.5 / lutN;
-            half3 lutSrgb = tex3D(_LutTex, srgb * scale + offset).rgb;
-            half w = _LutParams.w;
-            if (_LutParams.z < 0.5)
-            {
-                float2 axis = _LutPosParams.xy - _LutPosParams.zw;
-                float denom = max(0.0001, dot(axis, axis));
-                half grad = saturate(dot(i.uv - _LutPosParams.zw, axis) / denom);
-                w *= grad;
-            }
-            srgb = lerp(srgb, lutSrgb, saturate(w));
-        }
-
-        // 3. LightOverlay 2D directional Soft-Light gradient
+        // 2. LightOverlay (UberPost lines 216-233: Photoshop Overlay BEFORE Saturation & LUT!)
         if (_UseLightOverlay > 0.5)
         {
             float2 bPos = _OverlayPositions.xy;
             float2 dPos = _OverlayPositions.zw;
             float2 axis = bPos - dPos;
             float denom = dot(axis, axis);
-            half t = denom > 0.0001 ? saturate(dot(i.uv - dPos, axis) / denom) : i.uv.y;
+            half t = denom > 0.0001 ? saturate(dot(screenPos - dPos, axis) / denom) : i.uv.y;
             half3 ov = lerp(_OverlayDarkColor.rgb, _OverlayBrightColor.rgb, t);
-            srgb = SoftLight3(saturate(srgb), saturate(ov));
+            col = Overlay3(saturate(col), saturate(ov));
         }
 
-        // 4. MeshFlarePara soft bokeh / light-leak overlays
-        float aspect = _MainTex_TexelSize.z / max(1.0, _MainTex_TexelSize.w);
-        srgb = ApplyFlare(srgb, i.uv, _Flare0PosRad, _Flare0Color, aspect);
-        srgb = ApplyFlare(srgb, i.uv, _Flare1PosRad, _Flare1Color, aspect);
-        srgb = ApplyFlare(srgb, i.uv, _Flare2PosRad, _Flare2Color, aspect);
+        // 3. SaturationBlur soft diffusion + Rec.601 Saturation (UberPost lines 250-271)
+        if (_SatAlpha > 0.001)
+        {
+            half3 satTex = bloom * saturate(_BloomParams.y * 3.0);
+            half3 satSq = (satTex * satTex) * _SatAlpha;
+            half3 colSq = (col * col) * _SatAlpha;
+            half3 screenSq = colSq + satSq - colSq * satSq;
+            col = max(col, screenSq);
+        }
+        col = saturate(col);
 
-        // 5. Saturation
-        half luma = dot(srgb, half3(0.2126, 0.7152, 0.0722));
-        srgb = max(half3(0,0,0), lerp(half3(luma, luma, luma), srgb, _Saturation));
+        half luma = dot(col, half3(0.299, 0.587, 0.114));
+        col = saturate(lerp(half3(luma, luma, luma), col, _Saturation));
 
-        // 6. Vignette
+        // 4. 16x16x16 3D LUT (_FrontLut, UberPost lines 276-285: AFTER LightOverlay & Saturation!)
+        if (_LutParams.x > 0.5)
+        {
+            float lutN = max(2.0, _LutParams.y);
+            float scale = (lutN - 1.0) / lutN;
+            float offset = 0.5 / lutN;
+            half3 lutCol = tex3D(_LutTex, saturate(col) * scale + offset).rgb;
+            half w = _LutParams.w;
+            if (_LutParams.z < 0.5)
+            {
+                float2 axis = _LutPosParams.xy - _LutPosParams.zw;
+                float denom = max(0.0001, dot(axis, axis));
+                half grad = saturate(dot(screenPos - _LutPosParams.zw, axis) / denom);
+                w *= grad;
+            }
+            col = lerp(col, lutCol, saturate(w));
+        }
+
+        // 5. FadeOut / FadeOutBeforeProp (UberPost lines 292-300: 0 = neutral, -1 = black, +1 = white)
+        col = saturate(col + _FadeOutAdd);
+        if (_FadeOutLerp >= 0.0)
+        {
+            col = col + (1.0 - col) * _FadeOutLerp;
+        }
+        else
+        {
+            col = col * saturate(1.0 + _FadeOutLerp);
+        }
+
+        // 6. URP Vignette (UberPost lines 301-315: Params2.z = intensity * 0.5 -> * 2.0 in shader = intensity;
+        //    Params2.w = 1 / (smoothness * 5))
         if (_VignetteParams.z > 0.001)
         {
-            float2 d = abs(i.uv - _VignetteParams.xy) * (_VignetteParams.z * 2.6);
+            float2 d = abs(i.uv - _VignetteParams.xy) * _VignetteParams.z;
             d.x *= lerp(1.0, aspect, _VignetteRoundness);
-            float smoothness = max(0.02, _VignetteParams.w * 2.0);
-            float vfactor = pow(saturate(1.0 - dot(d, d)), smoothness);
-            srgb = lerp(_VignetteColor.rgb * srgb, srgb, vfactor);
+            float expPow = 1.0 / max(0.05, _VignetteParams.w * 5.0);
+            float vfactor = pow(saturate(1.0 - dot(d, d)), expPow);
+            col *= lerp(_VignetteColor.rgb, half3(1,1,1), vfactor);
         }
 
-        // 7. FadeOut
-        srgb *= saturate(1.0 - _FadeOut);
-
-        half3 outLin = GammaToLinearSpace(saturate(srgb));
-        return fixed4(outLin, 1.0);
+        return fixed4(saturate(col), 1.0);
     }
     ENDCG
 
@@ -203,10 +201,42 @@ Shader "ProSek/PostProcess"
     {
         Cull Off ZWrite Off ZTest Always
 
-        Pass { Name "BLOOM_PREFILTER" CGPROGRAM #pragma vertex vert_pp #pragma fragment frag_prefilter ENDCG }
-        Pass { Name "BLOOM_BLUR_H"    CGPROGRAM #pragma vertex vert_pp #pragma fragment frag_blur_h    ENDCG }
-        Pass { Name "BLOOM_BLUR_V"    CGPROGRAM #pragma vertex vert_pp #pragma fragment frag_blur_v    ENDCG }
-        Pass { Name "COMPOSITE"       CGPROGRAM #pragma vertex vert_pp #pragma fragment frag_composite ENDCG }
+        Pass
+        {
+            Name "BLOOM_PREFILTER"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_prefilter
+            ENDCG
+        }
+        Pass
+        {
+            Name "BLOOM_BLUR_H"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_blur_h
+            ENDCG
+        }
+        Pass
+        {
+            Name "BLOOM_BLUR_V"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_blur_v
+            ENDCG
+        }
+        Pass
+        {
+            Name "COMPOSITE"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_composite
+            ENDCG
+        }
     }
     FallBack Off
 }

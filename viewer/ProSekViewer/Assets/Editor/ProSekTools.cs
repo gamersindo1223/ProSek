@@ -520,12 +520,13 @@ namespace ProSek.EditorTools
             {
                 PlayerSettings.companyName = "ProSek";
                 PlayerSettings.productName = "ProSekViewer";
-                PlayerSettings.colorSpace = ColorSpace.Linear;
+                PlayerSettings.colorSpace = ColorSpace.Gamma;
                 PlayerSettings.fullScreenMode = FullScreenMode.Windowed;
                 PlayerSettings.defaultScreenWidth = 1600;
                 PlayerSettings.defaultScreenHeight = 900;
                 PlayerSettings.resizableWindow = true;
                 PlayerSettings.runInBackground = true;
+                PinShaders();
                 PlayerSettings.SetScriptingBackend(NullTargetGroup(), ScriptingImplementation.Mono2x);
                 PlayerSettings.stripEngineCode = false;
                 PlayerSettings.SetManagedStrippingLevel(BuildTargetGroup.Standalone, ManagedStrippingLevel.Disabled);
@@ -577,6 +578,7 @@ namespace ProSek.EditorTools
             "Assets/Shaders/ProSekStageAdd.shader",
             "Assets/Shaders/ProSekCharacterToon.shader",
             "Assets/Shaders/ProSekPostProcess.shader",
+            "Assets/Shaders/ProSekMeshFlarePara.shader",
             "Assets/Shaders/ProSekLive2D.shader",
         };
 
@@ -655,7 +657,7 @@ namespace ProSek.EditorTools
             {
                 PlayerSettings.companyName = "ProSek";
                 PlayerSettings.productName = "ProSekViewer";
-                PlayerSettings.colorSpace = ColorSpace.Linear;
+                PlayerSettings.colorSpace = ColorSpace.Gamma;
                 PlayerSettings.SetScriptingBackend(BuildTargetGroup.Android, ScriptingImplementation.IL2CPP);
                 // The emulator is x86_64 but the game ships arm64, so build both:
                 // x86_64 runs natively there and arm64 covers real devices.
@@ -742,7 +744,7 @@ namespace ProSek.EditorTools
             {
                 PlayerSettings.companyName = "ProSek";
                 PlayerSettings.productName = "ProSekViewer";
-                PlayerSettings.colorSpace = ColorSpace.Linear;
+                PlayerSettings.colorSpace = ColorSpace.Gamma;
                 // Same reason as Android: the bundles reference engine classes
                 // nothing here mentions, and stripping removes them.
                 PlayerSettings.stripEngineCode = false;

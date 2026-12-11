@@ -74,6 +74,7 @@ namespace ProSek.Core
         public string givenNameEnglish;
         public string unit;
         public string figure;
+        public float height;
 
         public string FullName => givenName + " " + firstName;
         public string FullNameEnglish => givenNameEnglish + " " + firstNameEnglish;

@@ -511,6 +511,12 @@ BUNDLE_NAME_TEMPLATES: dict[str, str] = {
 }
 
 
+class MeshFlareParaOrder(IntEnum):
+    Order_1 = 0
+    Order_2 = 1
+    Order_3 = 2
+
+
 @dataclass
 class AssetBundleInfo:
     """Sekai.AssetBundleInfo (TypeDefIndex: 2935)."""
@@ -2042,6 +2048,12 @@ TYPE_LAYOUTS: dict[str, dict[str, Any]] = {'CP.FastAESCrypt': {'constants': {},
                                                        'set_ParamType': '0x548E950'},
                                        'msgpack_keys': {},
                                        'type_def_index': 15542},
+ 'Sekai.Core.Live.MeshFlareParaOrder': {'constants': {},
+                                        'field_offsets': {'value__': '0x0'},
+                                        'kind': 'enum',
+                                        'method_rvas': {},
+                                        'msgpack_keys': {},
+                                        'type_def_index': 15545},
  'Sekai.Core.Live.MeshFlareParaTrack': {'constants': {},
                                         'field_offsets': {'_meshFlareParaOrder': '0xA0',
                                                           'needUpdateTrackName': '0xA4'},
@@ -2150,6 +2162,13 @@ TYPE_LAYOUTS: dict[str, dict[str, Any]] = {'CP.FastAESCrypt': {'constants': {},
                                                    'GetBindingCharacter': '0x547B108'},
                                    'msgpack_keys': {},
                                    'type_def_index': 15422},
+ 'Sekai.Core.MeshFlareParaTexData': {'constants': {},
+                                     'field_offsets': {'_texture2Ds': '0x20', 'id': '0x18'},
+                                     'kind': 'class',
+                                     'method_rvas': {'.ctor': '0x54221A8',
+                                                     'get_Texture2Ds': '0x54221A0'},
+                                     'msgpack_keys': {},
+                                     'type_def_index': 15185},
  'Sekai.Core.MotionInfo': {'constants': {},
                            'field_offsets': {'motionType': '0x0', 'uniqueCharacterIds': '0x8'},
                            'kind': 'struct',

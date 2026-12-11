@@ -36,6 +36,9 @@ namespace ProSek.Core
         public static string CameraDecoration(int id) =>
             Tmpl("camera_decoration").Replace("{id:04d}", $"{id:0000}");
 
+        public static string MeshFlareParaTextures(int id) =>
+            Tmpl("mesh_flare_para_textures").Replace("{id:04d}", $"{id:0000}");
+
         public static string CharacterFaceV2(int characterId, string faceName) =>
             Tmpl("character_face_v2")
                 .Replace("{character_id:02d}", $"{characterId:00}")

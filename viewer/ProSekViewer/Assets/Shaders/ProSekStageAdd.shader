@@ -1,22 +1,20 @@
 Shader "ProSek/StageAdd"
 {
-    // Additive companion to ProSek/Stage, for the stage's glow materials
-    // (`*Add*`, `light*`, `flare*`, `spotlight*`). Unlit and additive, which is
-    // what those materials are authored to do.
-    //
-    // Most of these sprites carry no usable alpha: the textures ship as
-    // ASTC_RGB_6x6 (no alpha channel at all) or as ETC2 with alpha pinned at 255.
-    // The shape lives entirely in RGB - a bright core fading to black - which is
-    // how additive light cards are normally drawn. `_AlphaFromLuma` rebuilds an
-    // alpha from that luminance so the dark surround stops occluding the scene
-    // behind the card; without it a beam card reads as a solid white slab.
+    // Exact Gamma-space companion for `Sekai/Live/Brightness/ColorMap-Add`,
+    // `Sekai/Live/Brightness/Add`, `Sekai/Live/Stage/ColorMap`, `Sekai/Live/Particle/*` (BlendDst=1),
+    // and additive glow/spotlight planes.
     Properties
     {
         _MainTex ("Albedo", 2D) = "white" {}
         _Color ("Tint", Color) = (1,1,1,1)
+        _UseTint ("Use _Color Tint", Float) = 0
+        _ColorTex ("Color Map", 2D) = "white" {}
+        _HasColorTex ("Has Color Map", Float) = 0
+        _LightMapTex ("Light Map", 2D) = "gray" {}
+        _HasLightMap ("Has Light Map", Float) = 0
         _EmissionColor ("Emission", Color) = (1,1,1,1)
         _Intensity ("Intensity", Float) = 1
-        _Cutoff ("Alpha Cutoff", Range(0,1)) = 0.01
+        _Cutoff ("Alpha Cutoff", Range(0,1)) = 0.0
         _VertexColor ("Use Vertex Colour", Float) = 1
         _AlphaFromLuma ("Alpha From Luma", Float) = 0
     }
@@ -37,21 +35,27 @@ Shader "ProSek/StageAdd"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
+            sampler2D _ColorTex;
+            float4 _ColorTex_ST;
+            half _HasColorTex;
+            sampler2D _LightMapTex;
+            float4 _LightMapTex_ST;
+            half _HasLightMap;
             fixed4 _Color;
+            half _UseTint;
             fixed4 _EmissionColor;
             half _Intensity;
             half _Cutoff;
             half _VertexColor;
             half _AlphaFromLuma;
 
-            // Global, set from script: the song's ambient colour from its light
-            // timeline, so glows brighten and dim with the live.
-            fixed4 _Ambient;
+            half _SekaiGlowIntensity;
 
             struct appdata
             {
                 float4 vertex : POSITION;
                 float2 uv : TEXCOORD0;
+                float2 uv2 : TEXCOORD1;
                 fixed4 color : COLOR;
             };
 
@@ -59,6 +63,8 @@ Shader "ProSek/StageAdd"
             {
                 float4 pos : SV_POSITION;
                 float2 uv : TEXCOORD0;
+                float2 uvCol : TEXCOORD1;
+                float2 uvLm : TEXCOORD2;
                 fixed4 color : COLOR;
             };
 
@@ -67,39 +73,36 @@ Shader "ProSek/StageAdd"
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                float2 baseUv2 = dot(v.uv2, v.uv2) > 0.000001 ? v.uv2 : v.uv;
+                o.uvCol = TRANSFORM_TEX(baseUv2, _ColorTex);
+                o.uvLm = TRANSFORM_TEX(baseUv2, _LightMapTex);
                 o.color = v.color;
                 return o;
             }
 
             fixed4 frag (v2f i) : SV_Target
             {
-                fixed4 tex = tex2D(_MainTex, i.uv) * _Color;
-                // Character vertex colours are shading masks, not tint; adding
-                // them would darken the eye highlight this shader is also used
-                // for, so characters switch them off the same way ProSek/Stage
-                // does.
+                fixed4 tex = tex2D(_MainTex, i.uv) * lerp(fixed4(1,1,1,1), _Color, _UseTint);
                 tex *= lerp(fixed4(1,1,1,1), i.color, _VertexColor);
 
-                // Alpha comes from the sprite's own brightness, before the
-                // authored intensity is applied. Deriving it after intensity
-                // would square a small `_Intensity` and make every beam vanish.
-                half a;
-                if (_AlphaFromLuma > 0.5)
+                if (_HasColorTex > 0.5)
                 {
-                    // Smoothstep rather than a straight luminance read: it keeps
-                    // the soft edge of a beam while clearing the black surround
-                    // that would otherwise blend as a grey wash.
-                    a = saturate(max(tex.r, max(tex.g, tex.b)));
-                    a = a * a * (3.0 - 2.0 * a);
+                    tex *= tex2D(_ColorTex, i.uvCol);
                 }
-                else
+                if (_HasLightMap > 0.5)
                 {
-                    a = tex.a;
-                    clip(a - _Cutoff);
+                    tex.rgb *= tex2D(_LightMapTex, i.uvLm).rgb * 2.0;
                 }
 
-                tex.rgb *= _EmissionColor.rgb * _Intensity;
-                tex.rgb *= _Ambient.rgb;
+                // In `Blend SrcAlpha One`, `dst + tex.rgb * tex.a` handles BOTH RGB-on-black
+                // sprites (tex.rgb=0 on black surround, tex.a=1) AND white+alpha radial/gradient
+                // planes (c_white_28, c_shade, cir_add_00, particles) while preserving animated _Color.a!
+                half a = saturate(tex.a);
+
+                half glowInt = _SekaiGlowIntensity > 0.001 ? _SekaiGlowIntensity : 1.0;
+                // Decompiled Sekai/Live/Brightness/*-Add outputs 1.0x to SV_Target0 and 0.5*_Intensity to bloom SV_Target2.
+                half bloomLift = 1.0 + max(0.0, _Intensity) * 0.25;
+                tex.rgb *= _EmissionColor.rgb * bloomLift * glowInt;
                 return fixed4(tex.rgb, a);
             }
             ENDCG

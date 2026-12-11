@@ -1,44 +1,58 @@
 Shader "ProSek/StageTransparent"
 {
-    // Alpha-blended companion to ProSek/Stage for transparent stage, glass,
-    // smoke, screen, curtain, ribbon, and particle materials
-    // (`*Transparent*`, `*AlphaBlend*`, `*Smoke*`, etc.).
     Properties
     {
         _MainTex ("Albedo", 2D) = "white" {}
         _Color ("Tint", Color) = (1,1,1,1)
-        _LightMapTex ("Light Map", 2D) = "white" {}
+        _UseTint ("Use _Color Tint", Float) = 1
+        _LightMapTex ("Light Map", 2D) = "gray" {}
+        _HasLightMap ("Has Light Map", Float) = 0
+        _ColorTex ("Color Map", 2D) = "white" {}
+        _HasColorTex ("Has Color Map", Float) = 0
         _EmissionColor ("Emission", Color) = (0,0,0,0)
         _EmissionTex ("Emission Map", 2D) = "white" {}
         _Intensity ("Emission Intensity", Float) = 1
+        _Unlit ("Unlit (Skip Stage Overlay)", Float) = 0
         _Cutoff ("Alpha Cutoff", Range(0,1)) = 0.001
+        _Cull ("Cull Mode (0 Off, 1 Front, 2 Back)", Float) = 0
+        _BlendSrc ("Blend Src", Float) = 5
+        _BlendDst ("Blend Dst", Float) = 10
         _VertexColor ("Use Vertex Colour", Float) = 1
     }
 
     SubShader
     {
         Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
-        Blend SrcAlpha OneMinusSrcAlpha
+        Blend [_BlendSrc] [_BlendDst]
         ZWrite Off
-        Cull Off
+        Cull [_Cull]
 
         Pass
         {
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma multi_compile_fog
             #include "UnityCG.cginc"
 
             sampler2D _MainTex;
             float4 _MainTex_ST;
             sampler2D _LightMapTex;
+            float4 _LightMapTex_ST;
+            half _HasLightMap;
+            sampler2D _ColorTex;
+            float4 _ColorTex_ST;
+            half _HasColorTex;
             sampler2D _EmissionTex;
             fixed4 _Color;
+            half _UseTint;
             fixed4 _EmissionColor;
             half _Intensity;
+            half _Unlit;
             half _Cutoff;
             half _VertexColor;
-            fixed4 _Ambient;
+
+            half4 _SekaiAmbientColor;
 
             struct appdata
             {
@@ -52,32 +66,70 @@ Shader "ProSek/StageTransparent"
             {
                 float4 pos : SV_POSITION;
                 float2 uv : TEXCOORD0;
-                float2 uv2 : TEXCOORD1;
+                float2 uvLm : TEXCOORD1;
+                float2 uvCol : TEXCOORD2;
+                UNITY_FOG_COORDS(3)
                 fixed4 color : COLOR;
             };
+
+            half3 ApplySekaiStageOverlay(half3 x0, half3 ambCol, half ambInt)
+            {
+                half3 lo = 4.0 * x0 * ambCol;
+                half3 hi = 1.0 - (2.0 - 4.0 * x0) * (1.0 - ambCol);
+                half3 res;
+                res.r = (x0.r >= 0.25) ? hi.r : lo.r;
+                res.g = (x0.g >= 0.25) ? hi.g : lo.g;
+                res.b = (x0.b >= 0.25) ? hi.b : lo.b;
+                return saturate(res * ambInt);
+            }
 
             v2f vert (appdata v)
             {
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                o.uv2 = v.uv2;
+                float2 baseUv2 = dot(v.uv2, v.uv2) > 0.000001 ? v.uv2 : v.uv;
+                o.uvLm = TRANSFORM_TEX(baseUv2, _LightMapTex);
+                o.uvCol = TRANSFORM_TEX(baseUv2, _ColorTex);
                 o.color = v.color;
+                UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
             }
 
             fixed4 frag (v2f i) : SV_Target
             {
-                fixed4 albedo = tex2D(_MainTex, i.uv) * _Color;
+                fixed4 albedo = tex2D(_MainTex, i.uv) * lerp(fixed4(1,1,1,1), _Color, _UseTint);
                 albedo *= lerp(fixed4(1,1,1,1), i.color, _VertexColor);
 
-                fixed3 lightMap = tex2D(_LightMapTex, i.uv2).rgb;
-                half hasLightMap = step(0.001, dot(lightMap, fixed3(1,1,1)) / 3.0);
-                albedo.rgb *= lerp(fixed3(1,1,1), lightMap, hasLightMap);
-                albedo.rgb *= _Ambient.rgb;
+                if (_HasColorTex > 0.5)
+                {
+                    albedo *= tex2D(_ColorTex, i.uvCol);
+                }
+
+                if (_Unlit < 0.5)
+                {
+                    bool hasSekaiAmb = dot(_SekaiAmbientColor.rgb, half3(1,1,1)) > 0.001 || _SekaiAmbientColor.a > 0.001;
+                    half3 ambCol = hasSekaiAmb ? _SekaiAmbientColor.rgb : half3(0.5, 0.5, 0.5);
+                    half ambInt = hasSekaiAmb ? _SekaiAmbientColor.a : 1.0;
+
+                    if (_HasLightMap > 0.5)
+                    {
+                        half3 lm = tex2D(_LightMapTex, i.uvLm).rgb;
+                        albedo.rgb = ApplySekaiStageOverlay(albedo.rgb * lm, ambCol, ambInt);
+                    }
+                    else
+                    {
+                        albedo.rgb = ApplySekaiStageOverlay(albedo.rgb * 0.5, ambCol, ambInt);
+                    }
+                }
+
                 albedo.rgb += tex2D(_EmissionTex, i.uv).rgb * _EmissionColor.rgb * _Intensity;
 
-                clip(albedo.a - _Cutoff);
+                if (_Cutoff > 0.0001)
+                {
+                    clip(albedo.a - _Cutoff);
+                }
+                UNITY_APPLY_FOG(i.fogCoord, albedo);
                 return albedo;
             }
             ENDCG

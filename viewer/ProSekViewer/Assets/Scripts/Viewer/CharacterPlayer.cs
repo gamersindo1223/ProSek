@@ -6,28 +6,78 @@ using System.Text;
 using UnityEngine;
 using UnityEngine.Animations;
 using UnityEngine.Playables;
+using UnityEngine.Timeline;
 using ProSek.Core;
 using ProSek.Generated;
 
 namespace ProSek.Viewer
 {
     /// <summary>
-    /// Loads a dancer for a Live PV and drives it with the song's motion clip.
-    ///
-    /// The body bundle carries the model, skeleton and Animator; the dance itself
-    /// lives in `live_pv/timeline/{id}/character` as a generic clip that binds to
-    /// the skeleton by transform-path hash. Because the prefab reproduces the
-    /// hierarchy the game builds, playing the clip on the prefab's own Animator
-    /// binds without any retargeting.
+    /// Loads dancers, costumes, head accessories, and instruments for a Live PV
+    /// (reading authoritative <see cref="Sekai.Core.MusicVideoData"/> and
+    /// <c>live_pv/timeline/{id}/character</c> <see cref="TimelineAsset"/> tracks),
+    /// and drives multi-layer body motion, facial blendshapes, mesh visibility,
+    /// <see cref="Sekai.Core.Live.CharacterOverrideClip"/> sub-stage placement,
+    /// and per-character lighting via <see cref="MaterialPropertyBlock"/>.
     /// </summary>
     public class CharacterPlayer : MonoBehaviour, IPvTimeSink
     {
+        private sealed class TimedAnimClip
+        {
+            public double Start;
+            public double End;
+            public double ClipIn;
+            public double TimeScale;
+            public AnimationClip Clip;
+            public AnimationClipPlayable Playable;
+        }
+
+        private sealed class TrackLayer
+        {
+            public readonly List<TimedAnimClip> Clips = new List<TimedAnimClip>();
+            public AnimationMixerPlayable ClipMixer;
+            public int LayerIndex;
+        }
+
+        private sealed class OverrideWindow
+        {
+            public double Start;
+            public double End;
+            public int CharacterIndex;
+            public int CharacterUnitId;
+            public Vector3 Position;
+            public bool Hide;
+        }
+
+        private sealed class ActorState
+        {
+            public bool IsInsert;
+            public int SlotIndex;
+            public int CharacterInfoIndex = -1;
+            public int CharacterId;
+            public GameObject Root;
+            public Animator Animator;
+            public PlayableGraph Graph;
+            public AnimationLayerMixerPlayable LayerMixer;
+            public readonly List<TrackLayer> Layers = new List<TrackLayer>();
+            public readonly List<OverrideWindow> Overrides = new List<OverrideWindow>();
+            public Renderer[] Renderers = Array.Empty<Renderer>();
+            public MaterialPropertyBlock PropBlock;
+        }
+
+        private static readonly int ActorAmbientPropId = Shader.PropertyToID("_ActorAmbient");
+        private static readonly int PartsAmbientPropId = Shader.PropertyToID("_PartsAmbientColor");
+        private static readonly int InstanceRimPropId = Shader.PropertyToID("_InstanceRimColor");
+
         private PjskBundleLoader _loader;
         private PjskMaster _master;
         private readonly List<GameObject> _dancers = new List<GameObject>();
         private readonly List<GameObject> _attachments = new List<GameObject>();
         private readonly List<PlayableGraph> _graphs = new List<PlayableGraph>();
         private readonly List<AnimationClipPlayable> _playables = new List<AnimationClipPlayable>();
+        private readonly List<ActorState> _actors = new List<ActorState>();
+        private readonly Dictionary<(bool isInsert, int slot), ActorState> _actorByKey =
+            new Dictionary<(bool isInsert, int slot), ActorState>();
         private readonly List<AnimationClip> _availableClips = new List<AnimationClip>();
         private AnimationClip _motion;
         private int _selectedClipIndex = -1;
@@ -51,6 +101,16 @@ namespace ProSek.Viewer
         /// <summary>Replace the game's precompiled Android shaders with local substitutes.</summary>
         public bool RemapShaders { get; set; } = true;
 
+        /// <summary>Offset between character timeline and camera timeline (0s; both share the MV Timeline clock).</summary>
+        public float StartOffset { get; set; } = 0f;
+
+        /// <summary>
+        /// Uniform scale for each dancer. Project Sekai stages, props, camera paths,
+        /// <c>characterPosition</c> offsets, and character rigs are all authored in the
+        /// same 1:1 coordinate space (~1.0 unit = ~1.6 m).
+        /// </summary>
+        public float DancerScale { get; set; } = 1.0f;
+
         public void Initialize(PjskBundleLoader loader, PjskMaster master = null)
         {
             _loader = loader;
@@ -65,76 +125,477 @@ namespace ProSek.Viewer
             _master = master;
         }
 
-        /// <summary>
-        /// Build every dancer listed for a song. Returns how many loaded; a song
-        /// whose body bundles were never downloaded returns 0 rather than throwing,
-        /// because that is the normal state until the song is opened in-game.
-        /// </summary>
         public int LoadDancers(int musicId, IReadOnlyList<int> characterIds)
         {
             return LoadDancers(musicId, characterIds, true);
         }
 
-        /// <summary>
-        /// Build every dancer listed for a song. Returns how many loaded; a song
-        /// whose body bundles were never downloaded returns 0 rather than throwing,
-        /// because that is the normal state until the song is opened in-game.
-        ///
-        /// <paramref name="withMotion"/> is false for the model viewer, which wants
-        /// the character in its bind pose rather than mid-dance.
-        /// </summary>
         public int LoadDancers(int musicId, IReadOnlyList<int> characterIds, bool withMotion)
         {
             Clear();
             _standaloneMode = !withMotion;
-            if (characterIds == null || characterIds.Count == 0)
+
+            if (!withMotion)
+            {
+                if (characterIds == null || characterIds.Count == 0)
+                {
+                    return 0;
+                }
+                int loadedStandalone = 0;
+                for (int i = 0; i < characterIds.Count; i++)
+                {
+                    GameObject dancer = LoadDancerModel(characterIds[i], default, false, i, characterIds.Count, false);
+                    if (dancer != null)
+                    {
+                        loadedStandalone++;
+                    }
+                }
+                return loadedStandalone;
+            }
+
+            Sekai.Core.MusicVideoData mvData = LoadMvData(musicId);
+            TimelineAsset timeline = LoadCharacterTimeline(musicId, out AnimationClip[] allClips);
+            _motion = PickDefaultMotion(allClips);
+
+            if (timeline != null)
+            {
+                int timelineLoaded = BuildFromTimeline(musicId, characterIds, mvData, timeline);
+                if (timelineLoaded > 0)
+                {
+                    Sample(0f);
+                    return timelineLoaded;
+                }
+            }
+
+            // Fallback when TimelineAsset is unavailable
+            var fallbackIds = new List<int>();
+            if (mvData != null && mvData.characterInfos != null && mvData.characterInfos.Length > 0)
+            {
+                for (int i = 0; i < mvData.characterInfos.Length; i++)
+                {
+                    if (!mvData.characterInfos[i].isInsertCharacter)
+                    {
+                        fallbackIds.Add(mvData.characterInfos[i].id);
+                    }
+                }
+            }
+            if (fallbackIds.Count == 0 && characterIds != null)
+            {
+                fallbackIds.AddRange(characterIds);
+            }
+            if (fallbackIds.Count == 0)
             {
                 return 0;
             }
 
-            AnimationClip[] allClips = withMotion ? LoadAllMotionClips(musicId) : Array.Empty<AnimationClip>();
-            AnimationClip defaultMotion = PickDefaultMotion(allClips);
             bool hasPerSlotMotion = allClips.Count(c => c.name.StartsWith($"motion_{musicId:04d}_", StringComparison.Ordinal)) >= 2;
-            _motion = defaultMotion;
-
             int loaded = 0;
-            for (int i = 0; i < characterIds.Count; i++)
+            for (int i = 0; i < fallbackIds.Count; i++)
             {
-                AnimationClip slotClip = withMotion ? PickSlotMotion(allClips, musicId, i, defaultMotion) : null;
+                AnimationClip slotClip = PickSlotMotion(allClips, musicId, i, _motion);
                 bool useRealFormation = hasPerSlotMotion && slotClip != null;
-                GameObject dancer = LoadDancer(characterIds[i], i, characterIds.Count, useRealFormation);
+                bool hasMvChar = mvData != null && mvData.characterInfos != null && i < mvData.characterInfos.Length;
+                Sekai.Core.CharacterInfo mvChar = hasMvChar ? mvData.characterInfos[i] : default;
+                GameObject dancer = LoadDancerModel(fallbackIds[i], mvChar, hasMvChar, i, fallbackIds.Count, useRealFormation);
                 if (dancer != null)
                 {
                     loaded++;
                     if (slotClip != null)
                     {
-                        Play(dancer, slotClip);
+                        PlaySingleClip(dancer, slotClip);
                     }
                 }
             }
             return loaded;
         }
 
-        private AnimationClip[] LoadAllMotionClips(int musicId)
+        private Sekai.Core.MusicVideoData LoadMvData(int musicId)
         {
+            if (musicId <= 0 || _loader == null)
+            {
+                return null;
+            }
+            string bundleName = PjskPaths.MvData(musicId);
+            if (!_loader.Store.Exists(bundleName))
+            {
+                return null;
+            }
+            try
+            {
+                AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
+                return bundle.LoadAllAssets<Sekai.Core.MusicVideoData>().FirstOrDefault();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[ProSek] mv_data '{bundleName}' load warning: {e.Message}");
+                return null;
+            }
+        }
+
+        private TimelineAsset LoadCharacterTimeline(int musicId, out AnimationClip[] allClips)
+        {
+            allClips = Array.Empty<AnimationClip>();
+            if (musicId <= 0 || _loader == null)
+            {
+                return null;
+            }
             try
             {
                 string bundleName = PjskPaths.Timeline(musicId, "character");
+                if (!_loader.Store.Exists(bundleName))
+                {
+                    return null;
+                }
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                return bundle.LoadAllAssets<AnimationClip>();
+                allClips = bundle.LoadAllAssets<AnimationClip>();
+                return bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault();
             }
             catch (Exception e)
             {
                 LastError = e.Message;
-                Debug.LogWarning($"[ProSek] motion unavailable: {e.Message}");
-                return Array.Empty<AnimationClip>();
+                Debug.LogWarning($"[ProSek] character timeline unavailable: {e.Message}");
+                return null;
             }
+        }
+
+        private static bool TryParseActorTrackName(string trackName, out bool isInsert, out int slotIndex)
+        {
+            isInsert = false;
+            slotIndex = -1;
+            if (string.IsNullOrEmpty(trackName) || !trackName.StartsWith("Character", StringComparison.Ordinal))
+            {
+                return false;
+            }
+            int pos = "Character".Length;
+            int numStart = pos;
+            while (pos < trackName.Length && char.IsDigit(trackName[pos]))
+            {
+                pos++;
+            }
+            if (pos == numStart || !int.TryParse(trackName.Substring(numStart, pos - numStart), out slotIndex))
+            {
+                return false;
+            }
+            string rest = trackName.Substring(pos).Trim();
+            if (string.Equals(rest, "_insert", StringComparison.OrdinalIgnoreCase) ||
+                rest.IndexOf("Insert", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                isInsert = true;
+                return true;
+            }
+            if (rest.Length == 0 || string.Equals(rest, "Override", StringComparison.OrdinalIgnoreCase))
+            {
+                isInsert = false;
+                return true;
+            }
+            return false;
+        }
+
+        private int BuildFromTimeline(
+            int musicId,
+            IReadOnlyList<int> fallbackCharacterIds,
+            Sekai.Core.MusicVideoData mvData,
+            TimelineAsset timeline)
+        {
+            var animTracksByActor = new Dictionary<(bool isInsert, int slot), List<AnimationTrack>>();
+            var overridesByActor = new Dictionary<(bool isInsert, int slot), List<OverrideWindow>>();
+            var orderedKeys = new List<(bool isInsert, int slot)>();
+
+            void EnsureKey((bool isInsert, int slot) key)
+            {
+                if (!orderedKeys.Contains(key))
+                {
+                    orderedKeys.Add(key);
+                }
+            }
+
+            foreach (TrackAsset track in timeline.GetOutputTracks())
+            {
+                if (track == null || track.mutedInHierarchy)
+                {
+                    continue;
+                }
+
+                if (track is Sekai.Core.Live.CharacterOverrideTrack cot)
+                {
+                    bool isIns = cot._isInsertCharacter;
+                    int slot = cot._characterIndex;
+                    if (slot < 0 && TryParseActorTrackName(cot.name, out bool parsedIns, out int parsedSlot))
+                    {
+                        isIns = parsedIns;
+                        slot = parsedSlot;
+                    }
+                    if (slot < 0) continue;
+
+                    var key = (isIns, slot);
+                    EnsureKey(key);
+                    if (!overridesByActor.TryGetValue(key, out List<OverrideWindow> list))
+                    {
+                        list = new List<OverrideWindow>();
+                        overridesByActor[key] = list;
+                    }
+                    foreach (TimelineClip tc in cot.GetClips())
+                    {
+                        if (tc.asset is Sekai.Core.Live.CharacterOverrideClip coc)
+                        {
+                            list.Add(new OverrideWindow
+                            {
+                                Start = tc.start,
+                                End = tc.end,
+                                CharacterIndex = coc.characterIndex,
+                                CharacterUnitId = coc.characterUnitId,
+                                Position = coc.characterPosition,
+                                Hide = coc.hideCharacter,
+                            });
+                        }
+                    }
+                }
+                else if (track is AnimationTrack at)
+                {
+                    if (!TryParseActorTrackName(at.name, out bool isIns, out int slot))
+                    {
+                        continue;
+                    }
+                    bool hasClips = at.GetClips().Any(c => c.animationClip != null) || at.infiniteClip != null;
+                    if (!hasClips)
+                    {
+                        continue;
+                    }
+                    var key = (isIns, slot);
+                    EnsureKey(key);
+                    if (!animTracksByActor.TryGetValue(key, out List<AnimationTrack> list))
+                    {
+                        list = new List<AnimationTrack>();
+                        animTracksByActor[key] = list;
+                    }
+                    list.Add(at);
+                }
+            }
+
+            if (orderedKeys.Count == 0)
+            {
+                return 0;
+            }
+
+            orderedKeys.Sort((a, b) =>
+            {
+                int cmp = a.isInsert.CompareTo(b.isInsert);
+                return cmp != 0 ? cmp : a.slot.CompareTo(b.slot);
+            });
+
+            Sekai.Core.CharacterInfo[] mvChars = mvData != null && mvData.characterInfos != null
+                ? mvData.characterInfos
+                : Array.Empty<Sekai.Core.CharacterInfo>();
+
+            // Build lookup of non-insert and insert indices in mvData.characterInfos
+            var mainInfoIndices = new List<int>();
+            var insertInfoIndices = new List<int>();
+            for (int i = 0; i < mvChars.Length; i++)
+            {
+                if (mvChars[i].isInsertCharacter) insertInfoIndices.Add(i);
+                else mainInfoIndices.Add(i);
+            }
+
+            int loaded = 0;
+            foreach (var key in orderedKeys)
+            {
+                overridesByActor.TryGetValue(key, out List<OverrideWindow> ovList);
+                animTracksByActor.TryGetValue(key, out List<AnimationTrack> atList);
+                if ((atList == null || atList.Count == 0) && (ovList == null || ovList.Count == 0))
+                {
+                    continue;
+                }
+
+                int charInfoIdx = -1;
+                int charId = 0;
+                if (ovList != null && ovList.Count > 0)
+                {
+                    OverrideWindow firstOv = ovList[0];
+                    if (firstOv.CharacterIndex >= 0 && firstOv.CharacterIndex < mvChars.Length)
+                    {
+                        charInfoIdx = firstOv.CharacterIndex;
+                    }
+                    if (firstOv.CharacterUnitId > 0)
+                    {
+                        charId = firstOv.CharacterUnitId;
+                    }
+                }
+
+                if (charInfoIdx < 0)
+                {
+                    if (!key.isInsert && key.slot < mainInfoIndices.Count)
+                    {
+                        charInfoIdx = mainInfoIndices[key.slot];
+                    }
+                    else if (key.isInsert && key.slot < insertInfoIndices.Count)
+                    {
+                        charInfoIdx = insertInfoIndices[key.slot];
+                    }
+                }
+
+                bool hasMvChar = charInfoIdx >= 0 && charInfoIdx < mvChars.Length;
+                Sekai.Core.CharacterInfo mvChar = hasMvChar ? mvChars[charInfoIdx] : default;
+                if (charId <= 0 && hasMvChar)
+                {
+                    charId = mvChar.id;
+                }
+                if (charId <= 0 && !key.isInsert && fallbackCharacterIds != null && key.slot < fallbackCharacterIds.Count)
+                {
+                    charId = fallbackCharacterIds[key.slot];
+                }
+                if (charId <= 0 && fallbackCharacterIds != null && fallbackCharacterIds.Count > 0)
+                {
+                    charId = fallbackCharacterIds[key.slot % fallbackCharacterIds.Count];
+                }
+                if (charId <= 0)
+                {
+                    continue;
+                }
+
+                GameObject dancer = LoadDancerModel(
+                    charId,
+                    mvChar,
+                    hasMvChar,
+                    key.slot,
+                    Mathf.Max(1, orderedKeys.Count),
+                    true,
+                    key.isInsert ? $"Dancer_{charId}_ins{key.slot}" : $"Dancer_{charId}_{key.slot}");
+                if (dancer == null)
+                {
+                    continue;
+                }
+
+                var actor = new ActorState
+                {
+                    IsInsert = key.isInsert,
+                    SlotIndex = key.slot,
+                    CharacterInfoIndex = charInfoIdx,
+                    CharacterId = charId,
+                    Root = dancer,
+                    Animator = dancer.GetComponent<Animator>() ?? dancer.GetComponentInChildren<Animator>(),
+                    Renderers = dancer.GetComponentsInChildren<Renderer>(true),
+                    PropBlock = new MaterialPropertyBlock(),
+                };
+                if (ovList != null)
+                {
+                    actor.Overrides.AddRange(ovList);
+                }
+
+                if (actor.Animator != null && atList != null && atList.Count > 0)
+                {
+                    BuildActorPlayableGraph(actor, atList);
+                }
+
+                _actors.Add(actor);
+                _actorByKey[key] = actor;
+                loaded++;
+            }
+
+            Debug.Log($"[ProSek] character timeline {musicId:0000}: built {loaded} actor(s) ({_actors.Count(a => a.IsInsert)} insert)");
+            return loaded;
+        }
+
+        private void BuildActorPlayableGraph(ActorState actor, List<AnimationTrack> tracks)
+        {
+            // Order tracks so primary body motion (`motion_XXXX_YY`) runs on base layer 0,
+            // followed by `face_*`, `MeshEnable_*`, and `motion_add_*` layers.
+            var sortedTracks = tracks
+                .OrderBy(t =>
+                {
+                    AnimationClip first = t.GetClips().Select(c => c.animationClip).FirstOrDefault(c => c != null) ?? t.infiniteClip;
+                    string nm = first != null ? first.name : string.Empty;
+                    if (nm.StartsWith("motion_", StringComparison.Ordinal) && !nm.StartsWith("motion_add_", StringComparison.Ordinal)) return 0;
+                    if (nm.StartsWith("face_", StringComparison.Ordinal)) return 1;
+                    if (nm.StartsWith("MeshEnable_", StringComparison.Ordinal)) return 2;
+                    return 3;
+                })
+                .ToList();
+
+            actor.Animator.applyRootMotion = false;
+            actor.Animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+            PlayableGraph graph = PlayableGraph.Create($"ProSekActor_{actor.Root.name}");
+            graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+
+            var validTrackSpecs = new List<List<TimedAnimClip>>();
+            foreach (AnimationTrack at in sortedTracks)
+            {
+                var clips = new List<TimedAnimClip>();
+                foreach (TimelineClip tc in at.GetClips())
+                {
+                    if (tc.animationClip == null) continue;
+                    clips.Add(new TimedAnimClip
+                    {
+                        Start = tc.start,
+                        End = tc.end,
+                        ClipIn = tc.clipIn,
+                        TimeScale = tc.timeScale > 1e-4 ? tc.timeScale : 1.0,
+                        Clip = tc.animationClip,
+                    });
+                }
+                if (clips.Count == 0 && at.infiniteClip != null)
+                {
+                    clips.Add(new TimedAnimClip
+                    {
+                        Start = 0.0,
+                        End = Math.Max(300.0, at.infiniteClip.length),
+                        ClipIn = 0.0,
+                        TimeScale = 1.0,
+                        Clip = at.infiniteClip,
+                    });
+                }
+                if (clips.Count > 0)
+                {
+                    validTrackSpecs.Add(clips);
+                }
+            }
+
+            if (validTrackSpecs.Count == 0)
+            {
+                graph.Destroy();
+                return;
+            }
+
+            AnimationLayerMixerPlayable layerMixer = AnimationLayerMixerPlayable.Create(graph, validTrackSpecs.Count);
+            for (int li = 0; li < validTrackSpecs.Count; li++)
+            {
+                List<TimedAnimClip> clipList = validTrackSpecs[li];
+                var layer = new TrackLayer { LayerIndex = li };
+                AnimationMixerPlayable clipMixer = AnimationMixerPlayable.Create(graph, clipList.Count);
+                layer.ClipMixer = clipMixer;
+
+                for (int ci = 0; ci < clipList.Count; ci++)
+                {
+                    TimedAnimClip tac = clipList[ci];
+                    AnimationClipPlayable cp = AnimationClipPlayable.Create(graph, tac.Clip);
+                    cp.SetApplyFootIK(false);
+                    cp.SetApplyPlayableIK(false);
+                    tac.Playable = cp;
+                    graph.Connect(cp, 0, clipMixer, ci);
+                    clipMixer.SetInputWeight(ci, ci == 0 ? 1f : 0f);
+                    layer.Clips.Add(tac);
+                }
+
+                graph.Connect(clipMixer, 0, layerMixer, li);
+                layerMixer.SetInputWeight(li, 1f);
+                actor.Layers.Add(layer);
+            }
+
+            AnimationPlayableOutput output = AnimationPlayableOutput.Create(graph, "actor", actor.Animator);
+            output.SetSourcePlayable(layerMixer);
+            graph.Play();
+
+            actor.Graph = graph;
+            actor.LayerMixer = layerMixer;
+            _graphs.Add(graph);
         }
 
         private static AnimationClip PickDefaultMotion(AnimationClip[] clips)
         {
             if (clips == null || clips.Length == 0) return null;
-            return clips.FirstOrDefault(c => c.name.StartsWith("motion_", StringComparison.Ordinal))
+            return clips.FirstOrDefault(c =>
+                       c.name.StartsWith("motion_", StringComparison.Ordinal) &&
+                       !c.name.StartsWith("motion_add_", StringComparison.Ordinal))
                    ?? clips.OrderByDescending(c => c.length).FirstOrDefault();
         }
 
@@ -147,13 +608,17 @@ namespace ProSek.Viewer
             return match ?? fallback;
         }
 
-        /// <summary>
-        /// Load one character body. The costume and variant come from the master
-        /// data; when the exact bundle is absent the default costume is tried.
-        /// </summary>
-        private GameObject LoadDancer(int characterId, int slot, int count, bool useRealFormation = false)
+        private GameObject LoadDancerModel(
+            int characterId,
+            Sekai.Core.CharacterInfo mvChar,
+            bool hasMvChar,
+            int slot,
+            int count,
+            bool useRealFormation = false,
+            string customName = null)
         {
-            foreach (var cand in BodyBundleCandidates(characterId))
+            int prefabType = hasMvChar ? mvChar.prefabType : 0;
+            foreach (var cand in BodyBundleCandidates(characterId, hasMvChar ? mvChar.body : null))
             {
                 string bundleName = cand.bundleName;
                 if (!_loader.Store.Exists(bundleName))
@@ -163,33 +628,52 @@ namespace ProSek.Viewer
                 try
                 {
                     AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                    GameObject prefab = PickBodyPrefab(bundle);
+                    GameObject prefab = PickBodyPrefab(bundle, prefabType);
                     if (prefab == null)
                     {
                         continue;
                     }
 
                     GameObject dancer = Instantiate(prefab);
-                    dancer.name = $"Dancer_{characterId}_{slot}";
+                    dancer.name = !string.IsNullOrEmpty(customName) ? customName : $"Dancer_{characterId}_{slot}";
                     if (RemapShaders)
                     {
                         PjskMaterialRemap.Apply(dancer, true);
                     }
 
-                    // The body bundle holds the torso and limbs only; the game hangs a
-                    // separate face bundle off the neck bone for head, hair and eyes.
-                    AttachFace(dancer, characterId, cand.resolvedCharId, cand.costumeName);
+                    AttachFace(dancer, characterId, cand.resolvedCharId, cand.costumeName, hasMvChar ? mvChar.face : null);
+
+                    if (hasMvChar && !string.IsNullOrEmpty(mvChar.headOptional))
+                    {
+                        AttachHeadOptional(dancer, mvChar.headOptional);
+                    }
+                    if (hasMvChar && mvChar.musicItemInfos != null && mvChar.musicItemInfos.Length > 0)
+                    {
+                        AttachMusicItems(dancer, mvChar.musicItemInfos);
+                    }
+
+                    // Body prefabs in characterv2 ship normalized to ~1.00m with a dedicated
+                    // `Position/PositionOffset` child transform before `Hip`. Scaling `PositionOffset`
+                    // to the character's canonical height (e.g. Kanade 1.54m, Mafuyu 1.62m, MEIKO 1.67m)
+                    // matches `CameraAdjustment` and keeps `Position` formation curves in 1:1 world meters.
+                    int baseCid = _master != null ? _master.ResolveBaseCharacterId(characterId) : characterId;
+                    var chInfo = _master?.Characters?.FirstOrDefault(c => c.id == baseCid);
+                    float heightScale = (chInfo != null && chInfo.height > 50f) ? (chInfo.height * 0.01f) : 1.58f;
+                    Transform posOffset = FindDeep(dancer.transform, "PositionOffset");
+                    if (posOffset != null)
+                    {
+                        posOffset.localScale = Vector3.one * heightScale;
+                    }
+
                     LogSkinDiagnostics(dancer, characterId);
 
-                    // Use the clip's own stage formation when distinct per-slot motion clips exist;
-                    // otherwise spread dancers evenly so they don't overlap.
                     if (useRealFormation)
                     {
                         dancer.transform.position = Vector3.zero;
                     }
                     else
                     {
-                        float spacing = 2.0f;
+                        float spacing = 1.25f;
                         float offset = (slot - (count - 1) * 0.5f) * spacing;
                         dancer.transform.position = new Vector3(offset, 0f, 0f);
                     }
@@ -204,7 +688,7 @@ namespace ProSek.Viewer
                 }
             }
 
-            Debug.LogWarning($"[ProSek] no body bundle on disk for character {characterId}");
+            Debug.LogWarning($"[ProSek] no body bundle on disk for character {characterId} (mvBody='{mvChar.body}')");
             return null;
         }
 
@@ -222,9 +706,45 @@ namespace ProSek.Viewer
             return ids;
         }
 
-        private IEnumerable<(string bundleName, int resolvedCharId, string costumeName)> BodyBundleCandidates(int characterId)
+        private IEnumerable<(string bundleName, int resolvedCharId, string costumeName)> BodyBundleCandidates(
+            int characterId,
+            string explicitBodySpec)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
+
+            // 1. Authoritative body spec from mv_data (e.g. "17/9001" or "25/0006")
+            if (!string.IsNullOrEmpty(explicitBodySpec))
+            {
+                string trimmed = explicitBodySpec.Trim('/');
+                string[] parts = trimmed.Split('/');
+                int specCharId = characterId;
+                string specCostume = string.Empty;
+                if (parts.Length >= 2)
+                {
+                    if (int.TryParse(parts[0], out int parsedCid)) specCharId = parsedCid;
+                    specCostume = parts[1];
+                }
+                if (parts.Length == 3)
+                {
+                    string exact = $"live_pv/model/characterv2/body/{trimmed}";
+                    if (seen.Add(exact)) yield return (exact, specCharId, specCostume);
+                }
+                else
+                {
+                    foreach (string variant in PjskGeneratedConfig.BodyVariants)
+                    {
+                        string b = $"live_pv/model/characterv2/body/{trimmed}/{variant}";
+                        if (seen.Add(b)) yield return (b, specCharId, specCostume);
+                    }
+                    string prefix = $"live_pv/model/characterv2/body/{trimmed}/";
+                    foreach (string discovered in _loader.FindCachedBundlesWithPrefix(prefix))
+                    {
+                        if (seen.Add(discovered)) yield return (discovered, specCharId, specCostume);
+                    }
+                }
+            }
+
+            // 2. Standard default costumes + dynamic cache fallback
             foreach (int cid in CandidateCharacterIds(characterId))
             {
                 foreach (int costumeId in PjskGeneratedConfig.DefaultCostumeIds)
@@ -239,7 +759,6 @@ namespace ProSek.Viewer
                         }
                     }
                 }
-                // Dynamically discover any other downloaded costume bundle for this character in manifest_index.json
                 string prefix = $"live_pv/model/characterv2/body/{cid:00}/";
                 foreach (string discovered in _loader.FindCachedBundlesWithPrefix(prefix))
                 {
@@ -255,9 +774,22 @@ namespace ProSek.Viewer
             }
         }
 
-        private IEnumerable<string> FaceBundleCandidates(int characterId, int matchedCharId, string matchedCostume)
+        private IEnumerable<string> FaceBundleCandidates(
+            int characterId,
+            int matchedCharId,
+            string matchedCostume,
+            string explicitFaceSpec)
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(explicitFaceSpec))
+            {
+                string trimmed = explicitFaceSpec.Trim('/');
+                string exact = trimmed.StartsWith("live_pv/", StringComparison.Ordinal)
+                    ? trimmed
+                    : $"live_pv/model/characterv2/face/{trimmed}";
+                if (seen.Add(exact)) yield return exact;
+            }
+
             var charIds = new List<int> { matchedCharId };
             foreach (int cid in CandidateCharacterIds(characterId))
             {
@@ -291,17 +823,27 @@ namespace ProSek.Viewer
             }
         }
 
-        /// <summary>
-        /// Merge a head bundle into the body. The face prefab ships with its own copy
-        /// of the upper skeleton, so it cannot simply be parented under the neck: the
-        /// two skeletons would stack and the hair would stretch. Instead the face is
-        /// laid over the body in the same bind space, its hair bones are hung off the
-        /// body's head, and every face renderer is rebound onto the body's bones by
-        /// name. That way one skeleton drives everything.
-        /// </summary>
-        private void AttachFace(GameObject dancer, int characterId, int matchedCharId, string matchedCostume)
+        private static Dictionary<string, Transform> CollectBoneMap(GameObject root)
         {
-            foreach (string bundleName in FaceBundleCandidates(characterId, matchedCharId, matchedCostume))
+            var map = new Dictionary<string, Transform>(StringComparer.Ordinal);
+            foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (!map.ContainsKey(t.name))
+                {
+                    map[t.name] = t;
+                }
+            }
+            return map;
+        }
+
+        private void AttachFace(
+            GameObject dancer,
+            int characterId,
+            int matchedCharId,
+            string matchedCostume,
+            string explicitFaceSpec)
+        {
+            foreach (string bundleName in FaceBundleCandidates(characterId, matchedCharId, matchedCostume, explicitFaceSpec))
             {
                 if (!_loader.Store.Exists(bundleName))
                 {
@@ -310,21 +852,13 @@ namespace ProSek.Viewer
                 try
                 {
                     AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                    GameObject prefab = PickBodyPrefab(bundle);
+                    GameObject prefab = PickBodyPrefab(bundle, 0);
                     if (prefab == null)
                     {
                         continue;
                     }
 
-                    // Collect the body's own skeleton BEFORE parenting the face prefab under dancer.
-                    var bodyBones = new Dictionary<string, Transform>(StringComparer.Ordinal);
-                    foreach (Transform t in dancer.GetComponentsInChildren<Transform>(true))
-                    {
-                        if (!bodyBones.ContainsKey(t.name))
-                        {
-                            bodyBones[t.name] = t;
-                        }
-                    }
+                    Dictionary<string, Transform> bodyBones = CollectBoneMap(dancer);
 
                     GameObject face = Instantiate(prefab);
                     face.name = "FaceRig";
@@ -338,56 +872,27 @@ namespace ProSek.Viewer
 
                     if (bodyHead != null && faceHead != null)
                     {
-                        Vector3 faceWas = faceHead.position;
-                        Vector3 delta = bodyHead.position - faceWas;
+                        Vector3 delta = bodyHead.position - faceHead.position;
                         face.transform.position += delta;
-                        Debug.Log($"[ProSek] face align {characterId}: faceHead {faceWas} " +
-                                  $"bodyHead {bodyHead.position} delta {delta}");
                     }
 
-                    // Reparent EVERY extra bone from the face skeleton (hair, ribbon, face/eye
-                    // bones under Head, Neck, Chest, etc.) onto its matching animated body bone
-                    // so no bone is left stationary on the un-animated Face prefab root.
                     ReparentExtraFaceBones(face.transform, bodyBones);
-
-                    // Rebind every Unity Animation Constraint (ParentConstraint, RotationConstraint,
-                    // PositionConstraint, etc.) on the moved hair/face bones so their ConstraintSources
-                    // target the body's animated bones rather than the un-animated Face prefab copies.
                     RebindConstraints(dancer, bodyBones);
-
-                    foreach (SkinnedMeshRenderer smr in face.GetComponentsInChildren<SkinnedMeshRenderer>(true))
-                    {
-                        if (smr.rootBone != null && bodyBones.TryGetValue(smr.rootBone.name, out Transform root))
-                        {
-                            smr.rootBone = root;
-                        }
-                        Transform fallbackBone = smr.rootBone ?? bodyHead ?? dancer.transform;
-                        Transform[] bones = smr.bones;
-                        for (int i = 0; i < bones.Length; i++)
-                        {
-                            if (bones[i] == null)
-                            {
-                                bones[i] = fallbackBone;
-                            }
-                            else if (bodyBones.TryGetValue(bones[i].name, out Transform target))
-                            {
-                                bones[i] = target;
-                            }
-                        }
-                        smr.bones = bones;
-                    }
+                    RebindSkinnedMeshes(face, bodyBones, bodyHead ?? dancer.transform);
 
                     if (RemapShaders)
                     {
                         PjskMaterialRemap.Apply(face, true);
                     }
 
-                    // Face clips bind blendshapes to the path "Face" directly under the root.
+                    // Reparent the "Face" SkinnedMeshRenderer directly under dancer.transform
+                    // so `face_*` blendshape curves (path CRC32("Face") == 2770785369) bind natively!
                     foreach (SkinnedMeshRenderer smr in face.GetComponentsInChildren<SkinnedMeshRenderer>(true))
                     {
-                        if (smr.name == "Face")
+                        if (string.Equals(smr.name, "Face", StringComparison.Ordinal))
                         {
                             smr.transform.SetParent(dancer.transform, true);
+                            smr.name = "Face";
                             break;
                         }
                     }
@@ -403,6 +908,129 @@ namespace ProSek.Viewer
             }
 
             Debug.LogWarning($"[ProSek] no face bundle on disk for character {characterId}");
+        }
+
+        private void AttachHeadOptional(GameObject dancer, string headOptionalSpec)
+        {
+            if (string.IsNullOrEmpty(headOptionalSpec))
+            {
+                return;
+            }
+            string trimmed = headOptionalSpec.Trim('/');
+            string[] candidates =
+            {
+                $"live_pv/model/characterv2/head_optional/{trimmed}",
+                $"live_pv/model/character/head_optional/{trimmed}",
+            };
+
+            Transform bodyHead = FindDeep(dancer.transform, PjskGeneratedConfig.HeadBoneName);
+            if (bodyHead == null)
+            {
+                return;
+            }
+
+            foreach (string bundleName in candidates)
+            {
+                if (!_loader.Store.Exists(bundleName))
+                {
+                    continue;
+                }
+                try
+                {
+                    AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
+                    GameObject prefab = bundle.LoadAllAssets<GameObject>()
+                        .FirstOrDefault(go => !go.name.StartsWith("mdl_", StringComparison.Ordinal))
+                        ?? bundle.LoadAllAssets<GameObject>().FirstOrDefault();
+                    if (prefab == null)
+                    {
+                        continue;
+                    }
+
+                    GameObject acc = Instantiate(prefab, bodyHead, false);
+                    acc.name = "HeadOptional_" + Path.GetFileName(trimmed);
+                    if (RemapShaders)
+                    {
+                        PjskMaterialRemap.Apply(acc, true);
+                    }
+                    _attachments.Add(acc);
+                    return;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"[ProSek] head_optional '{bundleName}' failed: {e.Message}");
+                }
+            }
+        }
+
+        private void AttachMusicItems(GameObject dancer, Sekai.Core.MusicItemInfo[] items)
+        {
+            if (items == null || items.Length == 0)
+            {
+                return;
+            }
+            Dictionary<string, Transform> bodyBones = CollectBoneMap(dancer);
+            for (int i = 0; i < items.Length; i++)
+            {
+                int itemId = items[i].id;
+                if (itemId <= 0) continue;
+                string bundleName = PjskPaths.MusicItem(itemId);
+                if (!_loader.Store.Exists(bundleName))
+                {
+                    continue;
+                }
+                try
+                {
+                    AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
+                    GameObject[] all = bundle.LoadAllAssets<GameObject>();
+                    GameObject prefab = all.FirstOrDefault(go => string.Equals(go.name, "item", StringComparison.OrdinalIgnoreCase))
+                                        ?? all.FirstOrDefault(go => !go.name.StartsWith("mdl_", StringComparison.Ordinal))
+                                        ?? all.FirstOrDefault();
+                    if (prefab == null) continue;
+
+                    GameObject itemGo = Instantiate(prefab, dancer.transform, false);
+                    itemGo.name = $"MusicItem_{itemId:0000}";
+                    ReparentExtraFaceBones(itemGo.transform, bodyBones);
+                    RebindConstraints(dancer, bodyBones);
+                    RebindSkinnedMeshes(itemGo, bodyBones, dancer.transform);
+                    if (RemapShaders)
+                    {
+                        PjskMaterialRemap.Apply(itemGo, false);
+                    }
+                    _attachments.Add(itemGo);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning($"[ProSek] music_item '{bundleName}' failed: {e.Message}");
+                }
+            }
+        }
+
+        private static void RebindSkinnedMeshes(
+            GameObject container,
+            Dictionary<string, Transform> bodyBones,
+            Transform fallbackBone)
+        {
+            foreach (SkinnedMeshRenderer smr in container.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (smr.rootBone != null && bodyBones.TryGetValue(smr.rootBone.name, out Transform root))
+                {
+                    smr.rootBone = root;
+                }
+                Transform fb = smr.rootBone ?? fallbackBone;
+                Transform[] bones = smr.bones;
+                for (int i = 0; i < bones.Length; i++)
+                {
+                    if (bones[i] == null)
+                    {
+                        bones[i] = fb;
+                    }
+                    else if (bodyBones.TryGetValue(bones[i].name, out Transform target))
+                    {
+                        bones[i] = target;
+                    }
+                }
+                smr.bones = bones;
+            }
         }
 
         private static void RebindConstraints(GameObject root, Dictionary<string, Transform> bodyBones)
@@ -468,25 +1096,6 @@ namespace ProSek.Viewer
             }
         }
 
-        private static bool IsHairOrExtraBone(string boneName)
-        {
-            foreach (string prefix in PjskGeneratedConfig.HairBonePrefixes)
-            {
-                if (boneName.StartsWith(prefix, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-            foreach (string sub in PjskGeneratedConfig.HairBoneSubstrings)
-            {
-                if (boneName.IndexOf(sub, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         private static Transform FindDeep(Transform root, string name)
         {
             foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
@@ -499,22 +1108,13 @@ namespace ProSek.Viewer
             return null;
         }
 
-        /// <summary>
-        /// Report how far each skinned mesh's bones sit from their bind pose. A
-        /// skinned mesh is only undeformed while every bone sits where the bind
-        /// pose put it, so the worst offender names the bone a rebind left in the
-        /// wrong place - which is what stretches hair or limbs through the floor.
-        /// </summary>
         private static void LogSkinDiagnostics(GameObject root, int characterId)
         {
             var report = new StringBuilder();
             foreach (SkinnedMeshRenderer smr in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
             {
                 Mesh mesh = smr.sharedMesh;
-                if (mesh == null)
-                {
-                    continue;
-                }
+                if (mesh == null) continue;
 
                 Matrix4x4[] bindposes = mesh.bindposes;
                 Transform[] bones = smr.bones;
@@ -529,10 +1129,7 @@ namespace ProSek.Viewer
                         nulls++;
                         continue;
                     }
-                    if (i >= pairs)
-                    {
-                        continue;
-                    }
+                    if (i >= pairs) continue;
                     Vector3 expected = smr.transform.TransformPoint(bindposes[i].inverse.MultiplyPoint3x4(Vector3.zero));
                     float distance = Vector3.Distance(expected, bones[i].position);
                     if (distance > worst)
@@ -541,7 +1138,6 @@ namespace ProSek.Viewer
                         worstName = bones[i].name;
                     }
                 }
-
                 report.Append($" | {smr.name}: {bones.Length} bones {nulls} null, {pairs} bindposes, " +
                               $"root '{(smr.rootBone != null ? smr.rootBone.name : "null")}', " +
                               $"worst {worst:F2}m '{worstName}'");
@@ -549,12 +1145,7 @@ namespace ProSek.Viewer
             Debug.Log($"[ProSek] skin {characterId}:{report}");
         }
 
-        /// <summary>
-        /// Pick the model root out of a body bundle. A body bundle holds several
-        /// roots (`body`, `sit_body`, `mdl_*`); the model root is the one that owns
-        /// the skinned meshes.
-        /// </summary>
-        private static GameObject PickBodyPrefab(AssetBundle bundle)
+        private static GameObject PickBodyPrefab(AssetBundle bundle, int prefabType)
         {
             GameObject[] all = bundle.LoadAllAssets<GameObject>();
             if (all.Length == 0)
@@ -562,26 +1153,40 @@ namespace ProSek.Viewer
                 return null;
             }
 
-            // `mdl_*` roots are the raw FBX imports; the game instantiates the
-            // assembled prefab beside them, so prefer anything else.
             GameObject[] assembled = all
                 .Where(go => !go.name.StartsWith("mdl_", StringComparison.Ordinal))
                 .ToArray();
             GameObject[] pool = assembled.Length > 0 ? assembled : all;
 
+            string preferredName = prefabType == 1
+                ? "sit_body"
+                : (prefabType == 2 ? "guitar_body" : "body");
+            GameObject exact = pool.FirstOrDefault(go =>
+                string.Equals(go.name, preferredName, StringComparison.OrdinalIgnoreCase) &&
+                go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0);
+            if (exact != null)
+            {
+                return exact;
+            }
+            if (prefabType != 0)
+            {
+                GameObject stdBody = pool.FirstOrDefault(go =>
+                    string.Equals(go.name, "body", StringComparison.OrdinalIgnoreCase) &&
+                    go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0);
+                if (stdBody != null)
+                {
+                    return stdBody;
+                }
+            }
+
             GameObject withSkins = pool
                 .Where(go => go.GetComponentsInChildren<SkinnedMeshRenderer>(true).Length > 0)
                 .OrderByDescending(go => go.GetComponentsInChildren<Transform>(true).Length)
                 .FirstOrDefault();
-            if (withSkins != null)
-            {
-                return withSkins;
-            }
-
-            return pool.OrderByDescending(go => go.GetComponentsInChildren<Transform>(true).Length).First();
+            return withSkins ?? pool.OrderByDescending(go => go.GetComponentsInChildren<Transform>(true).Length).First();
         }
 
-        private void Play(GameObject dancer, AnimationClip clip)
+        private void PlaySingleClip(GameObject dancer, AnimationClip clip)
         {
             Animator animator = dancer.GetComponent<Animator>() ?? dancer.GetComponentInChildren<Animator>();
             if (animator == null)
@@ -608,29 +1213,44 @@ namespace ProSek.Viewer
         }
 
         /// <summary>
-        /// Where the dance starts on the MV timeline, relative to the camera clip.
-        /// Both the camera timeline and the character timeline place their clips at
-        /// 6.00 s, and each clip is played from its own zero, so they already line
-        /// up; the offset exists only to correct a song that turns out to drift.
+        /// Return the instantiated root <see cref="GameObject"/> for a main or <c>_insert</c> dancer slot,
+        /// allowing <see cref="LivePvPlayer"/> effect tracks (<c>Character0..N</c>) to attach socket props (<c>a05</c>, etc.).
         /// </summary>
-        public float StartOffset { get; set; } = 0f;
+        public GameObject GetActorRoot(bool isInsert, int slotIndex)
+        {
+            if (_actorByKey.TryGetValue((isInsert, slotIndex), out ActorState actor) && actor.Root != null)
+            {
+                return actor.Root;
+            }
+            if (!isInsert && slotIndex >= 0 && slotIndex < _dancers.Count)
+            {
+                return _dancers[slotIndex];
+            }
+            return null;
+        }
 
         /// <summary>
-        /// Uniform scale for each dancer. The body mesh measures 0.835 units from
-        /// the floor to the neck, so the models are authored at roughly 1.05 units
-        /// tall and the game scales them up when it places them on the stage. The
-        /// MV camera path is authored at human eye level (about 1.7 units), which
-        /// only lines up once the dancers are scaled to match.
+        /// Push per-character ambient/parts tint and rim light from <see cref="LivePvPlayer"/>
+        /// onto a specific main or insert actor via <see cref="MaterialPropertyBlock"/>.
         /// </summary>
-        public float DancerScale { get; set; } = 1.6f;
+        public void SetActorLighting(bool isInsert, int slotIndex, Color actorAmbient, Color partsAmbient, Color rimColor)
+        {
+            if (!_actorByKey.TryGetValue((isInsert, slotIndex), out ActorState actor) || actor.Root == null)
+            {
+                return;
+            }
+            for (int i = 0; i < actor.Renderers.Length; i++)
+            {
+                Renderer r = actor.Renderers[i];
+                if (r == null) continue;
+                r.GetPropertyBlock(actor.PropBlock);
+                actor.PropBlock.SetColor(ActorAmbientPropId, actorAmbient);
+                actor.PropBlock.SetColor(PartsAmbientPropId, partsAmbient);
+                actor.PropBlock.SetColor(InstanceRimPropId, rimColor);
+                r.SetPropertyBlock(actor.PropBlock);
+            }
+        }
 
-        /// <summary>
-        /// Describe what the dancers resolved to. In a player build the game's
-        /// shaders are absent, so a material that lost its texture and a material
-        /// that never had one look identical on screen; this reports the counts and
-        /// the first few material/texture pairs so the difference is visible in the
-        /// log instead.
-        /// </summary>
         public string Describe()
         {
             if (_dancers.Count == 0)
@@ -650,15 +1270,9 @@ namespace ProSek.Viewer
                 {
                     foreach (Material material in renderer.sharedMaterials)
                     {
-                        if (material == null)
-                        {
-                            continue;
-                        }
+                        if (material == null) continue;
                         materials++;
-                        if (material.mainTexture != null)
-                        {
-                            textured++;
-                        }
+                        if (material.mainTexture != null) textured++;
                         if (samples.Length < 220)
                         {
                             string tex = material.mainTexture != null ? material.mainTexture.name : "-";
@@ -682,14 +1296,99 @@ namespace ProSek.Viewer
         }
 
         /// <summary>Evaluate every dancer at an absolute time, shared with the camera.</summary>
-        public void Sample(float time)        {
+        public void Sample(float time)
+        {
             float local = Mathf.Max(0f, time - StartOffset);
-            for (int i = 0; i < _graphs.Count; i++)
+
+            if (_actors.Count > 0)
+            {
+                for (int ai = 0; ai < _actors.Count; ai++)
+                {
+                    ActorState actor = _actors[ai];
+                    if (actor.Root == null) continue;
+
+                    bool visible = true;
+                    if (actor.Overrides.Count > 0)
+                    {
+                        OverrideWindow activeOv = null;
+                        for (int oi = 0; oi < actor.Overrides.Count; oi++)
+                        {
+                            OverrideWindow w = actor.Overrides[oi];
+                            if (local >= w.Start && local <= w.End)
+                            {
+                                activeOv = w;
+                                break;
+                            }
+                        }
+                        if (activeOv == null || activeOv.Hide)
+                        {
+                            visible = false;
+                        }
+                        else
+                        {
+                            actor.Root.transform.position = activeOv.Position;
+                        }
+                    }
+
+                    if (actor.Root.activeSelf != visible)
+                    {
+                        actor.Root.SetActive(visible);
+                    }
+                    if (!visible || !actor.Graph.IsValid())
+                    {
+                        continue;
+                    }
+
+                    for (int li = 0; li < actor.Layers.Count; li++)
+                    {
+                        TrackLayer layer = actor.Layers[li];
+                        int activeClipIdx = -1;
+                        for (int ci = 0; ci < layer.Clips.Count; ci++)
+                        {
+                            TimedAnimClip tac = layer.Clips[ci];
+                            if (local >= tac.Start && local <= tac.End)
+                            {
+                                activeClipIdx = ci;
+                                break;
+                            }
+                        }
+
+                        if (activeClipIdx < 0)
+                        {
+                            actor.LayerMixer.SetInputWeight(layer.LayerIndex, 0f);
+                            continue;
+                        }
+
+                        actor.LayerMixer.SetInputWeight(layer.LayerIndex, 1f);
+                        for (int ci = 0; ci < layer.Clips.Count; ci++)
+                        {
+                            if (ci == activeClipIdx)
+                            {
+                                TimedAnimClip tac = layer.Clips[ci];
+                                double clipTime = (local - tac.Start) * tac.TimeScale + tac.ClipIn;
+                                if (tac.Clip != null && tac.Clip.length > 0f)
+                                {
+                                    clipTime = Math.Max(0.0, Math.Min(clipTime, tac.Clip.length));
+                                }
+                                layer.ClipMixer.SetInputWeight(ci, 1f);
+                                tac.Playable.SetTime(clipTime);
+                            }
+                            else
+                            {
+                                layer.ClipMixer.SetInputWeight(ci, 0f);
+                            }
+                        }
+                    }
+
+                    actor.Graph.Evaluate(0f);
+                }
+                return;
+            }
+
+            for (int i = 0; i < _playables.Count && i < _graphs.Count; i++)
             {
                 if (_graphs[i].IsValid() && _playables[i].IsValid())
                 {
-                    // Same rule as the camera: Evaluate advances by a delta, so the
-                    // absolute time has to be set on the playable first.
                     _playables[i].SetTime(local);
                     _graphs[i].Evaluate(0f);
                 }
@@ -709,19 +1408,13 @@ namespace ProSek.Viewer
                     if (assetPath.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase))
                     {
                         GameObject go = bundle.LoadAsset<GameObject>(assetPath);
-                        if (go != null)
-                        {
-                            prefabs.Add(go);
-                        }
+                        if (go != null) prefabs.Add(go);
                     }
                 }
                 if (prefabs.Count == 0)
                 {
-                    GameObject fallback = PickBodyPrefab(bundle);
-                    if (fallback != null)
-                    {
-                        prefabs.Add(fallback);
-                    }
+                    GameObject fallback = PickBodyPrefab(bundle, 0);
+                    if (fallback != null) prefabs.Add(fallback);
                 }
                 if (prefabs.Count == 0)
                 {
@@ -805,6 +1498,8 @@ namespace ProSek.Viewer
                 return;
             }
             DestroyGraphs();
+            _actors.Clear();
+            _actorByKey.Clear();
             _selectedClipIndex = index;
             _motion = _availableClips[index];
             _standaloneMode = true;
@@ -813,7 +1508,7 @@ namespace ProSek.Viewer
             {
                 if (dancer != null && _motion != null)
                 {
-                    Play(dancer, _motion);
+                    PlaySingleClip(dancer, _motion);
                 }
             }
             StandalonePlaying = true;
@@ -865,6 +1560,8 @@ namespace ProSek.Viewer
         public void Clear()
         {
             DestroyGraphs();
+            _actors.Clear();
+            _actorByKey.Clear();
             _availableClips.Clear();
             _selectedClipIndex = -1;
             StandalonePlaying = false;

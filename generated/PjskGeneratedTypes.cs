@@ -66,7 +66,7 @@ namespace ProSek.Generated
         public const string AmbientGlobalProperty = "_Ambient";
 
         public static readonly string[] ShaderBundles = { "shader/common", "shader/rp_common", "shader/unlit", "shader/particles", "shader/live", "shader/extend_live", "shader/sandbox" };
-        public static readonly string[] BodyVariants = { "ladies_s", "ladies_m", "ladies_l", "men_s", "men_m", "men_l" };
+        public static readonly string[] BodyVariants = { "ladies_ss", "ladies_s", "ladies_m", "ladies_l", "boys", "mens" };
         public static readonly string[] CameraRigCandidates = { "mainCam", "mainCam/CamParam", "Camera", "MainCamera", "main_camera", "camera", "CameraRoot", "camera_root", "LookTarget", "look_target", "Target", "mainCam/Target", "mainCam/LookTarget" };
         public static readonly string[] HairBonePrefixes = { "EX_" };
         public static readonly string[] HairBoneSubstrings = { "hair" };
@@ -97,6 +97,7 @@ namespace ProSek.Generated
             { "jacket", "music/jacket/{assetbundle_name}" },
             { "live2d_model", "live2d/model/{asset_name}" },
             { "live2d_mv", "live/2dmode/{variant}/{music_id:04d}" },
+            { "mesh_flare_para_textures", "live_pv/model/mesh_flare_para/textures/{id:04d}" },
             { "music_item", "live_pv/model/music_item/{id:04d}" },
             { "music_long", "music/long/{assetbundle_name}" },
             { "music_short", "music/short/{assetbundle_name}" },
@@ -324,6 +325,12 @@ namespace Sekai.Core
         public CameraInfo cameraInfo; // 0x70
         public PostEffectInfo postEffectInfo; // 0x8C
         public CutinInfo cutinInfo; // 0x98
+    }
+    // Generated from Sekai.Core.MeshFlareParaTexData (TypeDefIndex: 15185)
+    public class MeshFlareParaTexData : ScriptableObject
+    {
+        public int id; // 0x18
+        public Texture2D[] _texture2Ds; // 0x20
     }
 }
 
@@ -565,6 +572,7 @@ namespace Sekai.Core.Live
     [TrackClipType(typeof(MeshFlareParaClip))]
     public class MeshFlareParaTrack : TrackAsset
     {
+        public int _meshFlareParaOrder; // 0xA0
         public bool needUpdateTrackName; // 0xA4
     }
 }

@@ -8347,6 +8347,35 @@
       ],
       "type_def_index": 15542
     },
+    "Sekai.Core.Live.MeshFlareParaOrder": {
+      "base_types": [],
+      "constants": [],
+      "enum_members": [
+        {
+          "name": "Order_1",
+          "value": 0
+        },
+        {
+          "name": "Order_2",
+          "value": 1
+        },
+        {
+          "name": "Order_3",
+          "value": 2
+        }
+      ],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "value__",
+          "offset": "0x0",
+          "type": "int"
+        }
+      ],
+      "kind": "enum",
+      "methods": [],
+      "type_def_index": 15545
+    },
     "Sekai.Core.Live.MeshFlareParaTrack": {
       "base_types": [
         "TrackAsset"
@@ -8889,6 +8918,43 @@
         }
       ],
       "type_def_index": 15422
+    },
+    "Sekai.Core.MeshFlareParaTexData": {
+      "base_types": [
+        "ScriptableObject"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "id",
+          "offset": "0x18",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "_texture2Ds",
+          "offset": "0x20",
+          "type": "Texture2D[]"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Texture2Ds",
+          "params": "",
+          "return_type": "Texture2D[]",
+          "rva": "0x54221A0"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x54221A8"
+        }
+      ],
+      "type_def_index": 15185
     },
     "Sekai.Core.MotionInfo": {
       "base_types": [],

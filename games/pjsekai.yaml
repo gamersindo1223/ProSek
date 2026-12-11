@@ -125,12 +125,12 @@ bundles:
     - shader/extend_live
     - shader/sandbox
   body_variants:
+    - ladies_ss
     - ladies_s
     - ladies_m
     - ladies_l
-    - men_s
-    - men_m
-    - men_l
+    - boys
+    - mens
   default_costume_id: 1
   default_costume_ids: [1, 9001]
   templates:
@@ -143,6 +143,7 @@ bundles:
     music_item: "live_pv/model/music_item/{id:04d}"
     height_fog: "live_pv/model/height_fog/{id:04d}"
     camera_decoration: "live_pv/model/camera_decoration/{id:04d}"
+    mesh_flare_para_textures: "live_pv/model/mesh_flare_para/textures/{id:04d}"
     character_body_v2: "live_pv/model/characterv2/body/{character_id:02d}/{costume_id:04d}/{variant}"
     character_face_v2: "live_pv/model/characterv2/face/{character_id:02d}/{face_name}"
     character_face_common: "live_pv/model/characterv2/face/common"
@@ -281,3 +282,5 @@ codegen:
     - Sekai.Core.Live.FadeOutClip
     - Sekai.Core.Live.MeshFlareParaTrack
     - Sekai.Core.Live.MeshFlareParaClip
+    - Sekai.Core.Live.MeshFlareParaOrder
+    - Sekai.Core.MeshFlareParaTexData
