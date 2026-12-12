@@ -68,6 +68,7 @@ ENUM_LIKE_CS_TYPES = {
     "CameraAdjustment.Target",
     "SekaiCharacterDirectionalLight.FadeMode",
     "CharacterPartsAmbientLightClip.BlendMode",
+    "SekaiCharacterRimLight.RimDirectionMode",
     "MeshFlareParaOrder",
 }
 
@@ -630,6 +631,7 @@ def _emit_csharp_types(
         ("Sekai.Core.Live.LegacyBloomClip", "Sekai.Core.Live.LegacyBloomTrack", True),
         ("Sekai.Core.Live.SaturationClip", "Sekai.Core.Live.SaturationTrack", True),
         ("Sekai.Core.Live.SaturationBlurClip", "Sekai.Core.Live.SaturationBlurTrack", True),
+        ("Sekai.Core.Live.SekaiDofClip", "Sekai.Core.Live.SekaiDofTrack", True),
         ("Sekai.Core.Live.FadeOutClip", "Sekai.Core.Live.FadeOutTrack", True),
         ("Sekai.Core.Live.MeshFlareParaClip", "Sekai.Core.Live.MeshFlareParaTrack", False),
     ]

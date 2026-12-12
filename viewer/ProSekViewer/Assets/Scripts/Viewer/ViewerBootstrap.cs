@@ -1349,7 +1349,13 @@ namespace ProSek.Viewer
         {
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(_player.IsPlaying ? "Pause" : "Play", GUILayout.Width(70))) _player.TogglePlay();
-            if (GUILayout.Button("Restart", GUILayout.Width(70))) _player.Seek(0f);
+            if (GUILayout.Button("Restart", GUILayout.Width(70)))
+            {
+                float startAt = _player.CameraDuration > LivePvPlayer.DefaultMvStartTime + 2f
+                    ? LivePvPlayer.DefaultMvStartTime
+                    : 0f;
+                _player.Seek(startAt);
+            }
             if (GUILayout.Button("Stop", GUILayout.Width(60))) _deferred = StopPlayback;
             GUILayout.EndHorizontal();
 
@@ -1738,12 +1744,16 @@ namespace ProSek.Viewer
             int dancers = _dancers.LoadDancers(_selected.id, _selected.mvCharacters);
             _player.AddSink(_dancers);
 
-            float mvAudioOffset = Mathf.Max(0f, _selected.ResolvedFillerSec - 6f);
-            LoadAudioFor(_selected, mvAudioOffset, false, true);
+            // Project Sekai's MusicVideoController.OnAwake (VA 0x5448E24) starts both the 3DMV
+            // PlayableDirectors and CriAtom song playback together at t = 6.0s (t_audio == t_timeline).
+            float startAt = _player.CameraDuration > LivePvPlayer.DefaultMvStartTime + 2f
+                ? LivePvPlayer.DefaultMvStartTime
+                : 0f;
+            LoadAudioFor(_selected, 0f, false, true, startAt);
 
             if (_freeCamera != null) _freeCamera.enabled = false;
 
-            _player.Seek(0f);
+            _player.Seek(startAt);
             _player.Play();
             _status = $"{_selected.title}: stage {stageToUse:0000}, {dancers} dancer(s)";
         }

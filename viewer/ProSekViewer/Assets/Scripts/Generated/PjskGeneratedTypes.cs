@@ -189,6 +189,7 @@ namespace Sekai.Core
         public float range = 1f; // 0x30
         public float edgeSmoothness = 1f; // 0x34
         public float emission = 1f; // 0x38
+        public int directionMode; // 0x3C
         public Vector3 rimDirectionVector; // 0x40
         public float lightInfluence = 1f; // 0x4C
         public bool isUseShadowColor; // 0x50
@@ -538,6 +539,20 @@ namespace Sekai.Core.Live
     // Generated from Sekai.Core.Live.SaturationBlurTrack (TypeDefIndex: 15556)
     [TrackClipType(typeof(SaturationBlurClip))]
     public class SaturationBlurTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.SekaiDofClip (TypeDefIndex: 15562)
+    public class SekaiDofClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceFloatBlend aperture; // 0x18
+        public Sekai.Timeline.Common.ReferenceFloatBlend focalLength; // 0x20
+        public Sekai.Timeline.Common.ReferenceBoolParam disableForeBokeh; // 0x28
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.SekaiDofTrack (TypeDefIndex: 15566)
+    [TrackClipType(typeof(SekaiDofClip))]
+    public class SekaiDofTrack : TrackAsset
     {
         public int m_ParamType; // PostEffectTrackBase.m_ParamType
     }

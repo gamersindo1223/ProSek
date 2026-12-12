@@ -579,6 +579,7 @@ namespace ProSek.EditorTools
             "Assets/Shaders/ProSekCharacterToon.shader",
             "Assets/Shaders/ProSekPostProcess.shader",
             "Assets/Shaders/ProSekMeshFlarePara.shader",
+            "Assets/Shaders/ProSekCameraProp.shader",
             "Assets/Shaders/ProSekLive2D.shader",
         };
 

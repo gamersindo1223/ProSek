@@ -20,6 +20,7 @@ Shader "ProSek/Stage"
         _Mode ("Mode (0 opaque, 1 cutout)", Float) = 0
         _Cull ("Cull Mode (0 Off, 1 Front, 2 Back)", Float) = 2
         _VertexColor ("Use Vertex Colour", Float) = 1
+        _UseUv2 ("Mesh Has UV2 Channel", Float) = 0
     }
 
     SubShader
@@ -57,10 +58,12 @@ Shader "ProSek/Stage"
             half _Cutoff;
             half _Mode;
             half _VertexColor;
+            half _UseUv2;
 
             // Global stage ambient: rgb = SekaiAmbientLight.ambientColor (0.5 = neutral), a = intensity
             half4 _SekaiAmbientColor;
             half _SekaiGlowIntensity;
+            half _SekaiAllLightIntensity;
             fixed4 _Ambient;
 
             struct appdata
@@ -101,7 +104,7 @@ Shader "ProSek/Stage"
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                float2 baseUv2 = dot(v.uv2, v.uv2) > 0.000001 ? v.uv2 : v.uv;
+                float2 baseUv2 = (_UseUv2 > 0.5) ? v.uv2 : v.uv;
                 o.uvLm = TRANSFORM_TEX(baseUv2, _LightMapTex);
                 o.uvCol = TRANSFORM_TEX(baseUv2, _ColorTex);
                 o.color = v.color;
@@ -109,16 +112,16 @@ Shader "ProSek/Stage"
                 return o;
             }
 
-            fixed4 frag (v2f i) : SV_Target
+            half4 frag (v2f i) : SV_Target
             {
-                fixed4 tex = tex2D(_MainTex, i.uv);
+                half4 tex = tex2D(_MainTex, i.uv);
                 if (_Mode > 0.5)
                 {
                     clip(tex.a * (_UseTint > 0.5 ? _Color.a : 1.0) - _Cutoff);
                 }
 
-                fixed4 albedo = tex * lerp(fixed4(1,1,1,1), _Color, _UseTint);
-                albedo *= lerp(fixed4(1,1,1,1), i.color, _VertexColor);
+                half4 albedo = tex * lerp(half4(1,1,1,1), _Color, _UseTint);
+                albedo *= lerp(half4(1,1,1,1), i.color, _VertexColor);
 
                 if (_HasColorTex > 0.5)
                 {
@@ -134,39 +137,98 @@ Shader "ProSek/Stage"
                 if (_Unlit > 0.5)
                 {
                     albedo.rgb += tex2D(_EmissionTex, i.uv).rgb * _EmissionColor.rgb * _Intensity;
-                    albedo.a = 1.0;
+                    albedo.a = 0.0;
                     return albedo;
                 }
 
                 bool hasSekaiAmb = dot(_SekaiAmbientColor.rgb, half3(1,1,1)) > 0.001 || _SekaiAmbientColor.a > 0.001;
                 half3 ambCol = hasSekaiAmb ? _SekaiAmbientColor.rgb : half3(0.5, 0.5, 0.5);
                 half ambInt = hasSekaiAmb ? _SekaiAmbientColor.a : 1.0;
-                half glowInt = _SekaiGlowIntensity > 0.001 ? _SekaiGlowIntensity : 1.0;
+                half allInt = _SekaiAllLightIntensity > 0.001 ? _SekaiAllLightIntensity : 1.0;
+                half glowInt = hasSekaiAmb ? _SekaiGlowIntensity : 1.0;
 
                 if (_SelfLit > 0.5)
                 {
                     if (_HasLightMap > 0.5)
                     {
-                        albedo.rgb *= tex2D(_LightMapTex, i.uvLm).rgb * 2.0;
+                        albedo.rgb *= tex2D(_LightMapTex, i.uvLm).rgb;
                     }
-                    // Decompiled Sekai/Live/Brightness/* outputs 1.0x to SV_Target0 and 0.5*_Intensity to bloom SV_Target2.
-                    albedo.rgb *= (1.0 + max(0.0, _Intensity) * 0.25) * glowInt;
+                    // Exact Sekai/Live/Brightness/*: 1.0x in SV_Target0 and 0.5 * _Intensity in bloom SV_Target2 (encoded in .a)
+                    albedo.rgb *= glowInt * allInt;
                 }
                 else if (_HasLightMap > 0.5)
                 {
                     half3 lm = tex2D(_LightMapTex, i.uvLm).rgb;
-                    albedo.rgb = ApplySekaiStageOverlay(albedo.rgb * lm, ambCol, ambInt);
+                    albedo.rgb = ApplySekaiStageOverlay(albedo.rgb * lm, ambCol, ambInt * allInt);
                 }
                 else
                 {
-                    albedo.rgb = ApplySekaiStageOverlay(albedo.rgb * 0.5, ambCol, ambInt);
+                    albedo.rgb = ApplySekaiStageOverlay(albedo.rgb * 0.5, ambCol, ambInt * allInt);
                 }
 
-                albedo.rgb += tex2D(_EmissionTex, i.uv).rgb * _EmissionColor.rgb * _Intensity;
-                albedo.a = 1.0;
+                half3 emis = tex2D(_EmissionTex, i.uv).rgb * _EmissionColor.rgb * _Intensity;
+                albedo.rgb += emis;
+                half bloomLuma = (_SelfLit > 0.5)
+                    ? (dot(max(albedo.rgb, 0.0), half3(0.299, 0.587, 0.114)) * max(0.0, _Intensity) * 0.5)
+                    : dot(max(emis, 0.0), half3(0.299, 0.587, 0.114));
 
                 UNITY_APPLY_FOG(i.fogCoord, albedo);
+                albedo.a = bloomLuma;
                 return albedo;
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "ShadowCaster"
+            Tags { "LightMode"="ShadowCaster" }
+            Cull [_Cull]
+            ZWrite On
+            ZTest LEqual
+
+            CGPROGRAM
+            #pragma vertex vert_sc
+            #pragma fragment frag_sc
+            #pragma multi_compile_shadowcaster
+            #include "UnityCG.cginc"
+
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            fixed4 _Color;
+            half _UseTint;
+            half _Cutoff;
+            half _Mode;
+
+            struct appdata_sc
+            {
+                float4 vertex : POSITION;
+                float3 normal : NORMAL;
+                float2 uv : TEXCOORD0;
+            };
+
+            struct v2f_sc
+            {
+                V2F_SHADOW_CASTER;
+                float2 uv : TEXCOORD1;
+            };
+
+            v2f_sc vert_sc(appdata_sc v)
+            {
+                v2f_sc o;
+                TRANSFER_SHADOW_CASTER_NORMALOFFSET(o)
+                o.uv = TRANSFORM_TEX(v.uv, _MainTex);
+                return o;
+            }
+
+            float4 frag_sc(v2f_sc i) : SV_Target
+            {
+                if (_Mode > 0.5)
+                {
+                    fixed4 tex = tex2D(_MainTex, i.uv);
+                    clip(tex.a * (_UseTint > 0.5 ? _Color.a : 1.0) - _Cutoff);
+                }
+                SHADOW_CASTER_FRAGMENT(i)
             }
             ENDCG
         }

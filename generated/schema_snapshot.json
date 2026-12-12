@@ -8625,6 +8625,112 @@
       ],
       "type_def_index": 15551
     },
+    "Sekai.Core.Live.SekaiDofClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<SekaiDofParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "aperture",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "focalLength",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "disableForeBokeh",
+          "offset": "0x28",
+          "type": "ReferenceBoolParam"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x30",
+          "type": "SekaiDofParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Aperture",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5491DC8"
+        },
+        {
+          "name": "get_FocalLength",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5491DD0"
+        },
+        {
+          "name": "get_DisableForeBokeh",
+          "params": "",
+          "return_type": "ReferenceBoolParam",
+          "rva": "0x5491DD8"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "SekaiDofParamType",
+          "rva": "0x5491DE0"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "SekaiDofParamType value",
+          "return_type": "void",
+          "rva": "0x5491DE8"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5491DF0"
+        },
+        {
+          "name": "SetParamType",
+          "params": "SekaiDofParamType paramType",
+          "return_type": "void",
+          "rva": "0x5491DF8"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5491E00"
+        }
+      ],
+      "type_def_index": 15562
+    },
+    "Sekai.Core.Live.SekaiDofTrack": {
+      "base_types": [
+        "PostEffectTrackBase<SekaiDofMixerBehaviour",
+        "SekaiDofClip",
+        "SekaiDofParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x54927E4"
+        }
+      ],
+      "type_def_index": 15566
+    },
     "Sekai.Core.Live.VignetteClip": {
       "base_types": [
         "PostEffectClipBase",

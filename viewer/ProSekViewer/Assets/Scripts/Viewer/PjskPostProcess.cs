@@ -26,6 +26,19 @@ namespace ProSek.Viewer
         private const float FlarePosWeight = 0.01f;     // PARAMETER_POSITION_WEIGHT (0x5421DD8)
         private const float FlareScaleWeight = 0.10f;   // PARAMETER_SCALE_WEIGHT (0x5421DD8)
         private const int MaxFlareOrders = 4;
+        private const int BloomOctaves = 6;
+
+        private const int PassBloomExtract = 0;
+        private const int PassBloomBlurH = 1;
+        private const int PassBloomBlurV = 2;
+        private const int PassBloomCombine = 3;
+        private const int PassDofCocPack = 4;
+        private const int PassDofBlurBg = 5;
+        private const int PassDofBlurFg = 6;
+        private const int PassDofApply = 7;
+        private const int PassSatBlurPrep = 8;
+        private const int PassComposite = 9;
+        private const int PassPostPropFade = 10;
 
         private sealed class TimedClip<T> where T : class
         {
@@ -75,8 +88,10 @@ namespace ProSek.Viewer
         private readonly List<TimedClip<Sekai.Core.Live.LegacyBloomClip>> _blooms = new List<TimedClip<Sekai.Core.Live.LegacyBloomClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.SaturationClip>> _sats = new List<TimedClip<Sekai.Core.Live.SaturationClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.SaturationBlurClip>> _satBlurs = new List<TimedClip<Sekai.Core.Live.SaturationBlurClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.SekaiDofClip>> _dofs = new List<TimedClip<Sekai.Core.Live.SekaiDofClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.FadeOutClip>> _fades = new List<TimedClip<Sekai.Core.Live.FadeOutClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.MeshFlareParaClip>> _flares = new List<TimedClip<Sekai.Core.Live.MeshFlareParaClip>>();
+        private readonly List<(double start, double end)> _camDecoPostFxWindows = new List<(double start, double end)>();
 
         // Sampled frame state
         private Texture3D _activeLut;
@@ -93,11 +108,16 @@ namespace ProSek.Viewer
 
         private float _bloomThreshold = 0.88f;
         private float _bloomIntensity = 0.05f;
-        private float _bloomScatter = 1.65f;
+        private float _bloomScatter = 2.0f;
         private float _bloomScreenBlend = 1f;
 
+        private float _satBlurSat = 1f;
         private float _satAlpha;
         private float _saturation = 1f;
+
+        private float _dofAperture = 6.5f;
+        private float _dofFocalLength;
+        private bool _dofDisableForeBokeh = true;
 
         private Color _vignetteColor = Color.black;
         private Vector2 _vignetteCenter = new Vector2(0.5f, 0.5f);
@@ -107,6 +127,24 @@ namespace ProSek.Viewer
 
         private float _fadeOutAdd;
         private float _fadeOutLerp;
+        private float _postPropFadeAdd;
+        private float _postPropFadeLerp;
+        private bool _enablePostFxOnCamDeco;
+
+        /// <summary>True when a dedicated post-UberPost <c>PropCamera</c> handles <c>CameraDecoration</c> and post-prop <c>FadeOut</c>.</summary>
+        public bool UseDedicatedPropCamera { get; set; }
+
+        /// <summary>Animated camera focus distance (meters) from <c>mainCam/CamParam.localScale.x</c>.</summary>
+        public float FocusDistance { get; set; } = 2.0f;
+
+        /// <summary><c>MusicVideoData.postEffectInfo.SaturationBlurType</c> (<c>0 = V1</c> square-screen max, <c>1 = V2</c> lerp).</summary>
+        public int SaturationBlurMode { get; set; }
+
+        public bool IsCameraDecorationPostEffectEnabled => _enablePostFxOnCamDeco;
+        public float PostPropFadeAdd => _postPropFadeAdd;
+        public float PostPropFadeLerp => _postPropFadeLerp;
+        public bool HasPostPropFade =>
+            _enabledPostFx && (Mathf.Abs(_postPropFadeAdd) > 0.0005f || Mathf.Abs(_postPropFadeLerp) > 0.0005f);
 
         private bool _enabledPostFx = true;
         public bool EnabledPostFx
@@ -123,12 +161,25 @@ namespace ProSek.Viewer
         }
 
         public string Summary =>
-            $"lut={_luts.Count} overlay={_overlays.Count} vig={_vignettes.Count} bloom={_blooms.Count} sat={_sats.Count} flare={_flares.Count} fade={_fades.Count}";
+            $"lut={_luts.Count} overlay={_overlays.Count} vig={_vignettes.Count} bloom={_blooms.Count} sat={_sats.Count} satBlur={_satBlurs.Count} dof={_dofs.Count} flare={_flares.Count} fade={_fades.Count}";
 
         private void Awake()
         {
             _camera = GetComponent<Camera>();
             EnsureFallbackFlareTextures();
+        }
+
+        private void OnPreRender()
+        {
+            if (_camera != null)
+            {
+                Color bg = _camera.backgroundColor;
+                if (bg.a != 0f)
+                {
+                    bg.a = 0f;
+                    _camera.backgroundColor = bg;
+                }
+            }
         }
 
         private void OnDisable()
@@ -355,8 +406,10 @@ namespace ProSek.Viewer
             _blooms.Clear();
             _sats.Clear();
             _satBlurs.Clear();
+            _dofs.Clear();
             _fades.Clear();
             _flares.Clear();
+            _camDecoPostFxWindows.Clear();
             ReleaseRuntimeLuts();
             EnsureFallbackFlareTextures();
             _flareTextures[0] = _fallbackRadialRgb;
@@ -379,10 +432,14 @@ namespace ProSek.Viewer
             _darkPos = new Vector2(0f, -1f);
             _bloomThreshold = 0.88f;
             _bloomIntensity = 0.05f;
-            _bloomScatter = 1.65f;
+            _bloomScatter = 2.0f;
             _bloomScreenBlend = 1f;
+            _satBlurSat = 1f;
             _satAlpha = 0f;
             _saturation = 1f;
+            _dofAperture = 6.5f;
+            _dofFocalLength = 0f;
+            _dofDisableForeBokeh = true;
             _vignetteColor = Color.black;
             _vignetteCenter = new Vector2(0.5f, 0.5f);
             _vignetteIntensity = 0f;
@@ -390,6 +447,9 @@ namespace ProSek.Viewer
             _vignetteRoundness = 0.5f;
             _fadeOutAdd = 0f;
             _fadeOutLerp = 0f;
+            _postPropFadeAdd = 0f;
+            _postPropFadeLerp = 0f;
+            _enablePostFxOnCamDeco = false;
         }
 
         public void LoadFromTimeline(TimelineAsset timeline, Texture2D[] flareTextures = null)
@@ -445,6 +505,10 @@ namespace ProSek.Viewer
                 {
                     AddClips(track, sbt.m_ParamType, _satBlurs);
                 }
+                else if (track is Sekai.Core.Live.SekaiDofTrack sdt)
+                {
+                    AddClips(track, sdt.m_ParamType, _dofs);
+                }
                 else if (track is Sekai.Core.Live.FadeOutTrack fot)
                 {
                     AddClips(track, fot.m_ParamType, _fades);
@@ -454,6 +518,14 @@ namespace ProSek.Viewer
                     int order = mft._meshFlareParaOrder >= 0 ? mft._meshFlareParaOrder : fallbackFlareSlot;
                     fallbackFlareSlot++;
                     AddClips(track, Mathf.Clamp(order, 0, MaxFlareOrders - 1), _flares);
+                }
+                else if (track.GetType().Name.IndexOf("EnablePostEffectToCameraDecoration", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         (track.name != null && track.name.IndexOf("EnablePostEffectToCameraDecoration", StringComparison.OrdinalIgnoreCase) >= 0))
+                {
+                    foreach (TimelineClip tc in track.GetClips())
+                    {
+                        _camDecoPostFxWindows.Add((tc.start, tc.end));
+                    }
                 }
             }
 
@@ -540,7 +612,7 @@ namespace ProSek.Viewer
             // 3. Bloom (0=NewBloomBlend, 1=Intensity, 2=Scatter)
             bool hasAuthoredBloom = false;
             float authoredIntensity = 0.05f;
-            float authoredScatter = 1.5f;
+            float authoredScatter = 2.0f;
             for (int i = 0; i < _blooms.Count; i++)
             {
                 TimedClip<Sekai.Core.Live.LegacyBloomClip> c = _blooms[i];
@@ -562,11 +634,11 @@ namespace ProSek.Viewer
             }
             if (hasAuthoredBloom)
             {
-                _bloomIntensity = Mathf.Clamp(authoredIntensity * 1.1f, 0f, 1.2f);
-                _bloomScatter = Mathf.Clamp(0.8f + authoredScatter * 1.0f, 0.8f, 3.2f);
+                _bloomIntensity = Mathf.Clamp(authoredIntensity, 0f, 1.5f);
+                _bloomScatter = Mathf.Clamp(authoredScatter, 0.5f, 3.5f);
             }
 
-            // 4. Saturation & SaturationBlur
+            // 4. Saturation, SaturationBlur (0=Sat, 1=SatAlpha), & SekaiDof (0=Aperture, 1=FocalLength, 2=DisableForeBokeh)
             for (int i = 0; i < _sats.Count; i++)
             {
                 TimedClip<Sekai.Core.Live.SaturationClip> c = _sats[i];
@@ -581,9 +653,31 @@ namespace ProSek.Viewer
                 TimedClip<Sekai.Core.Live.SaturationBlurClip> c = _satBlurs[i];
                 if (time < c.Start || time > c.End) continue;
                 float nt = c.NormalizedTime(time);
-                if (c.ParamType == 1 && c.Asset.satAlpha != null)
+                if (c.ParamType == 0 && c.Asset.sat != null)
+                {
+                    _satBlurSat = Mathf.Clamp(c.Asset.sat.Evaluate(nt), 0f, 2.2f);
+                }
+                else if (c.ParamType == 1 && c.Asset.satAlpha != null)
                 {
                     _satAlpha = Mathf.Clamp01(c.Asset.satAlpha.Evaluate(nt));
+                }
+            }
+            for (int i = 0; i < _dofs.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.SekaiDofClip> c = _dofs[i];
+                if (time < c.Start || time > c.End) continue;
+                float nt = c.NormalizedTime(time);
+                if (c.ParamType == 0 && c.Asset.aperture != null)
+                {
+                    _dofAperture = Mathf.Clamp(c.Asset.aperture.Evaluate(nt), 0.1f, 32f);
+                }
+                else if (c.ParamType == 1 && c.Asset.focalLength != null)
+                {
+                    _dofFocalLength = Mathf.Clamp(c.Asset.focalLength.Evaluate(nt), 0f, 300f);
+                }
+                else if (c.ParamType == 2 && c.Asset.disableForeBokeh != null)
+                {
+                    _dofDisableForeBokeh = c.Asset.disableForeBokeh.param;
                 }
             }
 
@@ -607,7 +701,19 @@ namespace ProSek.Viewer
             // 6. MeshFlarePara (real 3D quads matching MeshFlareParaController.UpdatePositionAndScale VA 0x54215F4)
             UpdateFlareQuads(time);
 
-            // 7. FadeOut (authored 0.5 = neutral, 0.0 = black (-1), 1.0 = white (+1))
+            // 7. EnablePostEffectToCameraDecoration windows (defaults to false -> CameraProp pass runs AFTER UberPost)
+            for (int i = 0; i < _camDecoPostFxWindows.Count; i++)
+            {
+                if (time >= _camDecoPostFxWindows[i].start && time <= _camDecoPostFxWindows[i].end)
+                {
+                    _enablePostFxOnCamDeco = true;
+                    break;
+                }
+            }
+
+            // 8. FadeOut:
+            //    ParamType 2, 3 = FadeOutBeforeProp / FadeOutBeforePropLerp (inside UberPost BEFORE CameraDecoration!)
+            //    ParamType 0, 1 = FadeOut / FadeOutLerp (final screen fade AFTER CameraDecoration!)
             for (int i = 0; i < _fades.Count; i++)
             {
                 TimedClip<Sekai.Core.Live.FadeOutClip> c = _fades[i];
@@ -615,11 +721,11 @@ namespace ProSek.Viewer
                 float nt = c.NormalizedTime(time);
                 if (c.ParamType == 0 && c.Asset.fadeOut != null)
                 {
-                    _fadeOutAdd = Mathf.Clamp((c.Asset.fadeOut.Evaluate(nt) - 0.5f) * 2f, -1f, 1f);
+                    _postPropFadeAdd = Mathf.Clamp((c.Asset.fadeOut.Evaluate(nt) - 0.5f) * 2f, -1f, 1f);
                 }
                 else if (c.ParamType == 1 && c.Asset.fadeOutLerp != null)
                 {
-                    _fadeOutLerp = Mathf.Clamp((c.Asset.fadeOutLerp.Evaluate(nt) - 0.5f) * 2f, -1f, 1f);
+                    _postPropFadeLerp = Mathf.Clamp((c.Asset.fadeOutLerp.Evaluate(nt) - 0.5f) * 2f, -1f, 1f);
                 }
                 else if (c.ParamType == 2 && c.Asset.fadeOutBeforeProp != null)
                 {
@@ -730,6 +836,19 @@ namespace ProSek.Viewer
             return _material;
         }
 
+        private float ComputeDofCocScale()
+        {
+            if (_dofFocalLength <= 0.5f || _dofAperture >= 31.95f)
+            {
+                return 0f;
+            }
+            float f = _dofFocalLength * 0.001f; // mm -> meters
+            float focusDist = Mathf.Max(f + 0.05f, FocusDistance);
+            // 35mm sensorHeight = 0.024m, max bokeh radius ~0.014 in UV space
+            float maxCoC = (f * f) / Mathf.Max(1e-5f, _dofAperture * (focusDist - f) * 0.024f * 2f);
+            return Mathf.Clamp(maxCoC / 0.014f, 0f, 4f);
+        }
+
         private void OnRenderImage(RenderTexture src, RenderTexture dest)
         {
             Material mat = _enabledPostFx ? EnsureMaterial() : null;
@@ -739,23 +858,151 @@ namespace ProSek.Viewer
                 return;
             }
 
-            int bw = Mathf.Max(64, src.width / 3);
-            int bh = Mathf.Max(36, src.height / 3);
-            RenderTexture rtA = RenderTexture.GetTemporary(bw, bh, 0, src.format);
-            RenderTexture rtB = RenderTexture.GetTemporary(bw, bh, 0, src.format);
-            rtA.filterMode = FilterMode.Bilinear;
-            rtB.filterMode = FilterMode.Bilinear;
+            RenderTextureFormat hdrFmt = RenderTextureFormat.DefaultHDR;
 
+            // 1. Multi-octave SV_Target2 Emissive Bloom (`BloomExtension.DrawBloomTexture` VA 0xAB689D4):
+            //    6 octaves (1/2 .. 1/64) blurred with 6-tap BloomLegacy Gaussian and normalized pow(scatter, k) weights.
+            var mips = new RenderTexture[BloomOctaves];
+            int mw = Mathf.Max(16, src.width / 2);
+            int mh = Mathf.Max(9, src.height / 2);
+            for (int k = 0; k < BloomOctaves; k++)
+            {
+                int w = Mathf.Max(8, mw >> k);
+                int h = Mathf.Max(8, mh >> k);
+                RenderTexture rtMip = RenderTexture.GetTemporary(w, h, 0, hdrFmt);
+                RenderTexture rtTmp = RenderTexture.GetTemporary(w, h, 0, hdrFmt);
+                rtMip.filterMode = FilterMode.Bilinear;
+                rtTmp.filterMode = FilterMode.Bilinear;
+
+                if (k == 0)
+                {
+                    Graphics.Blit(src, rtMip, mat, PassBloomExtract);
+                }
+                else
+                {
+                    Graphics.Blit(mips[k - 1], rtMip);
+                }
+                Graphics.Blit(rtMip, rtTmp, mat, PassBloomBlurH);
+                Graphics.Blit(rtTmp, rtMip, mat, PassBloomBlurV);
+                RenderTexture.ReleaseTemporary(rtTmp);
+                mips[k] = rtMip;
+            }
+
+            float sumPow = 0f;
+            var rawPow = new float[BloomOctaves];
+            for (int k = 0; k < BloomOctaves; k++)
+            {
+                rawPow[k] = Mathf.Pow(Mathf.Max(0.1f, _bloomScatter), k);
+                sumPow += rawPow[k];
+            }
+            // BloomExtension s9 = 0.01f * RGBM 0.1 * PROG 4 (2.0x) => total normalized pyramid gain = intensity * 20.0f
+            float totalBloomGain = (_bloomIntensity * 20.0f) / Mathf.Max(1e-4f, sumPow);
+            mat.SetTexture("_BloomMip0", mips[0]);
+            mat.SetTexture("_BloomMip1", mips[1]);
+            mat.SetTexture("_BloomMip2", mips[2]);
+            mat.SetTexture("_BloomMip3", mips[3]);
+            mat.SetTexture("_BloomMip4", mips[4]);
+            mat.SetTexture("_BloomMip5", mips[5]);
+            mat.SetVector("_BloomWeights0", new Vector4(
+                rawPow[0] * totalBloomGain,
+                rawPow[1] * totalBloomGain,
+                rawPow[2] * totalBloomGain,
+                rawPow[3] * totalBloomGain));
+            mat.SetVector("_BloomWeights1", new Vector4(
+                rawPow[4] * totalBloomGain,
+                rawPow[5] * totalBloomGain,
+                0f,
+                0f));
+
+            RenderTexture rtBloom = RenderTexture.GetTemporary(mw, mh, 0, hdrFmt);
+            rtBloom.filterMode = FilterMode.Bilinear;
+            Graphics.Blit(mips[0], rtBloom, mat, PassBloomCombine);
+            for (int k = 0; k < BloomOctaves; k++)
+            {
+                RenderTexture.ReleaseTemporary(mips[k]);
+            }
+            mat.SetTexture("_BloomTex", rtBloom);
             mat.SetVector("_BloomParams", new Vector4(_bloomThreshold, _bloomIntensity, _bloomScatter, _bloomScreenBlend));
 
-            Graphics.Blit(src, rtA, mat, 0);
-            Graphics.Blit(rtA, rtB, mat, 1);
-            Graphics.Blit(rtB, rtA, mat, 2);
-            Graphics.Blit(rtA, rtB, mat, 1);
-            Graphics.Blit(rtB, rtA, mat, 2);
+            // 2. SekaiDepthOfField (`Hidden/Sekai/V2/SekaiDepthOfField` before SaturationBlur & UberPost)
+            RenderTexture sceneSource = src;
+            RenderTexture rtDofOut = null;
+            float cocScale = ComputeDofCocScale();
+            if (cocScale > 0.02f)
+            {
+                RenderTexture rtCoc = RenderTexture.GetTemporary(src.width, src.height, 0, hdrFmt);
+                rtCoc.filterMode = FilterMode.Bilinear;
+                mat.SetVector("_DofParams", new Vector4(
+                    Mathf.Max(0.1f, FocusDistance),
+                    cocScale,
+                    _dofDisableForeBokeh ? 1f : 0f,
+                    0f));
+                Graphics.Blit(src, rtCoc, mat, PassDofCocPack);
 
-            mat.SetTexture("_BloomTex", rtA);
+                int dw = Mathf.Max(32, src.width / 4);
+                int dh = Mathf.Max(18, src.height / 4);
+                RenderTexture rtBgA = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
+                RenderTexture rtBgB = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
+                rtBgA.filterMode = FilterMode.Bilinear;
+                rtBgB.filterMode = FilterMode.Bilinear;
 
+                mat.SetVector("_DofBlurOffset", new Vector4(1.25f / dw, 0f, 0f, 0f));
+                Graphics.Blit(rtCoc, rtBgA, mat, PassDofBlurBg);
+                mat.SetVector("_DofBlurOffset", new Vector4(0f, 1.25f / dh, 0f, 0f));
+                Graphics.Blit(rtBgA, rtBgB, mat, PassDofBlurBg);
+                mat.SetTexture("_DofBgTex", rtBgB);
+
+                RenderTexture rtFgB = null;
+                if (!_dofDisableForeBokeh)
+                {
+                    RenderTexture rtFgA = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
+                    rtFgB = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
+                    rtFgA.filterMode = FilterMode.Bilinear;
+                    rtFgB.filterMode = FilterMode.Bilinear;
+                    mat.SetVector("_DofBlurOffset", new Vector4(1.25f / dw, 0f, 0f, 0f));
+                    Graphics.Blit(rtCoc, rtFgA, mat, PassDofBlurFg);
+                    mat.SetVector("_DofBlurOffset", new Vector4(0f, 1.25f / dh, 0f, 0f));
+                    Graphics.Blit(rtFgA, rtFgB, mat, PassDofBlurFg);
+                    RenderTexture.ReleaseTemporary(rtFgA);
+                    mat.SetTexture("_DofFgTex", rtFgB);
+                }
+
+                rtDofOut = RenderTexture.GetTemporary(src.width, src.height, 0, hdrFmt);
+                rtDofOut.filterMode = FilterMode.Bilinear;
+                Graphics.Blit(rtCoc, rtDofOut, mat, PassDofApply);
+
+                RenderTexture.ReleaseTemporary(rtCoc);
+                RenderTexture.ReleaseTemporary(rtBgA);
+                RenderTexture.ReleaseTemporary(rtBgB);
+                if (rtFgB != null) RenderTexture.ReleaseTemporary(rtFgB);
+                sceneSource = rtDofOut;
+            }
+
+            // 3. SaturationBlur (`m_BlurHandle -> m_SatTexHandle` at 1/4 res from actual scene color buffer!)
+            RenderTexture rtSat = null;
+            if (_satAlpha > 0.001f)
+            {
+                int sw = Mathf.Max(32, src.width / 4);
+                int sh = Mathf.Max(18, src.height / 4);
+                RenderTexture rtBlurA = RenderTexture.GetTemporary(sw, sh, 0, hdrFmt);
+                RenderTexture rtBlurB = RenderTexture.GetTemporary(sw, sh, 0, hdrFmt);
+                rtSat = RenderTexture.GetTemporary(sw, sh, 0, hdrFmt);
+                rtBlurA.filterMode = FilterMode.Bilinear;
+                rtBlurB.filterMode = FilterMode.Bilinear;
+                rtSat.filterMode = FilterMode.Bilinear;
+
+                Graphics.Blit(sceneSource, rtBlurA);
+                Graphics.Blit(rtBlurA, rtBlurB, mat, PassBloomBlurH);
+                Graphics.Blit(rtBlurB, rtBlurA, mat, PassBloomBlurV);
+                mat.SetFloat("_SatBlurSat", _satBlurSat);
+                Graphics.Blit(rtBlurA, rtSat, mat, PassSatBlurPrep);
+
+                RenderTexture.ReleaseTemporary(rtBlurA);
+                RenderTexture.ReleaseTemporary(rtBlurB);
+                mat.SetTexture("_SatTex", rtSat);
+            }
+
+            // 4. UberPost Final Composite (Bloom + LightOverlay + SaturationBlur + Saturation + 3D LUT + FadeOutBeforeProp + Vignette)
             if (_activeLut != null && _lutWeight > 0.001f)
             {
                 mat.SetTexture("_LutTex", _activeLut);
@@ -773,6 +1020,7 @@ namespace ProSek.Viewer
             mat.SetVector("_OverlayPositions", new Vector4(_brightPos.x, _brightPos.y, _darkPos.x, _darkPos.y));
 
             mat.SetFloat("_SatAlpha", _satAlpha);
+            mat.SetFloat("_SatBlurMode", SaturationBlurMode >= 1 ? 1f : 0f);
             mat.SetFloat("_Saturation", _saturation);
             mat.SetColor("_VignetteColor", _vignetteColor);
             mat.SetVector("_VignetteParams", new Vector4(_vignetteCenter.x, _vignetteCenter.y, _vignetteIntensity, _vignetteSmoothness));
@@ -780,10 +1028,34 @@ namespace ProSek.Viewer
             mat.SetFloat("_FadeOutAdd", _fadeOutAdd);
             mat.SetFloat("_FadeOutLerp", _fadeOutLerp);
 
-            Graphics.Blit(src, dest, mat, 3);
+            if (!UseDedicatedPropCamera && HasPostPropFade)
+            {
+                RenderTexture rtComp = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+                Graphics.Blit(sceneSource, rtComp, mat, PassComposite);
+                BlitPostPropFade(rtComp, dest);
+                RenderTexture.ReleaseTemporary(rtComp);
+            }
+            else
+            {
+                Graphics.Blit(sceneSource, dest, mat, PassComposite);
+            }
 
-            RenderTexture.ReleaseTemporary(rtA);
-            RenderTexture.ReleaseTemporary(rtB);
+            if (rtSat != null) RenderTexture.ReleaseTemporary(rtSat);
+            if (rtDofOut != null) RenderTexture.ReleaseTemporary(rtDofOut);
+            RenderTexture.ReleaseTemporary(rtBloom);
+        }
+
+        public void BlitPostPropFade(RenderTexture src, RenderTexture dest)
+        {
+            Material mat = _enabledPostFx ? EnsureMaterial() : null;
+            if (mat == null || !HasPostPropFade)
+            {
+                Graphics.Blit(src, dest);
+                return;
+            }
+            mat.SetFloat("_PostFadeAdd", _postPropFadeAdd);
+            mat.SetFloat("_PostFadeLerp", _postPropFadeLerp);
+            Graphics.Blit(src, dest, mat, PassPostPropFade);
         }
 
         private void OnDestroy()
@@ -822,6 +1094,29 @@ namespace ProSek.Viewer
             {
                 Destroy(_material);
                 _material = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Attached to <c>PropCamera</c> so post-prop <c>FadeOut</c> / <c>FadeOutLerp</c> (<c>ParamType 0, 1</c>)
+    /// runs AFTER <c>CameraDecoration</c> renders on top of <c>UberPost</c>.
+    /// Enabled only on frames where <see cref="PjskPostProcess.HasPostPropFade"/> is true.
+    /// </summary>
+    [RequireComponent(typeof(Camera))]
+    public class PjskPropCameraFade : MonoBehaviour
+    {
+        public PjskPostProcess Source;
+
+        private void OnRenderImage(RenderTexture src, RenderTexture dest)
+        {
+            if (Source != null && Source.HasPostPropFade)
+            {
+                Source.BlitPostPropFade(src, dest);
+            }
+            else
+            {
+                Graphics.Blit(src, dest);
             }
         }
     }

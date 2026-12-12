@@ -49,25 +49,72 @@ namespace ProSek.Viewer
             public bool Hide;
         }
 
+        public enum ActorPartKind
+        {
+            Other = 0,
+            Face = 1,
+            Eye = 2,
+            Eyebrow = 3,
+            Eyelash = 4,
+            EyeHighlight = 5,
+            Hair = 6,
+            Body = 7,
+            Accessory = 8,
+        }
+
+        public struct ActorLightingData
+        {
+            public Color Ambient;          // rgb = ambientColor (0.5 neutral), a = intensity
+            public Color SpecularColor;    // rgb * a
+            public Color OutlineColor;     // rgb = outlineColor, a = outlineBlending
+            public bool HasPartsClip;
+            public Color PartsAmbient;     // rgb = color, a = blendMode (0 or 1)
+            public int PartsMask;          // bitmask of (1 << (int)ActorPartKind)
+            public bool HasRim;
+            public Vector3 RimDir;
+            public Color RimColor;
+            public Color ShadowRimColor;
+            public Vector4 RimFactor;      // (range, emission, edgeSmoothness, lightInfluence)
+            public float RimShadowSharpness;
+            public Vector3 DirLightForward;
+            public float DirLightYawDeg;
+            public bool UseFaceShadowLimiter;
+            public float FaceShadowLimitRange;
+        }
+
         private sealed class ActorState
         {
             public bool IsInsert;
             public int SlotIndex;
             public int CharacterInfoIndex = -1;
             public int CharacterId;
+            public float HeightMeters = 1.58f;
+            public float HeelOffset;
+            public float DefaultHeelOffset;
             public GameObject Root;
             public Animator Animator;
+            public Transform HeadTransform;
             public PlayableGraph Graph;
             public AnimationLayerMixerPlayable LayerMixer;
             public readonly List<TrackLayer> Layers = new List<TrackLayer>();
             public readonly List<OverrideWindow> Overrides = new List<OverrideWindow>();
             public Renderer[] Renderers = Array.Empty<Renderer>();
+            public ActorPartKind[] RendererParts = Array.Empty<ActorPartKind>();
             public MaterialPropertyBlock PropBlock;
         }
 
         private static readonly int ActorAmbientPropId = Shader.PropertyToID("_ActorAmbient");
+        private static readonly int ActorSpecularPropId = Shader.PropertyToID("_ActorSpecularColor");
+        private static readonly int ActorOutlinePropId = Shader.PropertyToID("_ActorOutlineColor");
         private static readonly int PartsAmbientPropId = Shader.PropertyToID("_PartsAmbientColor");
         private static readonly int InstanceRimPropId = Shader.PropertyToID("_InstanceRimColor");
+        private static readonly int ActorRimDirPropId = Shader.PropertyToID("_ActorRimDir");
+        private static readonly int ActorRimColorPropId = Shader.PropertyToID("_ActorRimColor");
+        private static readonly int ActorShadowRimColorPropId = Shader.PropertyToID("_ActorShadowRimColor");
+        private static readonly int ActorRimFactorPropId = Shader.PropertyToID("_ActorRimFactor");
+        private static readonly int ActorRimSharpnessPropId = Shader.PropertyToID("_ActorRimShadowSharpness");
+        private static readonly int HeadDotDirLightPropId = Shader.PropertyToID("_HeadDotDirectionalLightValues");
+        private static readonly int HeadPositionPropId = Shader.PropertyToID("_HeadPosition");
 
         private PjskBundleLoader _loader;
         private PjskMaster _master;
@@ -459,10 +506,19 @@ namespace ProSek.Viewer
                     key.slot,
                     Mathf.Max(1, orderedKeys.Count),
                     true,
-                    key.isInsert ? $"Dancer_{charId}_ins{key.slot}" : $"Dancer_{charId}_{key.slot}");
+                    key.isInsert ? $"Dancer_{charId}_ins{key.slot}" : $"Dancer_{charId}_{key.slot}",
+                    out float actorHeight,
+                    out float actorHeelOffset);
                 if (dancer == null)
                 {
                     continue;
+                }
+
+                Renderer[] actorRenderers = dancer.GetComponentsInChildren<Renderer>(true);
+                var actorParts = new ActorPartKind[actorRenderers.Length];
+                for (int ri = 0; ri < actorRenderers.Length; ri++)
+                {
+                    actorParts[ri] = ClassifyRendererPart(actorRenderers[ri]);
                 }
 
                 var actor = new ActorState
@@ -471,9 +527,14 @@ namespace ProSek.Viewer
                     SlotIndex = key.slot,
                     CharacterInfoIndex = charInfoIdx,
                     CharacterId = charId,
+                    HeightMeters = actorHeight,
+                    HeelOffset = actorHeelOffset,
+                    DefaultHeelOffset = (hasMvChar && mvChar.isHeelOffset) ? mvChar.defaultHeelOffset : 0f,
                     Root = dancer,
                     Animator = dancer.GetComponent<Animator>() ?? dancer.GetComponentInChildren<Animator>(),
-                    Renderers = dancer.GetComponentsInChildren<Renderer>(true),
+                    HeadTransform = FindHeadTransform(dancer.transform),
+                    Renderers = actorRenderers,
+                    RendererParts = actorParts,
                     PropBlock = new MaterialPropertyBlock(),
                 };
                 if (ovList != null)
@@ -617,6 +678,31 @@ namespace ProSek.Viewer
             bool useRealFormation = false,
             string customName = null)
         {
+            return LoadDancerModel(
+                characterId,
+                mvChar,
+                hasMvChar,
+                slot,
+                count,
+                useRealFormation,
+                customName,
+                out _,
+                out _);
+        }
+
+        private GameObject LoadDancerModel(
+            int characterId,
+            Sekai.Core.CharacterInfo mvChar,
+            bool hasMvChar,
+            int slot,
+            int count,
+            bool useRealFormation,
+            string customName,
+            out float outHeightMeters,
+            out float outHeelOffset)
+        {
+            outHeightMeters = 1.58f;
+            outHeelOffset = 0f;
             int prefabType = hasMvChar ? mvChar.prefabType : 0;
             foreach (var cand in BodyBundleCandidates(characterId, hasMvChar ? mvChar.body : null))
             {
@@ -659,10 +745,26 @@ namespace ProSek.Viewer
                     int baseCid = _master != null ? _master.ResolveBaseCharacterId(characterId) : characterId;
                     var chInfo = _master?.Characters?.FirstOrDefault(c => c.id == baseCid);
                     float heightScale = (chInfo != null && chInfo.height > 50f) ? (chInfo.height * 0.01f) : 1.58f;
+                    outHeightMeters = heightScale;
                     Transform posOffset = FindDeep(dancer.transform, "PositionOffset");
+                    Transform offsetValue = FindDeep(dancer.transform, "OffsetValue");
+                    float heelY = 0f;
+                    if (!hasMvChar || mvChar.isHeelOffset)
+                    {
+                        if (offsetValue != null)
+                        {
+                            heelY = offsetValue.localPosition.y;
+                        }
+                        else if (hasMvChar)
+                        {
+                            heelY = mvChar.defaultHeelOffset;
+                        }
+                    }
+                    outHeelOffset = heelY;
                     if (posOffset != null)
                     {
                         posOffset.localScale = Vector3.one * heightScale;
+                        posOffset.localPosition = new Vector3(0f, heelY * heightScale, 0f);
                     }
 
                     LogSkinDiagnostics(dancer, characterId);
@@ -1216,6 +1318,8 @@ namespace ProSek.Viewer
         /// Return the instantiated root <see cref="GameObject"/> for a main or <c>_insert</c> dancer slot,
         /// allowing <see cref="LivePvPlayer"/> effect tracks (<c>Character0..N</c>) to attach socket props (<c>a05</c>, etc.).
         /// </summary>
+        public IEnumerable<(bool isInsert, int slot)> ActiveActorKeys => _actorByKey.Keys;
+
         public GameObject GetActorRoot(bool isInsert, int slotIndex)
         {
             if (_actorByKey.TryGetValue((isInsert, slotIndex), out ActorState actor) && actor.Root != null)
@@ -1229,24 +1333,184 @@ namespace ProSek.Viewer
             return null;
         }
 
+        private static Transform FindHeadTransform(Transform root)
+        {
+            if (root == null) return null;
+            Transform fallbackNeck = null;
+            foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+            {
+                if (string.Equals(t.name, "Head", StringComparison.OrdinalIgnoreCase))
+                {
+                    return t;
+                }
+                if (fallbackNeck == null && string.Equals(t.name, "Neck", StringComparison.OrdinalIgnoreCase))
+                {
+                    fallbackNeck = t;
+                }
+            }
+            return fallbackNeck ?? root;
+        }
+
+        private static ActorPartKind ClassifyRendererPart(Renderer r)
+        {
+            if (r == null) return ActorPartKind.Other;
+            string rname = r.name ?? string.Empty;
+            Material m = r.sharedMaterial;
+            string mname = m != null ? (m.name ?? string.Empty) : string.Empty;
+
+            if (rname.IndexOf("ehl", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("_ehl_", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                rname.IndexOf("highlight", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ActorPartKind.EyeHighlight;
+            }
+            if (rname.IndexOf("eyebrow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("eyebrow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                rname.IndexOf("mayu", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ActorPartKind.Eyebrow;
+            }
+            if (rname.IndexOf("eyelash", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("eyelash", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ActorPartKind.Eyelash;
+            }
+            if (rname.IndexOf("eye", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("_eye_", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ActorPartKind.Eye;
+            }
+            if (rname.IndexOf("hair", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("hair", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ActorPartKind.Hair;
+            }
+            if (rname.IndexOf("acc", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("acc", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ActorPartKind.Accessory;
+            }
+            if (rname.IndexOf("face", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.StartsWith("mtl_chr_0", StringComparison.OrdinalIgnoreCase))
+            {
+                return ActorPartKind.Face;
+            }
+            if (rname.IndexOf("body", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("body", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                mname.IndexOf("costume", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return ActorPartKind.Body;
+            }
+            return ActorPartKind.Other;
+        }
+
+        public bool HasMainActorMetrics => _actors.Count > 0;
+
+        public bool TryGetMainActorMetrics(int slotIndex, out float heightMeters, out float heelOffset, out float defaultHeelOffset)
+        {
+            if (_actorByKey.TryGetValue((false, slotIndex), out ActorState actor))
+            {
+                heightMeters = actor.HeightMeters;
+                heelOffset = actor.HeelOffset;
+                defaultHeelOffset = actor.DefaultHeelOffset;
+                return true;
+            }
+            heightMeters = 1.58f;
+            heelOffset = 0f;
+            defaultHeelOffset = 0f;
+            return false;
+        }
+
         /// <summary>
-        /// Push per-character ambient/parts tint and rim light from <see cref="LivePvPlayer"/>
-        /// onto a specific main or insert actor via <see cref="MaterialPropertyBlock"/>.
+        /// Push per-character ambient, parts tint, directional rim light, and Head-vs-DirectionalLight
+        /// Face SDF vector from <see cref="LivePvPlayer"/> onto a main or insert actor via <see cref="MaterialPropertyBlock"/>.
         /// </summary>
-        public void SetActorLighting(bool isInsert, int slotIndex, Color actorAmbient, Color partsAmbient, Color rimColor)
+        public void SetActorLighting(bool isInsert, int slotIndex, in ActorLightingData data)
         {
             if (!_actorByKey.TryGetValue((isInsert, slotIndex), out ActorState actor) || actor.Root == null)
             {
                 return;
             }
+
+            // Compute _HeadDotDirectionalLightValues matching CharacterModel.SetupFaceShadowAction (VA 0x54160F0):
+            // On Project Sekai's characterv2 skeleton (Hip rotated -90 deg around Z), Head.+Y (up) points
+            // character RIGHT and Head.+Z (forward) points character FORWARD, so SetupFaceShadowAction uses
+            // normalize(-headTransform.up.xz) for sideDot and headTransform.eulerAngles.y for headYaw.
+            Vector2 negHeadRightXZ;
+            float headYaw;
+            Vector3 headWorldPos;
+            if (actor.HeadTransform != null)
+            {
+                Transform headTr = actor.HeadTransform;
+                headWorldPos = headTr.position;
+                Vector3 headUp = headTr.up;
+                negHeadRightXZ = new Vector2(-headUp.x, -headUp.z);
+                if (negHeadRightXZ.sqrMagnitude < 1e-6f)
+                {
+                    Vector3 rootRight = actor.Root.transform.right;
+                    negHeadRightXZ = new Vector2(-rootRight.x, -rootRight.z);
+                }
+                if (negHeadRightXZ.sqrMagnitude > 1e-6f)
+                {
+                    negHeadRightXZ.Normalize();
+                }
+                else
+                {
+                    negHeadRightXZ = new Vector2(-1f, 0f);
+                }
+                headYaw = Mathf.Repeat(headTr.eulerAngles.y, 360f);
+            }
+            else
+            {
+                Transform rootTr = actor.Root.transform;
+                headWorldPos = rootTr.position + new Vector3(0f, 1.4f, 0f);
+                Vector3 rootRight = rootTr.right;
+                negHeadRightXZ = new Vector2(-rootRight.x, -rootRight.z);
+                if (negHeadRightXZ.sqrMagnitude > 1e-6f) negHeadRightXZ.Normalize();
+                else negHeadRightXZ = new Vector2(-1f, 0f);
+                headYaw = Mathf.Repeat(rootTr.eulerAngles.y, 360f);
+            }
+
+            Vector2 lightFwdXZ = new Vector2(data.DirLightForward.x, data.DirLightForward.z);
+            if (lightFwdXZ.sqrMagnitude > 1e-6f)
+            {
+                lightFwdXZ.Normalize();
+            }
+            float sideDot = Vector2.Dot(negHeadRightXZ, lightFwdXZ);
+            float lightYaw = Mathf.Repeat(data.DirLightYawDeg, 360f);
+            float diff = Mathf.Abs(lightYaw - headYaw);
+            float angle01 = 1f - Mathf.Abs(diff - 180f) / 180f;
+            var headDotVec = new Vector4(
+                sideDot,
+                Mathf.Clamp01(angle01),
+                data.UseFaceShadowLimiter ? 1f : 0f,
+                Mathf.Clamp01(data.FaceShadowLimitRange));
+            var headPosVec = new Vector4(headWorldPos.x, headWorldPos.y, headWorldPos.z, 1f);
+
+            Vector4 rimDirVec = data.HasRim
+                ? new Vector4(data.RimDir.x, data.RimDir.y, data.RimDir.z, 1f)
+                : Vector4.zero;
+
             for (int i = 0; i < actor.Renderers.Length; i++)
             {
                 Renderer r = actor.Renderers[i];
                 if (r == null) continue;
+                ActorPartKind part = i < actor.RendererParts.Length ? actor.RendererParts[i] : ActorPartKind.Other;
+                bool partActive = data.HasPartsClip && ((data.PartsMask & (1 << (int)part)) != 0);
+                Color partCol = partActive ? data.PartsAmbient : Color.white;
+
                 r.GetPropertyBlock(actor.PropBlock);
-                actor.PropBlock.SetColor(ActorAmbientPropId, actorAmbient);
-                actor.PropBlock.SetColor(PartsAmbientPropId, partsAmbient);
-                actor.PropBlock.SetColor(InstanceRimPropId, rimColor);
+                actor.PropBlock.SetColor(ActorAmbientPropId, data.Ambient);
+                actor.PropBlock.SetColor(ActorSpecularPropId, data.SpecularColor);
+                actor.PropBlock.SetColor(ActorOutlinePropId, data.OutlineColor);
+                actor.PropBlock.SetColor(PartsAmbientPropId, partCol);
+                actor.PropBlock.SetVector(ActorRimDirPropId, rimDirVec);
+                actor.PropBlock.SetColor(ActorRimColorPropId, data.RimColor);
+                actor.PropBlock.SetColor(ActorShadowRimColorPropId, data.ShadowRimColor);
+                actor.PropBlock.SetVector(ActorRimFactorPropId, data.RimFactor);
+                actor.PropBlock.SetFloat(ActorRimSharpnessPropId, data.RimShadowSharpness);
+                actor.PropBlock.SetVector(HeadDotDirLightPropId, headDotVec);
+                actor.PropBlock.SetVector(HeadPositionPropId, headPosVec);
                 r.SetPropertyBlock(actor.PropBlock);
             }
         }

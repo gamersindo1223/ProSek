@@ -18,12 +18,13 @@ Shader "ProSek/StageTransparent"
         _BlendSrc ("Blend Src", Float) = 5
         _BlendDst ("Blend Dst", Float) = 10
         _VertexColor ("Use Vertex Colour", Float) = 1
+        _UseUv2 ("Mesh Has UV2 Channel", Float) = 0
     }
 
     SubShader
     {
         Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
-        Blend [_BlendSrc] [_BlendDst]
+        Blend [_BlendSrc] [_BlendDst], Zero OneMinusSrcAlpha
         ZWrite Off
         Cull [_Cull]
 
@@ -51,8 +52,10 @@ Shader "ProSek/StageTransparent"
             half _Unlit;
             half _Cutoff;
             half _VertexColor;
+            half _UseUv2;
 
             half4 _SekaiAmbientColor;
+            half _SekaiAllLightIntensity;
 
             struct appdata
             {
@@ -88,7 +91,7 @@ Shader "ProSek/StageTransparent"
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                float2 baseUv2 = dot(v.uv2, v.uv2) > 0.000001 ? v.uv2 : v.uv;
+                float2 baseUv2 = (_UseUv2 > 0.5) ? v.uv2 : v.uv;
                 o.uvLm = TRANSFORM_TEX(baseUv2, _LightMapTex);
                 o.uvCol = TRANSFORM_TEX(baseUv2, _ColorTex);
                 o.color = v.color;
@@ -110,7 +113,7 @@ Shader "ProSek/StageTransparent"
                 {
                     bool hasSekaiAmb = dot(_SekaiAmbientColor.rgb, half3(1,1,1)) > 0.001 || _SekaiAmbientColor.a > 0.001;
                     half3 ambCol = hasSekaiAmb ? _SekaiAmbientColor.rgb : half3(0.5, 0.5, 0.5);
-                    half ambInt = hasSekaiAmb ? _SekaiAmbientColor.a : 1.0;
+                    half ambInt = (hasSekaiAmb ? _SekaiAmbientColor.a : 1.0) * (_SekaiAllLightIntensity > 0.001 ? _SekaiAllLightIntensity : 1.0);
 
                     if (_HasLightMap > 0.5)
                     {

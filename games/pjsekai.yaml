@@ -278,6 +278,8 @@ codegen:
     - Sekai.Core.Live.SaturationClip
     - Sekai.Core.Live.SaturationBlurTrack
     - Sekai.Core.Live.SaturationBlurClip
+    - Sekai.Core.Live.SekaiDofTrack
+    - Sekai.Core.Live.SekaiDofClip
     - Sekai.Core.Live.FadeOutTrack
     - Sekai.Core.Live.FadeOutClip
     - Sekai.Core.Live.MeshFlareParaTrack

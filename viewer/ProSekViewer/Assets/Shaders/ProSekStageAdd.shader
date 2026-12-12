@@ -17,12 +17,14 @@ Shader "ProSek/StageAdd"
         _Cutoff ("Alpha Cutoff", Range(0,1)) = 0.0
         _VertexColor ("Use Vertex Colour", Float) = 1
         _AlphaFromLuma ("Alpha From Luma", Float) = 0
+        _UseUv2 ("Mesh Has UV2 Channel", Float) = 0
+        _BloomEmitScale ("Bloom Emit Scale", Float) = 0
     }
 
     SubShader
     {
         Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
-        Blend SrcAlpha One
+        Blend One One, One One
         ZWrite Off
         Cull Off
 
@@ -48,8 +50,12 @@ Shader "ProSek/StageAdd"
             half _Cutoff;
             half _VertexColor;
             half _AlphaFromLuma;
+            half _UseUv2;
+            half _BloomEmitScale;
 
+            half4 _SekaiAmbientColor;
             half _SekaiGlowIntensity;
+            half _SekaiAllLightIntensity;
 
             struct appdata
             {
@@ -73,17 +79,17 @@ Shader "ProSek/StageAdd"
                 v2f o;
                 o.pos = UnityObjectToClipPos(v.vertex);
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
-                float2 baseUv2 = dot(v.uv2, v.uv2) > 0.000001 ? v.uv2 : v.uv;
+                float2 baseUv2 = (_UseUv2 > 0.5) ? v.uv2 : v.uv;
                 o.uvCol = TRANSFORM_TEX(baseUv2, _ColorTex);
                 o.uvLm = TRANSFORM_TEX(baseUv2, _LightMapTex);
                 o.color = v.color;
                 return o;
             }
 
-            fixed4 frag (v2f i) : SV_Target
+            half4 frag (v2f i) : SV_Target
             {
-                fixed4 tex = tex2D(_MainTex, i.uv) * lerp(fixed4(1,1,1,1), _Color, _UseTint);
-                tex *= lerp(fixed4(1,1,1,1), i.color, _VertexColor);
+                half4 tex = tex2D(_MainTex, i.uv) * lerp(half4(1,1,1,1), _Color, _UseTint);
+                tex *= lerp(half4(1,1,1,1), i.color, _VertexColor);
 
                 if (_HasColorTex > 0.5)
                 {
@@ -91,19 +97,20 @@ Shader "ProSek/StageAdd"
                 }
                 if (_HasLightMap > 0.5)
                 {
-                    tex.rgb *= tex2D(_LightMapTex, i.uvLm).rgb * 2.0;
+                    tex.rgb *= tex2D(_LightMapTex, i.uvLm).rgb;
                 }
 
-                // In `Blend SrcAlpha One`, `dst + tex.rgb * tex.a` handles BOTH RGB-on-black
-                // sprites (tex.rgb=0 on black surround, tex.a=1) AND white+alpha radial/gradient
-                // planes (c_white_28, c_shade, cir_add_00, particles) while preserving animated _Color.a!
+                // Premultiplying `addRgb = tex.rgb * a` with `Blend One One, One One` gives exact
+                // `dst.rgb + tex.rgb * a` on RGB while accumulating `SV_Target2` bloom luminance in `.a`.
                 half a = saturate(tex.a);
 
-                half glowInt = _SekaiGlowIntensity > 0.001 ? _SekaiGlowIntensity : 1.0;
-                // Decompiled Sekai/Live/Brightness/*-Add outputs 1.0x to SV_Target0 and 0.5*_Intensity to bloom SV_Target2.
-                half bloomLift = 1.0 + max(0.0, _Intensity) * 0.25;
-                tex.rgb *= _EmissionColor.rgb * bloomLift * glowInt;
-                return fixed4(tex.rgb, a);
+                bool hasSekaiAmb = dot(_SekaiAmbientColor.rgb, half3(1,1,1)) > 0.001 || _SekaiAmbientColor.a > 0.001;
+                half glowInt = hasSekaiAmb ? _SekaiGlowIntensity : 1.0;
+                half allInt = _SekaiAllLightIntensity > 0.001 ? _SekaiAllLightIntensity : 1.0;
+                tex.rgb *= _EmissionColor.rgb * glowInt * allInt;
+                half3 addRgb = tex.rgb * a;
+                half bloomLuma = dot(max(addRgb, 0.0), half3(0.299, 0.587, 0.114)) * max(0.0, _BloomEmitScale);
+                return half4(addRgb, bloomLuma);
             }
             ENDCG
         }

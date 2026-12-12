@@ -22,7 +22,9 @@ namespace ProSek.Viewer
     /// </summary>
     public class LivePvPlayer : MonoBehaviour
     {
+        public const float DefaultMvStartTime = 6.0f;
         private const float CameraDecorationDistance = 0.15f;
+        private const int CameraPropLayer = 31;
 
         private sealed class EffectClip
         {
@@ -90,14 +92,24 @@ namespace ProSek.Viewer
         private GameObject _stageRoot;
         private readonly List<GameObject> _stageDecorations = new List<GameObject>();
         private GameObject _cameraDecoration;
+        private Renderer[] _cameraDecorationRenderers = Array.Empty<Renderer>();
+        private int _propCameraFovType;
+        private float _propCameraFixedFov = 60f;
+        private int _saturationBlurType;
         private readonly List<GameObject> _stageAccessories = new List<GameObject>();
 
         private GameObject _rigRoot;
         private Animator _rigAnimator;
         private PlayableGraph _graph;
+        private AnimationLayerMixerPlayable _cameraMixer;
         private AnimationClipPlayable _cameraPlayable;
+        private AnimationClipPlayable _cameraAdjustPlayable;
         private AnimationClip _cameraClip;
+        private AnimationClip _cameraAdjustClip;
+        private Sekai.Core.CameraAdjustment _cameraAdjustment;
         private Camera _camera;
+        private Camera _propCamera;
+        private PjskPropCameraFade _propCameraFade;
         private Transform _camParam;
         private PjskPostProcess _postProcess;
         private readonly List<Transform> _rigLeaves = new List<Transform>();
@@ -117,6 +129,7 @@ namespace ProSek.Viewer
         private readonly List<GameObject> _lightRigs = new List<GameObject>();
         private Sekai.SekaiAmbientLight _ambientLight;
         private Sekai.SekaiDirectionalLight _dirLight;
+        private Sekai.SekaiCharacterDirectionalLight _charDirLight;
         private Sekai.Core.SekaiGlobalSettings _globalSettings;
         private Sekai.Core.SekaiCharacterAmbientLight _defaultCharAmbient;
         private Sekai.Core.SekaiCharacterRimLight _defaultCharRim;
@@ -319,6 +332,11 @@ namespace ProSek.Viewer
             }
 
             Sekai.Core.MusicVideoData mvData = LoadMvData(musicId);
+            _propCameraFovType = mvData != null ? mvData.cameraInfo.propCameraFovType : 0;
+            _propCameraFixedFov = (mvData != null && mvData.cameraInfo.propCameraFixedFov >= 4f)
+                ? mvData.cameraInfo.propCameraFixedFov
+                : 60f;
+            _saturationBlurType = mvData != null ? mvData.postEffectInfo.SaturationBlurType : 0;
             int added = 0;
 
             // 1. Optional stage texture override
@@ -402,10 +420,12 @@ namespace ProSek.Viewer
                         inst.name = "CameraDecoration";
                         if (RemapShaders)
                         {
-                            PjskMaterialRemap.Apply(inst);
+                            PjskMaterialRemap.Apply(inst, character: false, cameraProp: true);
                         }
                         PrepareStage(inst);
                         _cameraDecoration = inst;
+                        _cameraDecorationRenderers = inst.GetComponentsInChildren<Renderer>(true);
+                        SetLayerRecursive(inst, CameraPropLayer);
                         _stageAccessories.Add(inst);
                         AttachCameraDecorationToCamera();
                         added++;
@@ -463,18 +483,72 @@ namespace ProSek.Viewer
             }
         }
 
+        private static void SetLayerRecursive(GameObject root, int layer)
+        {
+            if (root == null) return;
+            foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+            {
+                t.gameObject.layer = layer;
+            }
+        }
+
         private void AttachCameraDecorationToCamera()
         {
-            if (_cameraDecoration == null || _camera == null)
+            if (_camera == null)
             {
                 return;
             }
-            if (_cameraDecoration.transform.parent != _camera.transform)
+
+            bool useMainCamPostFx = _postProcess != null && _postProcess.IsCameraDecorationPostEffectEnabled;
+            bool dedicatedPropActive = _cameraDecoration != null && !useMainCamPostFx && _camera.enabled;
+
+            if (_propCamera != null)
             {
-                _cameraDecoration.transform.SetParent(_camera.transform, false);
+                float propFov = (_propCameraFovType == 1 && _propCameraFixedFov >= 4f)
+                    ? Mathf.Clamp(_propCameraFixedFov, 4f, 125f)
+                    : _camera.fieldOfView;
+                _propCamera.fieldOfView = propFov;
+                _propCamera.enabled = dedicatedPropActive;
+            }
+            if (_postProcess != null)
+            {
+                _postProcess.UseDedicatedPropCamera = dedicatedPropActive;
+            }
+            if (_propCameraFade != null)
+            {
+                _propCameraFade.enabled = dedicatedPropActive && _postProcess != null && _postProcess.HasPostPropFade;
+            }
+
+            if (_cameraDecoration == null)
+            {
+                return;
+            }
+
+            int targetLayer = useMainCamPostFx ? 0 : CameraPropLayer;
+            if (_cameraDecoration.layer != targetLayer)
+            {
+                SetLayerRecursive(_cameraDecoration, targetLayer);
+            }
+
+            Transform desiredParent = (!useMainCamPostFx && _propCamera != null)
+                ? _propCamera.transform
+                : _camera.transform;
+            if (_cameraDecoration.transform.parent != desiredParent)
+            {
+                _cameraDecoration.transform.SetParent(desiredParent, false);
             }
             _cameraDecoration.transform.localPosition = new Vector3(0f, 0f, CameraDecorationDistance);
             _cameraDecoration.transform.localRotation = Quaternion.identity;
+
+            for (int i = 0; i < _cameraDecorationRenderers.Length; i++)
+            {
+                Renderer r = _cameraDecorationRenderers[i];
+                if (r != null)
+                {
+                    r.sortingOrder = r.rendererPriority;
+                }
+            }
+
             UpdateCameraDecorationScale();
         }
 
@@ -484,10 +558,35 @@ namespace ProSek.Viewer
             {
                 return;
             }
+            bool useMainCamPostFx = _postProcess != null && _postProcess.IsCameraDecorationPostEffectEnabled;
+            float activeFov = (!useMainCamPostFx && _propCamera != null)
+                ? _propCamera.fieldOfView
+                : _camera.fieldOfView;
             // Exact formula from Sekai.CameraDecoration.LateUpdate (TypeDefIndex: 5050 in libil2cpp.so):
             // scale = tan(verticalFov * 0.5 * Deg2Rad) * Distance (0.15f)
-            float scale = Mathf.Tan(_camera.fieldOfView * 0.5f * Mathf.Deg2Rad) * CameraDecorationDistance;
+            float scale = Mathf.Tan(activeFov * 0.5f * Mathf.Deg2Rad) * CameraDecorationDistance;
             _cameraDecoration.transform.localScale = new Vector3(scale, scale, scale);
+        }
+
+        public void RenderFrameToTexture(RenderTexture target)
+        {
+            if (_camera == null || target == null)
+            {
+                return;
+            }
+            AttachCameraDecorationToCamera();
+            RenderTexture prevCamRt = _camera.targetTexture;
+            _camera.targetTexture = target;
+            _camera.Render();
+            _camera.targetTexture = prevCamRt;
+
+            if (_propCamera != null && _propCamera.enabled)
+            {
+                RenderTexture prevPropRt = _propCamera.targetTexture;
+                _propCamera.targetTexture = target;
+                _propCamera.Render();
+                _propCamera.targetTexture = prevPropRt;
+            }
         }
 
         public void UnloadStage()
@@ -496,6 +595,19 @@ namespace ProSek.Viewer
             {
                 _cameraDecoration.transform.SetParent(null, false);
                 _cameraDecoration = null;
+            }
+            _cameraDecorationRenderers = Array.Empty<Renderer>();
+            if (_propCamera != null)
+            {
+                _propCamera.enabled = false;
+            }
+            if (_propCameraFade != null)
+            {
+                _propCameraFade.enabled = false;
+            }
+            if (_postProcess != null)
+            {
+                _postProcess.UseDedicatedPropCamera = false;
             }
             _stageDecorations.Clear();
             foreach (GameObject acc in _stageAccessories)
@@ -557,6 +669,7 @@ namespace ProSek.Viewer
             _ambientClip = null;
             _ambientLight = null;
             _dirLight = null;
+            _charDirLight = null;
             _globalSettings = null;
             _defaultCharAmbient = null;
             _defaultCharRim = null;
@@ -1240,6 +1353,7 @@ namespace ProSek.Viewer
             _lightClips.Clear();
             _ambientLight = null;
             _dirLight = null;
+            _charDirLight = null;
             _globalSettings = null;
             _defaultCharAmbient = null;
             _defaultCharRim = null;
@@ -1300,9 +1414,11 @@ namespace ProSek.Viewer
 
                 Sekai.SekaiAmbientLight ambient = rig.AddComponent<Sekai.SekaiAmbientLight>();
                 Sekai.SekaiDirectionalLight dir = rig.AddComponent<Sekai.SekaiDirectionalLight>();
+                Sekai.SekaiCharacterDirectionalLight charDir = rig.AddComponent<Sekai.SekaiCharacterDirectionalLight>();
                 Sekai.Core.SekaiGlobalSettings gs = rig.AddComponent<Sekai.Core.SekaiGlobalSettings>();
                 Sekai.Core.SekaiCharacterAmbientLight charAmb = rig.AddComponent<Sekai.Core.SekaiCharacterAmbientLight>();
                 Sekai.Core.SekaiCharacterRimLight charRim = rig.AddComponent<Sekai.Core.SekaiCharacterRimLight>();
+                InitLightRigDefaults(ambient, dir, charDir, charAmb, charRim);
 
                 AnimationClipPlayable playable = AnimationClipPlayable.Create(_lightGraph, clip);
                 playable.SetApplyFootIK(false);
@@ -1323,6 +1439,7 @@ namespace ProSek.Viewer
                          clip.name.StartsWith("directional", StringComparison.OrdinalIgnoreCase))
                 {
                     _dirLight = dir;
+                    _charDirLight = charDir;
                 }
                 else if (string.Equals(tname, "GlobalSettings", StringComparison.OrdinalIgnoreCase) ||
                          clip.name.StartsWith("GlobalSettings", StringComparison.OrdinalIgnoreCase))
@@ -1365,6 +1482,7 @@ namespace ProSek.Viewer
             _lightPlayables.Clear();
             _ambientLight = null;
             _dirLight = null;
+            _charDirLight = null;
             _globalSettings = null;
             _defaultCharAmbient = null;
             _defaultCharRim = null;
@@ -1382,9 +1500,11 @@ namespace ProSek.Viewer
 
                 Sekai.SekaiAmbientLight ambient = rig.AddComponent<Sekai.SekaiAmbientLight>();
                 Sekai.SekaiDirectionalLight dir = rig.AddComponent<Sekai.SekaiDirectionalLight>();
+                Sekai.SekaiCharacterDirectionalLight charDir = rig.AddComponent<Sekai.SekaiCharacterDirectionalLight>();
                 Sekai.Core.SekaiGlobalSettings gs = rig.AddComponent<Sekai.Core.SekaiGlobalSettings>();
                 Sekai.Core.SekaiCharacterAmbientLight charAmb = rig.AddComponent<Sekai.Core.SekaiCharacterAmbientLight>();
                 Sekai.Core.SekaiCharacterRimLight charRim = rig.AddComponent<Sekai.Core.SekaiCharacterRimLight>();
+                InitLightRigDefaults(ambient, dir, charDir, charAmb, charRim);
 
                 AnimationClipPlayable playable = AnimationClipPlayable.Create(_lightGraph, clip);
                 playable.SetApplyFootIK(false);
@@ -1393,7 +1513,11 @@ namespace ProSek.Viewer
                 _lightPlayables.Add(playable);
                 _lightRigs.Add(rig);
                 if (clip == _ambientClip) _ambientLight = ambient;
-                else if (_dirLight == null && clip.name.StartsWith("directional", StringComparison.OrdinalIgnoreCase)) _dirLight = dir;
+                else if (_dirLight == null && clip.name.StartsWith("directional", StringComparison.OrdinalIgnoreCase))
+                {
+                    _dirLight = dir;
+                    _charDirLight = charDir;
+                }
                 else if (_globalSettings == null && clip.name.StartsWith("GlobalSettings", StringComparison.OrdinalIgnoreCase)) _globalSettings = gs;
                 else if (_defaultCharAmbient == null && clip.name.StartsWith("character_ambient", StringComparison.OrdinalIgnoreCase)) _defaultCharAmbient = charAmb;
                 else if (_defaultCharRim == null && (clip.name.StartsWith("character_rim", StringComparison.OrdinalIgnoreCase) || clip.name.StartsWith("rim", StringComparison.OrdinalIgnoreCase))) _defaultCharRim = charRim;
@@ -1415,14 +1539,71 @@ namespace ProSek.Viewer
             _lightGraph.Evaluate(0f);
         }
 
-        private Color EvaluatePartsAmbientTint(int slot, float time)
+        private static void InitLightRigDefaults(
+            Sekai.SekaiAmbientLight ambient,
+            Sekai.SekaiDirectionalLight dir,
+            Sekai.SekaiCharacterDirectionalLight charDir,
+            Sekai.Core.SekaiCharacterAmbientLight charAmb,
+            Sekai.Core.SekaiCharacterRimLight charRim)
         {
-            // Default (1, 1, 1, 1) -> lerp(screen, col * 1, 1) = exact identity in ProSekCharacterToon.
+            if (ambient != null)
+            {
+                ambient.ambientColor = new Color(0.5f, 0.5f, 0.5f, 1f);
+                ambient.intensity = 1f;
+                ambient.glowIntensity = 1f;
+            }
+            if (dir != null)
+            {
+                dir.shadowColor = new Color(0.88f, 0.84f, 0.90f, 1f);
+                dir.shadowThreshold = 0.5f;
+            }
+            if (charDir != null)
+            {
+                // Exact SekaiCharacterDirectionalLight..ctor (VA 0x62A079C / Reset 0x62A0870):
+                // useFaceShadowLimiter = true, fade = 1, useShadowFade = false, useHsvControl = false.
+                charDir.useFaceShadowLimiter = true;
+                charDir.faceShadowLimitRange = 1f;
+                charDir.shadowTexWeight = 1f;
+                charDir.useShadowFade = false;
+                charDir.fade = 1;
+                charDir.shadowWidth = 0f;
+                charDir.useHsvControl = false;
+                charDir.hue = 0f;
+                charDir.saturation = 0.5f;
+                charDir.value = 0.5f;
+                charDir.contrast = 0.5f;
+            }
+            if (charAmb != null)
+            {
+                charAmb.ambientColor = new Color(0.5f, 0.5f, 0.5f, 1f);
+                charAmb.intensity = 1f;
+                charAmb.specularColor = new Color(1f, 1f, 1f, 0f);
+                charAmb.outlineColor = Color.black;
+                charAmb.outlineBlending = 0f;
+            }
+            if (charRim != null)
+            {
+                charRim.rimColor = new Color(1f, 1f, 1f, 0f);
+                charRim.range = 5f;
+                charRim.edgeSmoothness = 0.2f;
+                charRim.emission = 1f;
+                charRim.directionMode = 0;
+                charRim.rimDirectionVector = Vector3.zero;
+                charRim.lightInfluence = 0.5f;
+                charRim.isUseShadowColor = false;
+                charRim.shadowRimColor = new Color(1f, 1f, 1f, 0f);
+                charRim.shadowSharpness = 0.5f;
+            }
+        }
+
+        private bool EvaluatePartsAmbientClip(int slot, float time, out Color partsColor, out int partsMask)
+        {
+            partsColor = Color.white;
+            partsMask = 0;
             if (!_partsAmbientBySlot.TryGetValue(slot, out List<TimedPartsAmbientClip> list))
             {
-                return Color.white;
+                return false;
             }
-            Color activeCol = new Color(0.5f, 0.5f, 0.5f, 0f);
             float bestW = 0f;
             for (int i = 0; i < list.Count; i++)
             {
@@ -1433,14 +1614,42 @@ namespace ProSek.Viewer
                 {
                     Color col = c.Asset.color.Evaluate(c.NormalizedTime(time));
                     float mode = Mathf.Clamp01(c.Asset.blendMode);
-                    // Blend from neutral (0.5 for mode 0, 1.0 for mode 1) by clip weight w
                     Color neutral = mode > 0.5f ? Color.white : new Color(0.5f, 0.5f, 0.5f, 1f);
                     Color blended = Color.Lerp(neutral, col, w);
-                    activeCol = new Color(blended.r, blended.g, blended.b, mode);
+                    partsColor = new Color(blended.r, blended.g, blended.b, mode);
+
+                    int mask = 0;
+                    if (c.Asset.other) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Other;
+                    if (c.Asset.face) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Face;
+                    if (c.Asset.eye) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Eye;
+                    if (c.Asset.eyebrow) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Eyebrow;
+                    if (c.Asset.eyelash) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Eyelash;
+                    if (c.Asset.eyehighlight) mask |= 1 << (int)CharacterPlayer.ActorPartKind.EyeHighlight;
+                    if (c.Asset.hair) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Hair;
+                    if (c.Asset.body) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Body;
+                    if (c.Asset.acc) mask |= 1 << (int)CharacterPlayer.ActorPartKind.Accessory;
+                    partsMask = mask;
                     bestW = w;
                 }
             }
-            return bestW > 0.001f ? activeCol : Color.white;
+            return bestW > 0.001f;
+        }
+
+        private Vector3 EvaluateRimDirection(Sekai.Core.SekaiCharacterRimLight src)
+        {
+            if (src == null) return Vector3.forward;
+            // Exact SekaiCharacterRimLight.GetRimLightDirection (VA 0x540B45C):
+            // directionMode == 0: transform.forward; directionMode == 1: camera.transform.localToWorldMatrix.MultiplyVector(-rimDirectionVector)
+            Vector3 dir;
+            if (src.directionMode == 1 && _camera != null)
+            {
+                dir = _camera.transform.localToWorldMatrix.MultiplyVector(-src.rimDirectionVector);
+            }
+            else
+            {
+                dir = src.transform.forward;
+            }
+            return dir.sqrMagnitude > 1e-6f ? dir.normalized : Vector3.forward;
         }
 
         private static Color ComputeCharacterAmbient(Sekai.Core.SekaiCharacterAmbientLight src)
@@ -1468,10 +1677,11 @@ namespace ProSek.Viewer
             }
             ApplyLightTime(time);
 
-            // 1. SekaiGlobalSettings linear distance fog
+            // 1. SekaiGlobalSettings linear distance fog (Toon-v3 scales fog by _SekaiFogColor.a * intensity)
             if (_globalSettings != null)
             {
-                bool enableFog = _globalSettings.intensity > 0.01f && _globalSettings.fogEnd > _globalSettings.fogStart + 0.1f;
+                float fogAlpha = Mathf.Clamp01(_globalSettings.intensity) * Mathf.Clamp01(_globalSettings.fogColor.a);
+                bool enableFog = fogAlpha > 0.005f && _globalSettings.fogEnd > _globalSettings.fogStart + 0.1f;
                 RenderSettings.fog = enableFog;
                 if (enableFog)
                 {
@@ -1479,11 +1689,15 @@ namespace ProSek.Viewer
                     Color fc = _globalSettings.fogColor;
                     fc.a = 1f;
                     RenderSettings.fogColor = fc;
-                    RenderSettings.fogStartDistance = Mathf.Max(0f, _globalSettings.fogStart);
-                    RenderSettings.fogEndDistance = Mathf.Max(RenderSettings.fogStartDistance + 0.5f, _globalSettings.fogEnd);
+                    float baseStart = Mathf.Max(0f, _globalSettings.fogStart);
+                    float baseSpan = Mathf.Max(0.5f, _globalSettings.fogEnd - baseStart);
+                    RenderSettings.fogStartDistance = baseStart;
+                    RenderSettings.fogEndDistance = baseStart + baseSpan / Mathf.Max(0.05f, fogAlpha);
                     if (_camera != null)
                     {
-                        _camera.backgroundColor = Color.Lerp(new Color(0.03f, 0.03f, 0.05f, 1f), fc, Mathf.Clamp01(_globalSettings.intensity));
+                        Color bgFog = Color.Lerp(new Color(0.03f, 0.03f, 0.05f, 0f), fc, fogAlpha);
+                        bgFog.a = 0f;
+                        _camera.backgroundColor = bgFog;
                     }
                 }
             }
@@ -1492,8 +1706,8 @@ namespace ProSek.Viewer
             if (_ambientLight != null)
             {
                 Color colour = _ambientLight.ambientColor;
-                float intensity = Mathf.Clamp(_ambientLight.intensity, 0f, 1.5f);
-                float glow = _ambientLight.glowIntensity > 0.001f ? Mathf.Clamp(_ambientLight.glowIntensity, 0f, 1.5f) : 1f;
+                float intensity = Mathf.Clamp(_ambientLight.intensity, 0f, 2f);
+                float glow = Mathf.Clamp(_ambientLight.glowIntensity, 0f, 2f);
                 PjskMaterialRemap.SetStageAmbient(colour, intensity, glow);
 
                 if (_lightLogAt < 0f || Mathf.Abs(time - _lightLogAt) > 15f)
@@ -1503,7 +1717,7 @@ namespace ProSek.Viewer
                 }
             }
 
-            // 3. Global fallback character ambient / rim / shadow
+            // 3. Global fallback character ambient / rim + authoritative SekaiDirectionalLight (VA 0x62A089C)
             if (_defaultCharAmbient != null)
             {
                 PjskMaterialRemap.CharAmbientColor = ComputeCharacterAmbient(_defaultCharAmbient);
@@ -1518,14 +1732,58 @@ namespace ProSek.Viewer
                 PjskMaterialRemap.CharRimColor = ComputeCharacterRim(_defaultCharRim);
             }
 
+            Vector3 dirFwd = new Vector3(0.35f, 0.25f, -0.90f).normalized;
+            float dirYaw = 150f;
+            bool useFaceLimiter = false;
+            float faceLimitRange = 1f;
             if (_dirLight != null)
             {
+                dirFwd = _dirLight.transform.forward;
+                if (dirFwd.sqrMagnitude > 1e-6f) dirFwd.Normalize();
+                dirYaw = _dirLight.transform.eulerAngles.y;
+
+                Shader.SetGlobalVector("_SekaiDirectionalLight", new Vector4(dirFwd.x, dirFwd.y, dirFwd.z, 0f));
                 Color sh = _dirLight.shadowColor;
-                if (sh.maxColorComponent > 0.03f)
+                sh.a = 1f;
+                Shader.SetGlobalColor("_SekaiShadowColor", sh);
+                PjskMaterialRemap.CharShadowTint = sh;
+                Shader.SetGlobalFloat("_SekaiShadowThreshold", Mathf.Clamp01(_dirLight.shadowThreshold));
+            }
+            if (_charDirLight != null)
+            {
+                useFaceLimiter = _charDirLight.useFaceShadowLimiter;
+                faceLimitRange = Mathf.Clamp01(_charDirLight.faceShadowLimitRange);
+                float shadowWidth = _charDirLight.useShadowFade ? Mathf.Clamp01(_charDirLight.shadowWidth) : 0f;
+                float fadeMode = _charDirLight.fade;
+                Shader.SetGlobalVector("_SekaiCharacterShadowParams", new Vector4(
+                    1f,
+                    Mathf.Clamp01(_charDirLight.shadowTexWeight),
+                    shadowWidth,
+                    fadeMode));
+
+                if (_charDirLight.useHsvControl)
                 {
-                    sh.a = 1f;
-                    PjskMaterialRemap.CharShadowTint = sh;
+                    float hueRad = _charDirLight.hue * Mathf.PI * 2f;
+                    Shader.SetGlobalVector("_SekaiCharacterHsvcParams", new Vector4(
+                        1f,
+                        Mathf.Sin(hueRad),
+                        Mathf.Cos(hueRad),
+                        _charDirLight.saturation * 2f));
+                    Shader.SetGlobalVector("_SekaiCharacterVcParams", new Vector4(
+                        _charDirLight.value * 2f - 1f,
+                        _charDirLight.contrast * 2f,
+                        0f,
+                        0f));
                 }
+                else
+                {
+                    Shader.SetGlobalVector("_SekaiCharacterHsvcParams", Vector4.zero);
+                }
+            }
+            else
+            {
+                Shader.SetGlobalVector("_SekaiCharacterShadowParams", Vector4.zero);
+                Shader.SetGlobalVector("_SekaiCharacterHsvcParams", Vector4.zero);
             }
 
             // 4. Push per-actor lighting (main & insert slots) to CharacterPlayer via MaterialPropertyBlock
@@ -1538,9 +1796,10 @@ namespace ProSek.Viewer
                     break;
                 }
             }
-            if (charPlayer != null && (_actorAmbients.Count > 0 || _actorRims.Count > 0 || _partsAmbientBySlot.Count > 0))
+            if (charPlayer != null)
             {
-                var keys = new HashSet<(bool isInsert, int slot)>(_actorAmbients.Keys);
+                var keys = new HashSet<(bool isInsert, int slot)>(charPlayer.ActiveActorKeys);
+                foreach (var k in _actorAmbients.Keys) keys.Add(k);
                 foreach (var k in _actorRims.Keys) keys.Add(k);
                 foreach (int pSlot in _partsAmbientBySlot.Keys) keys.Add((false, pSlot));
 
@@ -1549,10 +1808,53 @@ namespace ProSek.Viewer
                     _actorAmbients.TryGetValue(key, out Sekai.Core.SekaiCharacterAmbientLight ambComp);
                     _actorRims.TryGetValue(key, out Sekai.Core.SekaiCharacterRimLight rimComp);
 
-                    Color actorAmb = ComputeCharacterAmbient(ambComp ?? _defaultCharAmbient);
-                    Color partsAmb = !key.isInsert ? EvaluatePartsAmbientTint(key.slot, time) : Color.white;
-                    Color actorRim = ComputeCharacterRim(rimComp ?? _defaultCharRim);
-                    charPlayer.SetActorLighting(key.isInsert, key.slot, actorAmb, partsAmb, actorRim);
+                    Sekai.Core.SekaiCharacterAmbientLight effAmb = ambComp ?? _defaultCharAmbient;
+                    Sekai.Core.SekaiCharacterRimLight effRim = rimComp ?? _defaultCharRim;
+
+                    Color partsCol = Color.white;
+                    int partsMask = 0;
+                    bool hasParts = EvaluatePartsAmbientClip(key.slot, time, out partsCol, out partsMask);
+                    if (!hasParts)
+                    {
+                        partsCol = Color.white;
+                        partsMask = 0;
+                    }
+
+                    Color specCol = Color.clear;
+                    Color outCol = Color.clear;
+                    if (effAmb != null)
+                    {
+                        Color sc = effAmb.specularColor;
+                        specCol = new Color(sc.r * sc.a, sc.g * sc.a, sc.b * sc.a, 1f);
+                        outCol = new Color(effAmb.outlineColor.r, effAmb.outlineColor.g, effAmb.outlineColor.b, Mathf.Clamp01(effAmb.outlineBlending));
+                    }
+
+                    var data = new CharacterPlayer.ActorLightingData
+                    {
+                        Ambient = ComputeCharacterAmbient(effAmb),
+                        SpecularColor = specCol,
+                        OutlineColor = outCol,
+                        HasPartsClip = hasParts,
+                        PartsAmbient = partsCol,
+                        PartsMask = partsMask,
+                        HasRim = effRim != null,
+                        RimDir = EvaluateRimDirection(effRim),
+                        RimColor = effRim != null ? effRim.rimColor : Color.clear,
+                        ShadowRimColor = effRim != null ? (effRim.isUseShadowColor ? effRim.shadowRimColor : effRim.rimColor) : Color.clear,
+                        RimFactor = effRim != null
+                            ? new Vector4(
+                                Mathf.Clamp(effRim.range, 0f, 10f),
+                                Mathf.Max(0f, effRim.emission),
+                                Mathf.Max(0.001f, effRim.edgeSmoothness),
+                                Mathf.Clamp01(effRim.lightInfluence))
+                            : new Vector4(5f, 1f, 0.2f, 0.5f),
+                        RimShadowSharpness = effRim != null ? Mathf.Clamp01(effRim.shadowSharpness) : 0.5f,
+                        DirLightForward = dirFwd,
+                        DirLightYawDeg = dirYaw,
+                        UseFaceShadowLimiter = useFaceLimiter,
+                        FaceShadowLimitRange = faceLimitRange,
+                    };
+                    charPlayer.SetActorLighting(key.isInsert, key.slot, in data);
                 }
             }
         }
@@ -1577,6 +1879,8 @@ namespace ProSek.Viewer
             _rigAnimator = _rigRoot.AddComponent<Animator>();
             _rigAnimator.applyRootMotion = false;
             _rigAnimator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            _cameraAdjustment = _rigRoot.AddComponent<Sekai.Core.CameraAdjustment>();
+            ResetCameraAdjustmentDefaults();
 
             _rigLeaves.Clear();
             _camParam = null;
@@ -1606,8 +1910,32 @@ namespace ProSek.Viewer
             _camera = cameraGo.AddComponent<Camera>();
             _camera.nearClipPlane = 0.05f;
             _camera.farClipPlane = 500f;
+            _camera.depth = 0f;
+            _camera.cullingMask = ~(1 << CameraPropLayer);
+            _camera.allowHDR = true;
+            _camera.allowMSAA = false;
+            _camera.depthTextureMode |= DepthTextureMode.Depth;
+            _camera.clearFlags = CameraClearFlags.SolidColor;
+            _camera.backgroundColor = new Color(0.03f, 0.03f, 0.05f, 0f);
             cameraGo.tag = "MainCamera";
             _postProcess = cameraGo.AddComponent<PjskPostProcess>();
+
+            GameObject propCamGo = new GameObject("PropCamera");
+            propCamGo.transform.SetParent(cameraGo.transform, false);
+            propCamGo.transform.localPosition = Vector3.zero;
+            propCamGo.transform.localRotation = Quaternion.identity;
+            _propCamera = propCamGo.AddComponent<Camera>();
+            _propCamera.clearFlags = CameraClearFlags.Depth;
+            _propCamera.cullingMask = 1 << CameraPropLayer;
+            _propCamera.nearClipPlane = 0.05f;
+            _propCamera.farClipPlane = 15f;
+            _propCamera.depth = 1f;
+            _propCamera.allowHDR = false;
+            _propCamera.allowMSAA = false;
+            _propCamera.enabled = false;
+            _propCameraFade = propCamGo.AddComponent<PjskPropCameraFade>();
+            _propCameraFade.Source = _postProcess;
+            _propCameraFade.enabled = false;
 
             AttachCameraDecorationToCamera();
         }
@@ -1718,15 +2046,42 @@ namespace ProSek.Viewer
                             Debug.LogWarning($"[ProSek] flare textures '{flareBundleName}' load warning: {fe.Message}");
                         }
                     }
+                    Sekai.Core.MusicVideoData camMvData = LoadMvData(musicId);
+                    if (camMvData != null)
+                    {
+                        _saturationBlurType = camMvData.postEffectInfo.SaturationBlurType;
+                    }
+                    _postProcess.SaturationBlurMode = _saturationBlurType;
                     _postProcess.LoadFromTimeline(bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault(), flareTextures);
                 }
+
+                _cameraAdjustClip = bundle.LoadAllAssets<AnimationClip>()
+                    .FirstOrDefault(c => c.name == $"camera_adjustment_{musicId:0000}")
+                    ?? bundle.LoadAllAssets<AnimationClip>()
+                        .FirstOrDefault(c => c.name.StartsWith("camera_adjustment", StringComparison.Ordinal));
+                ResetCameraAdjustmentDefaults();
 
                 _graph = PlayableGraph.Create("ProSekCamera");
                 _graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
                 _cameraPlayable = AnimationClipPlayable.Create(_graph, _cameraClip);
                 _cameraPlayable.SetApplyFootIK(false);
                 _cameraPlayable.SetApplyPlayableIK(false);
-                AnimationPlayableOutput.Create(_graph, "rig", _rigAnimator).SetSourcePlayable(_cameraPlayable);
+                if (_cameraAdjustClip != null)
+                {
+                    _cameraAdjustPlayable = AnimationClipPlayable.Create(_graph, _cameraAdjustClip);
+                    _cameraAdjustPlayable.SetApplyFootIK(false);
+                    _cameraAdjustPlayable.SetApplyPlayableIK(false);
+                    _cameraMixer = AnimationLayerMixerPlayable.Create(_graph, 2);
+                    _graph.Connect(_cameraPlayable, 0, _cameraMixer, 0);
+                    _graph.Connect(_cameraAdjustPlayable, 0, _cameraMixer, 1);
+                    _cameraMixer.SetInputWeight(0, 1f);
+                    _cameraMixer.SetInputWeight(1, 1f);
+                    AnimationPlayableOutput.Create(_graph, "rig", _rigAnimator).SetSourcePlayable(_cameraMixer);
+                }
+                else
+                {
+                    AnimationPlayableOutput.Create(_graph, "rig", _rigAnimator).SetSourcePlayable(_cameraPlayable);
+                }
                 _graph.Play();
 
                 AttachCameraDecorationToCamera();
@@ -1751,11 +2106,24 @@ namespace ProSek.Viewer
                 _graph.Destroy();
             }
             _cameraClip = null;
+            _cameraAdjustClip = null;
+            if (_rigRoot != null)
+            {
+                _rigRoot.transform.localPosition = Vector3.zero;
+            }
             CameraTime = 0.0;
             IsLoaded = false;
             if (_camera != null)
             {
                 _camera.enabled = false;
+            }
+            if (_propCamera != null)
+            {
+                _propCamera.enabled = false;
+            }
+            if (_propCameraFade != null)
+            {
+                _propCameraFade.enabled = false;
             }
             NotifyTransport();
         }
@@ -1766,8 +2134,16 @@ namespace ProSek.Viewer
             {
                 return;
             }
+            if (_rigRoot != null)
+            {
+                _rigRoot.transform.localPosition = Vector3.zero;
+            }
             CameraTime = Mathf.Clamp(time, 0f, _cameraClip.length);
             _cameraPlayable.SetTime(CameraTime);
+            if (_cameraAdjustClip != null && _cameraAdjustPlayable.IsValid())
+            {
+                _cameraAdjustPlayable.SetTime(Mathf.Clamp(time, 0f, _cameraAdjustClip.length));
+            }
             _graph.Evaluate(0f);
 
             if (_camParam != null)
@@ -1789,6 +2165,10 @@ namespace ProSek.Viewer
 
             if (_postProcess != null)
             {
+                if (_camParam != null && _camParam.localScale.x > 0.05f)
+                {
+                    _postProcess.FocusDistance = _camParam.localScale.x;
+                }
                 _postProcess.Sample((float)CameraTime);
             }
 
@@ -1799,7 +2179,63 @@ namespace ProSek.Viewer
             {
                 _sinks[i].Sample(t);
             }
+            ApplyCameraAdjustment();
             SampleLights(t);
+            AttachCameraDecorationToCamera();
+        }
+
+        private void ResetCameraAdjustmentDefaults()
+        {
+            if (_cameraAdjustment == null) return;
+            _cameraAdjustment.enabled = true;
+            _cameraAdjustment.defaultHeight = 1.6f;
+            _cameraAdjustment.secondDefaultHeight = 1.6f;
+            _cameraAdjustment.target = -1;
+            _cameraAdjustment.secondTarget = -1;
+            _cameraAdjustment.targetLerp = 0f;
+        }
+
+        private void ApplyCameraAdjustment()
+        {
+            if (_rigRoot == null || _cameraAdjustment == null || !_cameraAdjustment.enabled || _cameraAdjustClip == null)
+            {
+                if (_rigRoot != null) _rigRoot.transform.localPosition = Vector3.zero;
+                return;
+            }
+            CharacterPlayer charPlayer = null;
+            for (int i = 0; i < _sinks.Count; i++)
+            {
+                if (_sinks[i] is CharacterPlayer cp)
+                {
+                    charPlayer = cp;
+                    break;
+                }
+            }
+            if (charPlayer == null || !charPlayer.HasMainActorMetrics)
+            {
+                _rigRoot.transform.localPosition = Vector3.zero;
+                return;
+            }
+            float off0 = EvalCameraHeightOffset(_cameraAdjustment, _cameraAdjustment.target, false, charPlayer);
+            float off1 = EvalCameraHeightOffset(_cameraAdjustment, _cameraAdjustment.secondTarget, true, charPlayer);
+            float yOff = Mathf.Lerp(off0, off1, Mathf.Clamp01(_cameraAdjustment.targetLerp));
+            _rigRoot.transform.localPosition = new Vector3(0f, yOff, 0f);
+        }
+
+        private static float EvalCameraHeightOffset(
+            Sekai.Core.CameraAdjustment adj,
+            int targetSlot,
+            bool isSecond,
+            CharacterPlayer cp)
+        {
+            if (targetSlot < 0 || !cp.TryGetMainActorMetrics(targetSlot, out float h, out float heelOff, out float defHeelOff))
+            {
+                return 0f;
+            }
+            float defH = (isSecond && adj.secondDefaultHeight != 0f) ? adj.secondDefaultHeight : adj.defaultHeight;
+            if (defH <= 0.01f) return 0f;
+            const float AdjustmentHeight = 0.883f; // CameraAdjustment.ADJUSTMENT_HEIGHT (VA 0x541117C)
+            return h * (AdjustmentHeight + heelOff) - defH * (AdjustmentHeight + defHeelOff);
         }
 
         public void Play()
@@ -1859,7 +2295,9 @@ namespace ProSek.Viewer
                 wrapped = true;
                 if (Loop)
                 {
-                    next = _cameraClip.length > 0f ? next % _cameraClip.length : 0.0;
+                    next = _cameraClip.length > DefaultMvStartTime + 2f
+                        ? DefaultMvStartTime
+                        : (_cameraClip.length > 0f ? next % _cameraClip.length : 0.0);
                 }
                 else
                 {

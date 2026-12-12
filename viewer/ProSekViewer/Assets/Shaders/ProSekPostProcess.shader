@@ -1,17 +1,21 @@
 Shader "ProSek/PostProcess"
 {
     // Exact Gamma-space camera post-processing shader matching decompiled
-    // `Hidden/Sekai/V2/UberPost`:
-    //   1. Bloom (emissive prefilter + 2-pass Gaussian blur, add or screen blend)
-    //   2. LightOverlay (aspect-scaled -1..+1 directional Photoshop Overlay, 0.5 = identity)
-    //   3. SaturationBlur (soft square-screen diffusion) + Rec.601 Saturation
-    //   4. 16x16x16 3D LUT (_FrontLut, whole or directional split, AFTER LightOverlay!)
-    //   5. FadeOutBeforeProp / FadeOutBeforePropLerp (-1 = black, 0 = neutral, +1 = white)
-    //   6. URP Vignette (exponent = 1 / (smoothness * 5))
+    // `Hidden/Sekai/V2/SekaiDepthOfField`, `BloomExtension` (`Hidden/SekaiRP/PostEffect/BloomLegacy`),
+    // and `Hidden/Sekai/V2/UberPost`:
+    //   1. Multi-octave SV_Target2 Emissive Bloom (6-octave 6-tap Gaussian pyramid, add or screen blend)
+    //   2. SekaiDepthOfField (CamParam.localScale.x focusDistance + aperture/focalLength/disableForeBokeh)
+    //   3. LightOverlay (aspect-scaled -1..+1 directional Photoshop Overlay, 0.5 = identity)
+    //   4. SaturationBlur (V1 square-screen max diffusion / V2 lerp from blurred _SatTex) + Rec.601 Saturation
+    //   5. 16x16x16 3D LUT (_FrontLut, whole or directional split, AFTER LightOverlay & Saturation)
+    //   6. FadeOutBeforeProp / FadeOutBeforePropLerp (-1 = black, 0 = neutral, +1 = white)
+    //   7. URP Vignette (exponent = 1 / (smoothness * 5))
+    //   8. Post-CameraDecoration FadeOut / FadeOutLerp
     Properties
     {
         _MainTex ("Source", 2D) = "white" {}
         _BloomTex ("Bloom", 2D) = "black" {}
+        _SatTex ("Saturation Blur", 2D) = "black" {}
         _LutTex ("3D LUT", 3D) = "" {}
     }
 
@@ -20,10 +24,26 @@ Shader "ProSek/PostProcess"
 
     sampler2D _MainTex;
     float4 _MainTex_TexelSize;
-    sampler2D _BloomTex;
+    UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
 
-    // Bloom: x = threshold, y = intensity, z = scatter, w = screenBlend (0 add, 1 screen)
+    sampler2D _BloomTex;
+    sampler2D _BloomMip0;
+    sampler2D _BloomMip1;
+    sampler2D _BloomMip2;
+    sampler2D _BloomMip3;
+    sampler2D _BloomMip4;
+    sampler2D _BloomMip5;
+    float4 _BloomWeights0; // octaves 0, 1, 2, 3
+    float4 _BloomWeights1; // octaves 4, 5
+
+    // Bloom: x = unused, y = intensity, z = scatter, w = screenBlend (0 add, 1 screen)
     float4 _BloomParams;
+
+    // SekaiDepthOfField: x = focusDistance (m), y = cocScale, z = disableForeBokeh (1 or 0)
+    float4 _DofParams;
+    float4 _DofBlurOffset; // xy = step uv
+    sampler2D _DofBgTex;
+    sampler2D _DofFgTex;
 
     // 3D LUT: x = useLut, y = lutSize (16), z = isWholeLut, w = blendWeight
     float4 _LutParams;
@@ -37,13 +57,18 @@ Shader "ProSek/PostProcess"
     half _UseLightOverlay;
 
     // SaturationBlur, Saturation, Vignette, FadeOut
+    sampler2D _SatTex;
+    half _SatBlurSat;
     half _SatAlpha;
+    half _SatBlurMode; // 0 = V1 (square-screen max), 1 = V2 (lerp)
     half _Saturation;
     half4 _VignetteColor;
     float4 _VignetteParams; // x = centerX, y = centerY, z = intensity, w = smoothness
     half _VignetteRoundness;
     half _FadeOutAdd;
     half _FadeOutLerp;
+    half _PostFadeAdd;
+    half _PostFadeLerp;
 
     struct v2f_pp
     {
@@ -71,54 +96,172 @@ Shader "ProSek/PostProcess"
         return res;
     }
 
-    fixed4 frag_prefilter(v2f_pp i) : SV_Target
+    half3 ExtractBloomSample(float2 uv)
     {
-        float2 d = _MainTex_TexelSize.xy;
-        half3 c0 = tex2D(_MainTex, i.uv + float2(-d.x, -d.y)).rgb;
-        half3 c1 = tex2D(_MainTex, i.uv + float2( d.x, -d.y)).rgb;
-        half3 c2 = tex2D(_MainTex, i.uv + float2(-d.x,  d.y)).rgb;
-        half3 c3 = tex2D(_MainTex, i.uv + float2( d.x,  d.y)).rgb;
-        half3 c = (c0 + c1 + c2 + c3) * 0.25;
-        half br = max(c.r, max(c.g, c.b));
-        half knee = 0.12;
-        half soft = clamp(br - _BloomParams.x + knee, 0.0, 2.0 * knee);
-        soft = (soft * soft) / (4.0 * knee + 0.0001);
-        half contrib = max(soft, br - _BloomParams.x) / max(br, 0.0001);
-        return fixed4(c * saturate(contrib), 1.0);
+        half4 s = tex2D(_MainTex, uv);
+        half3 rgb = max(s.rgb, 0.0);
+        half bloomLuma = max(0.0, s.a);
+        half rgbLuma = dot(rgb, half3(0.299, 0.587, 0.114));
+        return (rgbLuma > 0.005)
+            ? (rgb * (bloomLuma / max(0.02, rgbLuma)))
+            : half3(bloomLuma, bloomLuma, bloomLuma);
     }
 
-    half3 Blur9(float2 uv, float2 stepUv)
+    // Pass 0: Extract SV_Target2 colored emissive bloom encoded in src.a (thin-rim-preserving 1/2 downsample)
+    half4 frag_bloom_extract(v2f_pp i) : SV_Target
     {
-        half3 sum = tex2D(_MainTex, uv).rgb * 0.227027;
-        sum += tex2D(_MainTex, uv + stepUv * 1.384615).rgb * 0.316216;
-        sum += tex2D(_MainTex, uv - stepUv * 1.384615).rgb * 0.316216;
-        sum += tex2D(_MainTex, uv + stepUv * 3.230769).rgb * 0.070270;
-        sum += tex2D(_MainTex, uv - stepUv * 3.230769).rgb * 0.070270;
+        float2 d = _MainTex_TexelSize.xy * 0.5;
+        half3 c0 = ExtractBloomSample(i.uv + float2(-d.x, -d.y));
+        half3 c1 = ExtractBloomSample(i.uv + float2( d.x, -d.y));
+        half3 c2 = ExtractBloomSample(i.uv + float2(-d.x,  d.y));
+        half3 c3 = ExtractBloomSample(i.uv + float2( d.x,  d.y));
+        half3 cAvg = (c0 + c1 + c2 + c3) * 0.25;
+        half3 cMax = max(max(c0, c1), max(c2, c3));
+        return half4(lerp(cAvg, cMax, 0.5), 0.0);
+    }
+
+    // Exact 6-tap Gaussian from Hidden/SekaiRP/PostEffect/BloomLegacy lines 149-165:
+    // offsets = (0.65, 2.43, 4.37), weights = (0.204, 0.198, 0.098)
+    half3 BloomBlur6(float2 uv, float2 axisStep)
+    {
+        half3 sum = (tex2D(_MainTex, uv + axisStep * 0.65).rgb + tex2D(_MainTex, uv - axisStep * 0.65).rgb) * 0.204;
+        sum += (tex2D(_MainTex, uv + axisStep * 2.43).rgb + tex2D(_MainTex, uv - axisStep * 2.43).rgb) * 0.198;
+        sum += (tex2D(_MainTex, uv + axisStep * 4.37).rgb + tex2D(_MainTex, uv - axisStep * 4.37).rgb) * 0.098;
         return sum;
     }
 
-    fixed4 frag_blur_h(v2f_pp i) : SV_Target
+    // Pass 1: Horizontal 6-tap Bloom Gaussian
+    half4 frag_blur_h(v2f_pp i) : SV_Target
     {
-        float2 stepUv = float2(_MainTex_TexelSize.x * _BloomParams.z, 0.0);
-        return fixed4(Blur9(i.uv, stepUv), 1.0);
+        return half4(BloomBlur6(i.uv, float2(_MainTex_TexelSize.x, 0.0)), 1.0);
     }
 
-    fixed4 frag_blur_v(v2f_pp i) : SV_Target
+    // Pass 2: Vertical 6-tap Bloom Gaussian
+    half4 frag_blur_v(v2f_pp i) : SV_Target
     {
-        float2 stepUv = float2(0.0, _MainTex_TexelSize.y * _BloomParams.z);
-        return fixed4(Blur9(i.uv, stepUv), 1.0);
+        return half4(BloomBlur6(i.uv, float2(0.0, _MainTex_TexelSize.y)), 1.0);
     }
 
-    fixed4 frag_composite(v2f_pp i) : SV_Target
+    // Pass 3: Combine 6 Bloom octaves weighted by normalized pow(scatter, k) * intensity * 20
+    half4 frag_bloom_combine(v2f_pp i) : SV_Target
+    {
+        half3 b = tex2D(_BloomMip0, i.uv).rgb * _BloomWeights0.x;
+        b += tex2D(_BloomMip1, i.uv).rgb * _BloomWeights0.y;
+        b += tex2D(_BloomMip2, i.uv).rgb * _BloomWeights0.z;
+        b += tex2D(_BloomMip3, i.uv).rgb * _BloomWeights0.w;
+        b += tex2D(_BloomMip4, i.uv).rgb * _BloomWeights1.x;
+        b += tex2D(_BloomMip5, i.uv).rgb * _BloomWeights1.y;
+        return half4(max(b, 0.0), 1.0);
+    }
+
+    // Pass 4: SekaiDepthOfField PROG 0 + Toon-v3 CoC packing (rgb = scene color, a = 0.5 + 0.5 * coc)
+    half4 frag_dof_coc_pack(v2f_pp i) : SV_Target
     {
         half3 col = tex2D(_MainTex, i.uv).rgb;
+        float2 depthUv = i.uv;
+        #if UNITY_UV_STARTS_AT_TOP
+        if (_MainTex_TexelSize.y < 0.0)
+        {
+            depthUv.y = 1.0 - depthUv.y;
+        }
+        #endif
+        float rawDepth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv);
+        float eyeDepth = LinearEyeDepth(rawDepth);
+        float coc = ((eyeDepth - _DofParams.x) / max(eyeDepth, 0.05)) * _DofParams.y;
+        if (_DofParams.z > 0.5)
+        {
+            coc = max(0.0, coc);
+        }
+        half enc = saturate(coc * 0.5 + 0.5);
+        return half4(col, enc);
+    }
+
+    // Pass 5: SekaiDepthOfField background blur (prevents sharp foreground bleed into blurred background)
+    half4 frag_dof_blur_bg(v2f_pp i) : SV_Target
+    {
+        float2 stepUv = _DofBlurOffset.xy;
+        half4 s0 = tex2D(_MainTex, i.uv);
+        half4 s1 = tex2D(_MainTex, i.uv + stepUv);
+        half4 s2 = tex2D(_MainTex, i.uv - stepUv);
+        half4 s3 = tex2D(_MainTex, i.uv + stepUv * 2.0);
+        half4 s4 = tex2D(_MainTex, i.uv - stepUv * 2.0);
+
+        half c0 = saturate(s0.a * 2.0 - 1.0);
+        half c1 = saturate(s1.a * 2.0 - 1.0);
+        half c2 = saturate(s2.a * 2.0 - 1.0);
+        half c3 = saturate(s3.a * 2.0 - 1.0);
+        half c4 = saturate(s4.a * 2.0 - 1.0);
+
+        half w0 = 1.00 * (0.05 + 0.95 * c0);
+        half w1 = 0.75 * (0.05 + 0.95 * c1);
+        half w2 = 0.75 * (0.05 + 0.95 * c2);
+        half w3 = 0.50 * (0.05 + 0.95 * c3);
+        half w4 = 0.50 * (0.05 + 0.95 * c4);
+        half wSum = max(0.001, w0 + w1 + w2 + w3 + w4);
+
+        half3 rgb = (s0.rgb * w0 + s1.rgb * w1 + s2.rgb * w2 + s3.rgb * w3 + s4.rgb * w4) / wSum;
+        half maxBgCoc = max(c0, max(max(c1, c2), max(c3, c4)));
+        return half4(rgb, maxBgCoc * 0.5 + 0.5);
+    }
+
+    // Pass 6: SekaiDepthOfField foreground blur with max-CoC dilation (PROG 1/4/5)
+    half4 frag_dof_blur_fg(v2f_pp i) : SV_Target
+    {
+        float2 stepUv = _DofBlurOffset.xy;
+        half4 s0 = tex2D(_MainTex, i.uv);
+        half4 s1 = tex2D(_MainTex, i.uv + stepUv);
+        half4 s2 = tex2D(_MainTex, i.uv - stepUv);
+        half4 s3 = tex2D(_MainTex, i.uv + stepUv * 2.0);
+        half4 s4 = tex2D(_MainTex, i.uv - stepUv * 2.0);
+
+        half c0 = saturate((1.0 - s0.a) * 2.0 - 1.0);
+        half c1 = saturate((1.0 - s1.a) * 2.0 - 1.0);
+        half c2 = saturate((1.0 - s2.a) * 2.0 - 1.0);
+        half c3 = saturate((1.0 - s3.a) * 2.0 - 1.0);
+        half c4 = saturate((1.0 - s4.a) * 2.0 - 1.0);
+
+        half3 rgb = (s0.rgb + (s1.rgb + s2.rgb) * 0.75 + (s3.rgb + s4.rgb) * 0.5) * 0.2857143;
+        half maxFgCoc = max(c0, max(max(c1, c2), max(c3, c4)));
+        return half4(rgb, 0.5 - maxFgCoc * 0.5);
+    }
+
+    // Pass 7: SekaiDepthOfField PROG 6 & 7 composite
+    half4 frag_dof_apply(v2f_pp i) : SV_Target
+    {
+        half4 src = tex2D(_MainTex, i.uv);
+        half bgCoc = saturate(src.a * 2.0 - 1.0);
+        half3 bgBlur = tex2D(_DofBgTex, i.uv).rgb;
+        half3 col = lerp(src.rgb, bgBlur, bgCoc);
+
+        if (_DofParams.z < 0.5)
+        {
+            half fgCoc = saturate((1.0 - src.a) * 2.0 - 1.0);
+            half4 fgSample = tex2D(_DofFgTex, i.uv);
+            half fgDilated = saturate((1.0 - fgSample.a) * 2.0 - 1.0) * 1.15;
+            half fgW = saturate(max(fgCoc, fgDilated));
+            col = lerp(col, fgSample.rgb, fgW);
+        }
+        return half4(col, 1.0);
+    }
+
+    // Pass 8: UberPost Pass 2 (`SaturationBlur` prep: Rec.601 _SatBlurSat on blurred 1/4-res scene color)
+    half4 frag_sat_blur_prep(v2f_pp i) : SV_Target
+    {
+        half3 c = saturate(tex2D(_MainTex, i.uv).rgb);
+        half luma = dot(c, half3(0.299, 0.587, 0.114));
+        return half4(saturate(lerp(half3(luma, luma, luma), c, _SatBlurSat)), 1.0);
+    }
+
+    // Pass 9: UberPost Final Composite
+    fixed4 frag_composite(v2f_pp i) : SV_Target
+    {
+        half3 col = saturate(tex2D(_MainTex, i.uv).rgb);
         float aspect = _MainTex_TexelSize.z / max(1.0, _MainTex_TexelSize.w);
 
-        // 1. Bloom (UberPost lines 192-197: 3D MeshFlarePara quads have already rendered into _MainTex!)
-        half3 bloom = tex2D(_BloomTex, i.uv).rgb;
-        if (_BloomParams.y > 0.0005)
+        // 1. Multi-octave SV_Target2 Bloom (UberPost lines 1266-1271: 0 = add, 1 = screen blend)
+        if (_BloomParams.y > 0.0001)
         {
-            half3 b = bloom * _BloomParams.y;
+            half3 b = max(tex2D(_BloomTex, i.uv).rgb, 0.0);
             col = (_BloomParams.w > 0.5) ? (col + b * saturate(1.0 - col)) : (col + b);
         }
         col = saturate(col);
@@ -127,7 +270,7 @@ Shader "ProSek/PostProcess"
         // y in [-1..+1], x in [-aspect..+aspect]
         float2 screenPos = float2((i.uv.x * 2.0 - 1.0) * aspect, i.uv.y * 2.0 - 1.0);
 
-        // 2. LightOverlay (UberPost lines 216-233: Photoshop Overlay BEFORE Saturation & LUT!)
+        // 2. LightOverlay (UberPost lines 216-233: Photoshop Overlay BEFORE SaturationBlur, Saturation & LUT!)
         if (_UseLightOverlay > 0.5)
         {
             float2 bPos = _OverlayPositions.xy;
@@ -139,14 +282,21 @@ Shader "ProSek/PostProcess"
             col = Overlay3(saturate(col), saturate(ov));
         }
 
-        // 3. SaturationBlur soft diffusion + Rec.601 Saturation (UberPost lines 250-271)
+        // 3. SaturationBlur soft diffusion (V1 PROG 8 square-screen max; V2 PROG 4 lerp) + Rec.601 Saturation
         if (_SatAlpha > 0.001)
         {
-            half3 satTex = bloom * saturate(_BloomParams.y * 3.0);
-            half3 satSq = (satTex * satTex) * _SatAlpha;
-            half3 colSq = (col * col) * _SatAlpha;
-            half3 screenSq = colSq + satSq - colSq * satSq;
-            col = max(col, screenSq);
+            half3 satTex = saturate(tex2D(_SatTex, i.uv).rgb);
+            if (_SatBlurMode > 0.5)
+            {
+                col = lerp(col, satTex, _SatAlpha);
+            }
+            else
+            {
+                half3 satSq = (satTex * satTex) * _SatAlpha;
+                half3 colSq = (col * col) * _SatAlpha;
+                half3 screenSq = colSq + satSq - colSq * satSq;
+                col = max(col, screenSq);
+            }
         }
         col = saturate(col);
 
@@ -171,7 +321,7 @@ Shader "ProSek/PostProcess"
             col = lerp(col, lutCol, saturate(w));
         }
 
-        // 5. FadeOut / FadeOutBeforeProp (UberPost lines 292-300: 0 = neutral, -1 = black, +1 = white)
+        // 5. FadeOutBeforeProp (UberPost lines 292-300: 0 = neutral, -1 = black, +1 = white)
         col = saturate(col + _FadeOutAdd);
         if (_FadeOutLerp >= 0.0)
         {
@@ -182,8 +332,7 @@ Shader "ProSek/PostProcess"
             col = col * saturate(1.0 + _FadeOutLerp);
         }
 
-        // 6. URP Vignette (UberPost lines 301-315: Params2.z = intensity * 0.5 -> * 2.0 in shader = intensity;
-        //    Params2.w = 1 / (smoothness * 5))
+        // 6. URP Vignette (UberPost lines 301-315)
         if (_VignetteParams.z > 0.001)
         {
             float2 d = abs(i.uv - _VignetteParams.xy) * _VignetteParams.z;
@@ -195,22 +344,38 @@ Shader "ProSek/PostProcess"
 
         return fixed4(saturate(col), 1.0);
     }
+
+    // Pass 10: Post-CameraDecoration FadeOut / FadeOutLerp
+    fixed4 frag_post_prop_fade(v2f_pp i) : SV_Target
+    {
+        half3 col = tex2D(_MainTex, i.uv).rgb;
+        col = saturate(col + _PostFadeAdd);
+        if (_PostFadeLerp >= 0.0)
+        {
+            col = col + (1.0 - col) * _PostFadeLerp;
+        }
+        else
+        {
+            col = col * saturate(1.0 + _PostFadeLerp);
+        }
+        return fixed4(saturate(col), 1.0);
+    }
     ENDCG
 
     SubShader
     {
         Cull Off ZWrite Off ZTest Always
 
-        Pass
+        Pass // 0
         {
-            Name "BLOOM_PREFILTER"
+            Name "BLOOM_EXTRACT"
             CGPROGRAM
             #pragma target 3.0
             #pragma vertex vert_pp
-            #pragma fragment frag_prefilter
+            #pragma fragment frag_bloom_extract
             ENDCG
         }
-        Pass
+        Pass // 1
         {
             Name "BLOOM_BLUR_H"
             CGPROGRAM
@@ -219,7 +384,7 @@ Shader "ProSek/PostProcess"
             #pragma fragment frag_blur_h
             ENDCG
         }
-        Pass
+        Pass // 2
         {
             Name "BLOOM_BLUR_V"
             CGPROGRAM
@@ -228,13 +393,76 @@ Shader "ProSek/PostProcess"
             #pragma fragment frag_blur_v
             ENDCG
         }
-        Pass
+        Pass // 3
+        {
+            Name "BLOOM_COMBINE"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_bloom_combine
+            ENDCG
+        }
+        Pass // 4
+        {
+            Name "DOF_COC_PACK"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_dof_coc_pack
+            ENDCG
+        }
+        Pass // 5
+        {
+            Name "DOF_BLUR_BG"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_dof_blur_bg
+            ENDCG
+        }
+        Pass // 6
+        {
+            Name "DOF_BLUR_FG"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_dof_blur_fg
+            ENDCG
+        }
+        Pass // 7
+        {
+            Name "DOF_APPLY"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_dof_apply
+            ENDCG
+        }
+        Pass // 8
+        {
+            Name "SAT_BLUR_PREP"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_sat_blur_prep
+            ENDCG
+        }
+        Pass // 9
         {
             Name "COMPOSITE"
             CGPROGRAM
             #pragma target 3.0
             #pragma vertex vert_pp
             #pragma fragment frag_composite
+            ENDCG
+        }
+        Pass // 10
+        {
+            Name "POST_PROP_FADE"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_post_prop_fade
             ENDCG
         }
     }

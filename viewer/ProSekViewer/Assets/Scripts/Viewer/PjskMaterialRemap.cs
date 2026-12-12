@@ -21,6 +21,7 @@ namespace ProSek.Viewer
         private static Shader _transparent;
         private static Shader _additive;
         private static Shader _characterToon;
+        private static Shader _cameraProp;
 
         public static string AmbientProperty => PjskGeneratedConfig.AmbientGlobalProperty;
 
@@ -70,6 +71,9 @@ namespace ProSek.Viewer
         public static Shader CharacterToon =>
             _characterToon != null ? _characterToon : _characterToon = Shader.Find(PjskGeneratedConfig.CharacterSubstituteShader);
 
+        public static Shader CameraProp =>
+            _cameraProp != null ? _cameraProp : _cameraProp = Shader.Find("ProSek/CameraProp");
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void InitializeGlobals()
         {
@@ -80,6 +84,7 @@ namespace ProSek.Viewer
         {
             Shader.SetGlobalColor("_SekaiAmbientColor", new Color(rawAmbientColor.r, rawAmbientColor.g, rawAmbientColor.b, Mathf.Clamp(intensity, 0f, 2f)));
             Shader.SetGlobalFloat("_SekaiGlowIntensity", Mathf.Clamp(glowIntensity, 0f, 2f));
+            Shader.SetGlobalFloat("_SekaiAllLightIntensity", 1f);
             Color compat = new Color(rawAmbientColor.r * 2f * intensity, rawAmbientColor.g * 2f * intensity, rawAmbientColor.b * 2f * intensity, 1f);
             AmbientColor = compat;
         }
@@ -91,6 +96,12 @@ namespace ProSek.Viewer
             CharRimColor = new Color(0.5f, 0.5f, 0.5f, 0.35f);
             CharShadowTint = new Color(0.88f, 0.86f, 0.90f, 1f);
             Shader.SetGlobalFloat("_ProSekCharAmbientIntensity", 1.0f);
+            Shader.SetGlobalVector("_SekaiDirectionalLight", new Vector4(0.35f, 0.25f, -0.90f, 0f));
+            Shader.SetGlobalColor("_SekaiShadowColor", new Color(0.88f, 0.84f, 0.90f, 1f));
+            Shader.SetGlobalFloat("_SekaiShadowThreshold", 0.5f);
+            Shader.SetGlobalFloat("_SekaiCharacterShadowWidth", 0.0f);
+            Shader.SetGlobalFloat("_SekaiCharacterShadowTexWeight", 1.0f);
+            Shader.SetGlobalFloat("_SekaiCharacterFadeMode", 0.0f);
         }
 
         private static string[] TextureProps => PjskGeneratedConfig.AlbedoProperties;
@@ -135,7 +146,7 @@ namespace ProSek.Viewer
         /// Swap every unsupported, missing, error, or game-specific shader under <paramref name="root"/>
         /// for a working local substitute. Also remaps <c>ParticleSystemRenderer.trailMaterial</c>.
         /// </summary>
-        public static int Apply(GameObject root, bool? character = null)
+        public static int Apply(GameObject root, bool? character = null, bool cameraProp = false)
         {
             if (root == null)
             {
@@ -144,6 +155,7 @@ namespace ProSek.Viewer
             int replaced = 0;
             foreach (Renderer renderer in root.GetComponentsInChildren<Renderer>(true))
             {
+                bool meshHasUv2 = RendererHasUv2(renderer);
                 Material[] materials = renderer.sharedMaterials;
                 bool changed = false;
                 for (int i = 0; i < materials.Length; i++)
@@ -151,9 +163,13 @@ namespace ProSek.Viewer
                     Material source = materials[i];
                     if (!NeedsRemap(source))
                     {
+                        if (source != null && source.HasProperty("_UseUv2"))
+                        {
+                            source.SetFloat("_UseUv2", meshHasUv2 ? 1f : 0f);
+                        }
                         continue;
                     }
-                    materials[i] = Convert(source, character, renderer is ParticleSystemRenderer);
+                    materials[i] = Convert(source, character, renderer is ParticleSystemRenderer, cameraProp, meshHasUv2);
                     changed = true;
                     replaced++;
                 }
@@ -164,11 +180,34 @@ namespace ProSek.Viewer
 
                 if (renderer is ParticleSystemRenderer psr && NeedsRemap(psr.trailMaterial))
                 {
-                    psr.trailMaterial = Convert(psr.trailMaterial, character, true);
+                    psr.trailMaterial = Convert(psr.trailMaterial, character, true, cameraProp, meshHasUv2);
                     replaced++;
                 }
             }
             return replaced;
+        }
+
+        private static bool RendererHasUv2(Renderer renderer)
+        {
+            Mesh mesh = null;
+            if (renderer is SkinnedMeshRenderer smr)
+            {
+                mesh = smr.sharedMesh;
+            }
+            else if (renderer is MeshRenderer)
+            {
+                MeshFilter mf = renderer.GetComponent<MeshFilter>();
+                if (mf != null) mesh = mf.sharedMesh;
+            }
+            if (mesh == null) return false;
+            try
+            {
+                return mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord1);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         /// <summary>Count remaining null, unsupported, or pink error shaders under <paramref name="root"/>.</summary>
@@ -346,12 +385,65 @@ namespace ProSek.Viewer
             }
         }
 
-        private static Material Convert(Material source, bool? knownCharacter, bool isParticle = false)
+        private static Material Convert(
+            Material source,
+            bool? knownCharacter,
+            bool isParticle = false,
+            bool forceCameraProp = false,
+            bool meshHasUv2 = false)
         {
             var props = new SourceProps(source);
             string sourceShader = source.shader != null ? source.shader.name : string.Empty;
             Texture main = props.GetTexture(TextureProps);
             string mainName = main != null ? main.name : string.Empty;
+
+            bool isCameraProp = forceCameraProp ||
+                                sourceShader.StartsWith("Sekai/Live/CameraProp/", StringComparison.OrdinalIgnoreCase);
+            if (isCameraProp && CameraProp != null)
+            {
+                var propMat = new Material(CameraProp) { name = source.name + "_prosek" };
+                propMat.mainTexture = main;
+                try
+                {
+                    if (props.Textures.Contains("_MainTex") || source.HasProperty("_MainTex"))
+                    {
+                        propMat.mainTextureScale = source.mainTextureScale;
+                        propMat.mainTextureOffset = source.mainTextureOffset;
+                    }
+                }
+                catch (Exception)
+                {
+                }
+                Color propColor = props.GetColor("_Color",
+                    props.GetColor("_TintColor", Color.white));
+                propMat.SetColor("_Color", propColor);
+
+                bool propHasBlend = props.HasFloat("_BlendSrc") && props.HasFloat("_BlendDst");
+                float propSrc = 5f;
+                float propDst = 10f;
+                if (string.Equals(sourceShader, "Sekai/Live/CameraProp/Default", StringComparison.OrdinalIgnoreCase))
+                {
+                    propSrc = 1f;
+                    propDst = 0f;
+                }
+                else if (string.Equals(sourceShader, "Sekai/Live/CameraProp/DefaultTransparentAdd", StringComparison.OrdinalIgnoreCase))
+                {
+                    propSrc = propHasBlend ? props.GetFloat("_BlendSrc", 1f) : 1f;
+                    propDst = propHasBlend ? props.GetFloat("_BlendDst", 1f) : 1f;
+                }
+                else if (propHasBlend)
+                {
+                    propSrc = props.GetFloat("_BlendSrc", 5f);
+                    propDst = props.GetFloat("_BlendDst", 10f);
+                }
+                propMat.SetFloat("_BlendSrc", propSrc);
+                propMat.SetFloat("_BlendDst", propDst);
+                if (source.renderQueue >= 0)
+                {
+                    propMat.renderQueue = source.renderQueue;
+                }
+                return propMat;
+            }
 
             bool character = knownCharacter ?? (
                 ContainsAnyToken(sourceShader, PjskGeneratedConfig.CharacterTokens) ||
@@ -499,7 +591,16 @@ namespace ProSek.Viewer
                 (nameTransparent && (!hasBlendProps || isSekaiProgrammableBlend || zWrite < 0.5f || matMode >= 1.5f)) ||
                 (isParticle && !nameAdditive));
 
-            bool useCharacterToon = character && !additive && !transparent && CharacterToon != null;
+            bool isEyeBase = character && (
+                string.Equals(sourceShader, "Sekai/Live/Character/Eye-Base", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Character/Toon-CollaboE-Eye", StringComparison.OrdinalIgnoreCase) ||
+                source.name.IndexOf("_eye_", StringComparison.OrdinalIgnoreCase) >= 0);
+            bool isEyeHighlight = character && (
+                string.Equals(sourceShader, "Sekai/Live/Character/Eye-Highlight", StringComparison.OrdinalIgnoreCase) ||
+                source.name.IndexOf("_ehl_", StringComparison.OrdinalIgnoreCase) >= 0);
+
+            bool useCharacterToon = character && CharacterToon != null &&
+                                    (isEyeBase || isEyeHighlight || (!additive && !transparent));
 
             Shader target = useCharacterToon
                 ? CharacterToon
@@ -539,6 +640,7 @@ namespace ProSek.Viewer
             {
                 Texture shadowTex = props.GetTexture(ShadowProps);
                 Texture valueTex = props.GetTexture(ValueProps);
+                Texture faceShadowTex = props.GetTexture(new[] { "_FaceShadowTex" });
                 if (shadowTex != null)
                 {
                     material.SetTexture("_ShadowTex", shadowTex);
@@ -549,28 +651,79 @@ namespace ProSek.Viewer
                     material.SetTexture("_ValueTex", valueTex);
                     material.SetFloat("_HasValueTex", 1f);
                 }
+                if (faceShadowTex != null)
+                {
+                    material.SetTexture("_FaceShadowTex", faceShadowTex);
+                }
 
-                float specPower = props.GetFloat("_SpecularPower", 2.5f);
-                float rimThreshold = props.GetFloat("_RimThreshold", 0.2f);
-                bool isFace = !faceOverlay && (
-                    props.GetFloat("_UseFaceSDF", 0f) > 0.5f ||
+                bool hasFaceSdfKeyword = false;
+                try
+                {
+                    string[] kws = source.shaderKeywords;
+                    if (kws != null)
+                    {
+                        for (int ki = 0; ki < kws.Length; ki++)
+                        {
+                            if (string.Equals(kws[ki], "_UseFaceSDF", StringComparison.OrdinalIgnoreCase))
+                            {
+                                hasFaceSdfKeyword = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                }
+
+                bool useFaceSdf = faceShadowTex != null && (hasFaceSdfKeyword || props.GetFloat("_UseFaceSDF", 0f) > 0.5f);
+                bool isFace = !faceOverlay && !isEyeBase && !isEyeHighlight && (
+                    useFaceSdf ||
                     source.name.IndexOf("face", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     source.name.StartsWith("mtl_chr_0", StringComparison.OrdinalIgnoreCase));
 
-                material.SetFloat("_SpecularPower", specPower > 0.01f ? specPower : 1.5f);
+                material.SetColor("_DefaultSkinColor", props.GetColor("_DefaultSkinColor", new Color(0.992f, 0.961f, 0.922f, 1f)));
+                material.SetColor("_Shadow1SkinColor", props.GetColor("_Shadow1SkinColor", new Color(0.891f, 0.770f, 0.797f, 1f)));
+                material.SetColor("_Shadow2SkinColor", props.GetColor("_Shadow2SkinColor", new Color(0.797f, 0.594f, 0.637f, 1f)));
+
+                material.SetFloat("_ShadowTexWeight", props.GetFloat("_ShadowTexWeight", shadowTex != null ? 1f : 0f));
+                material.SetFloat("_ShadowWidth", props.GetFloat("_ShadowWidth", 0f));
+                material.SetFloat("_FadeMode", props.GetFloat("_FadeMode", 0f));
+                material.SetFloat("_UseFaceSDF", useFaceSdf ? 1f : 0f);
+                material.SetFloat("_HueSinAngle", props.GetFloat("_HueSinAngle", 0f));
+                material.SetFloat("_HueCosAngle", props.GetFloat("_HueCosAngle", 1f));
+                material.SetFloat("_Saturation", props.GetFloat("_Saturation", 0.5f));
+                material.SetFloat("_Value", props.GetFloat("_Value", 0.5f));
+                material.SetFloat("_Contrast", props.GetFloat("_Contrast", 0.5f));
+
+                float specPower = props.GetFloat("_SpecularPower", 0f);
+                float rimThreshold = props.GetFloat("_RimThreshold", 0.2f);
+                material.SetFloat("_SpecularPower", Mathf.Max(0f, specPower));
                 material.SetFloat("_RimThreshold", rimThreshold);
+                material.SetFloat("_HeadNormalBlend", Mathf.Clamp01(props.GetFloat("_HeadNormalBlend", 0f)));
                 material.SetFloat("_IsFace", isFace ? 1f : 0f);
-                material.SetFloat("_Mode", faceOverlay ? 1f : 0f);
+                material.SetFloat("_IsEye", isEyeBase ? 1f : 0f);
+                material.SetFloat("_IsEyeHighlight", isEyeHighlight ? 1f : 0f);
+                material.SetFloat("_Threshold", props.GetFloat("_Threshold", 0.5f));
+                float lightInf = isEyeHighlight
+                    ? props.GetFloat("_LightInfluenceForEyeHighlight", props.GetFloat("_LightInfluence", 1f))
+                    : props.GetFloat("_LightInfluence", 1f);
+                material.SetFloat("_LightInfluence", Mathf.Clamp01(lightInf));
+                material.SetFloat("_Mode", (faceOverlay && !isEyeBase && !isEyeHighlight) ? 1f : 0f);
                 material.SetFloat("_Cutoff", props.GetFloat("_Cutoff", faceOverlay ? 0.05f : 0.01f));
 
-                float outlineW = faceOverlay
+                float outlineW = (faceOverlay || isEyeBase || isEyeHighlight)
                     ? 0f
-                    : Mathf.Clamp(props.GetFloat("_OutlineWidth", 0.0012f), 0.0007f, 0.0020f);
+                    : Mathf.Clamp(props.GetFloat("_OutlineWidth", 0.001f), 0.0f, 0.0020f);
                 if (isFace)
                 {
                     outlineW = Mathf.Min(outlineW, 0.0008f);
                 }
                 material.SetFloat("_OutlineWidth", outlineW);
+                if (source.renderQueue >= 0 && (faceOverlay || isEyeHighlight))
+                {
+                    material.renderQueue = source.renderQueue;
+                }
                 return material;
             }
 
@@ -628,10 +781,6 @@ namespace ProSek.Viewer
             }
 
             float intensity = props.GetFloat("_Intensity", 1f);
-            if (additive && glowCard)
-            {
-                intensity = Mathf.Max(intensity, 0.35f);
-            }
             if (material.HasProperty("_Intensity"))
             {
                 material.SetFloat("_Intensity", intensity);
@@ -640,6 +789,13 @@ namespace ProSek.Viewer
             if (additive)
             {
                 material.SetFloat("_AlphaFromLuma", 0f);
+                if (material.HasProperty("_BloomEmitScale"))
+                {
+                    bool isBrightnessAdd =
+                        ContainsAnyToken(sourceShader, PjskGeneratedConfig.BrightnessTokens) ||
+                        ContainsAnyToken(source.name, PjskGeneratedConfig.BrightnessTokens);
+                    material.SetFloat("_BloomEmitScale", isBrightnessAdd ? Mathf.Max(0f, intensity) * 0.5f : 0f);
+                }
             }
             else if (transparent)
             {
@@ -696,6 +852,10 @@ namespace ProSek.Viewer
             if (material.HasProperty("_VertexColor"))
             {
                 material.SetFloat("_VertexColor", character ? 0f : 1f);
+            }
+            if (material.HasProperty("_UseUv2"))
+            {
+                material.SetFloat("_UseUv2", meshHasUv2 ? 1f : 0f);
             }
 
             if (source.renderQueue >= 0 && (additive || transparent))

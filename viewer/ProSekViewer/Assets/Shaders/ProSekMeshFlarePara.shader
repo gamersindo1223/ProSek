@@ -19,7 +19,7 @@ Shader "ProSek/MeshFlarePara"
     SubShader
     {
         Tags { "Queue"="Transparent+3" "RenderType"="Transparent" "IgnoreProjector"="True" }
-        Blend [_FlareBlendSrc] [_FlareBlendDst]
+        Blend [_FlareBlendSrc] [_FlareBlendDst], Zero One
         ZWrite Off
         ZTest [_FlareZTest]
         Cull Off

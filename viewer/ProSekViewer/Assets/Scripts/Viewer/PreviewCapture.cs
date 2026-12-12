@@ -165,7 +165,7 @@ namespace ProSek.Viewer
             Camera cam = _player.ActiveCamera;
             cam.fieldOfView = 60f;
             cam.clearFlags = CameraClearFlags.SolidColor;
-            cam.backgroundColor = new Color(0.04f, 0.05f, 0.08f);
+            cam.backgroundColor = new Color(0.04f, 0.05f, 0.08f, 0f);
 
             if (FindObjectsOfType<Light>().Length == 0)
             {
@@ -181,9 +181,8 @@ namespace ProSek.Viewer
 
             yield return null;
 
-            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGB32);
+            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.DefaultHDR);
             rt.Create();
-            cam.targetTexture = rt;
             var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);
 
             float[] previewTimes = ResolvePreviewTimes(musicId, song);
@@ -191,7 +190,7 @@ namespace ProSek.Viewer
             {
                 _player.SampleCamera(t);
                 yield return null;
-                cam.Render();
+                _player.RenderFrameToTexture(rt);
 
                 RenderTexture.active = rt;
                 tex.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0);
@@ -222,7 +221,7 @@ namespace ProSek.Viewer
                     swFrame.Restart();
                     float simTime = 15f + (f / 60f);
                     _player.SampleCamera(simTime);
-                    cam.Render();
+                    _player.RenderFrameToTexture(rt);
                     yield return null;
                     swFrame.Stop();
                     if (swFrame.Elapsed.TotalMilliseconds > worstFrameMs)
@@ -301,7 +300,7 @@ namespace ProSek.Viewer
                       $"{viewer.MaskedDrawableCount} masked, {viewer.TextureCount} textures, " +
                       $"moc v{viewer.MocVersion}, {viewer.ParameterCount} parameters");
 
-            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGB32);
+            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.DefaultHDR);
             rt.Create();
             cam.targetTexture = rt;
             var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);
