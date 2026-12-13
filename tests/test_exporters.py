@@ -181,6 +181,36 @@ class ExporterReimportTest(unittest.TestCase):
             self.assertEqual(len(fbx_info["animations"]), 1)
             self.assertAlmostEqual(fbx_info["animations"][0]["duration"], motion.duration, delta=0.05)
 
+            # Eye-highlight (_ehl_) material must use MASK alpha mode with red-channel alpha baked into PNG
+            ehl_mats = [m for name, m in model.materials.items() if "_ehl_" in name.lower()]
+            self.assertGreaterEqual(len(ehl_mats), 1)
+            self.assertEqual(ehl_mats[0].alpha_mode, "MASK")
+
+    def test_real_stage_glb_and_fbx_preserve_hierarchy_nodes(self) -> None:
+        cfg = load_game_config()
+        if not cfg.store_root.is_dir():
+            self.skipTest(f"Local asset store absent at {cfg.store_root}")
+
+        parser = UnityAssetParser(cfg)
+        stage = parser.parse_model_bundle(cfg.raw["performance_targets"]["benchmark_samples"]["stage"])
+        self.assertTrue(any(sm.node_index is not None for sm in stage.meshes))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            glb_path = Path(tmp) / "stage.glb"
+            fbx_path = Path(tmp) / "stage.fbx"
+            export_glb(stage, glb_path)
+            export_fbx(stage, fbx_path)
+
+            glb_info = read_glb_summary(glb_path)
+            self.assertEqual(glb_info["vertex_count"], stage.total_vertices)
+            self.assertEqual(glb_info["triangle_count"], stage.total_triangles)
+            self.assertEqual(glb_info["skeleton_node_count"], len(stage.nodes))
+
+            fbx_info = read_fbx_summary(fbx_path)
+            self.assertEqual(fbx_info["vertex_count"], stage.total_vertices)
+            self.assertEqual(fbx_info["triangle_count"], stage.total_triangles)
+            self.assertEqual(fbx_info["bone_count"], len(stage.nodes))
+
 
 if __name__ == "__main__":
     unittest.main()

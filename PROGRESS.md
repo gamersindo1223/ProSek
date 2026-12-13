@@ -293,3 +293,22 @@
   - `51.00s` (`#2686`): center ROI `[51, 78, 58]` vs `[52, 81, 62]` (`d = [-1, -3, -4]`)
   - `67.83s` (`#3696`) & `98.75s` (`#5551`): warm golden teacup/window bloom restored (`98.75s` upper background `[205, 163, 134]` vs `[210, 171, 137]`, `d = [-5, -8, -3]`), zero regression on `0001` (*Tell Your World* at `12.0s, 35.0s, 65.0s`).
 - `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.
+
+## 2026-12-13 — Clean Hide UI, 60 FPS Audio-Synced MP4 Recording & Full GPU/Stage/Character Model Export
+
+### What Was Added & Fixed
+1. **Clean `Hide UI` Mode (`ViewerBootstrap.cs`)**:
+   - Added pure zero-overlay fullscreen viewing across 3D MV, 2D/Original MV, Stages, Characters, Live2D, Cards, and Assets, toggled via the top-bar `Hide UI` button or `H` / `F1` (`Esc` to restore).
+   - Replaced the permanently-visible corner button with an auto-fading 2-second hint and a top-edge cursor-hover bar (`Show UI (H)`, `Capture (F12)`, `Record / Stop Rec (R)`, and optional song `Credit` toggle).
+2. **60 FPS H.264 `.mp4` + Synced AAC Audio Recording & UI-Free Screenshots (`PjskRecorder.cs`, `ViewerBootstrap.cs`, `PreviewCapture.cs`)**:
+   - Added `PjskRecorder.cs` streaming raw camera `RenderTexture` frames off-thread to `ffmpeg` (`1280x720`, `60 fps`, `libx264`, `crf 18`, `yuv420p`) with `Time.captureFramerate` lock for zero dropped frames, automatic AAC song-audio muxing from `PjskAudio.LoadedFilePath` (`decoded/recordings/`), and UI-free camera PNG screenshots (`decoded/captures/`).
+   - Exposed `Record` / `Stop` in the top bar (`R` / `F9` hotkey), `Record Clip` and `Rec Full MV` in the 3D MV transport panel, and headless `--record` (`--record-start`, `--record-duration`, `--record-fps`, `--record-out`) in `PreviewCapture.cs`.
+3. **Export Models Drawer & GPU/Hierarchy/Eye-Highlight Fixes (`PjskExporter.cs`, `unity_assets.py`, `gltf_exporter.py`, `fbx_exporter.py`)**:
+   - Added top-bar & 3D MV `Export Models` drawer (`E` hotkey) supporting 1-click `.glb` and `.fbx` export of the **Full Combined MV Scene** (Stage + Decorations + All Active Dancers in formation), **Stage + Decorations**, or **Individual Dancers/Characters** (with optional active animation clip) plus `Open Folder` and live mesh/vertex/triangle/texture/skin summaries.
+   - Fixed `PjskExporter.cs` to read non-readable GPU meshes (`isReadable == false`) directly via `Mesh.GetVertexBuffer` / `Mesh.GetIndexBuffer` (preserving 4-bone skinning and bindposes on characters and exporting all static stage/decoration meshes), compact submeshes, parent static meshes to their actual `Transform` hierarchy nodes (fixed in Python `gltf_exporter.py`/`fbx_exporter.py` + `baseVertex` in `unity_assets.py` as well), convert glTF 2.0 to right-handed CCW coordinates, bake red-channel alpha onto `_ehl_` eye-highlight PNG textures (`alphaMode: MASK`), and emit complete Binary FBX `7400` UVs, normals, materials, embedded PNG `Video` clips, `Skin`/`Cluster` deformers, and sampled `AnimationCurve`s.
+
+### Verification
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `size=78,109,433 B`).
+- Verified 60 FPS `.mp4` recording (`ffprobe`: `1280x720`, `h264`, `60/1` fps, `yuv420p` + stereo `44100 Hz` `aac` audio, exact `3.500000s` duration, `210` frames, zero UI overlay).
+- Re-imported and 3D-rasterized runtime-exported `dancer_0630.glb`/`.fbx` (`9,835` verts, `13,243` tris, `227` bones, `7` skins / `109` FBX clusters, `131.98s` `motion_0630_01` animation, crisp sapphire irises + white eye-highlight cutouts), `stage_0630.glb`/`.fbx` (`48` meshes, `8,578` verts, `404` hierarchy nodes), `mv_scene_0630.glb` (`86` meshes, `58,529` verts, `73,944` tris, `1,408` nodes, `38` skins, `31` textures), and Python CLI `py_stage_0023.glb`/`.fbx`.
+- `python -I -m unittest discover -s tests -t . -v`: **18/18 tests PASS**.

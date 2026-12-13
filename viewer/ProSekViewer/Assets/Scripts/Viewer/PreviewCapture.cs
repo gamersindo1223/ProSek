@@ -27,7 +27,7 @@ namespace ProSek.Viewer
             string[] args = Environment.GetCommandLineArgs();
             for (int i = 0; i < args.Length; i++)
             {
-                if (args[i] == "--preview")
+                if (args[i] == "--preview" || args[i] == "--record" || args[i] == "--export-models")
                 {
                     if (i + 1 < args.Length && int.TryParse(args[i + 1], out int id))
                     {
@@ -39,6 +39,43 @@ namespace ProSek.Viewer
             // A device has no command line to edit, so the Live2D marker file is
             // what starts the same self-check there.
             return !string.IsNullOrEmpty(Live2DBundle());
+        }
+
+        private static bool HasFlag(string flag)
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length; i++)
+            {
+                if (string.Equals(args[i], flag, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static string GetArgValue(string flag, string fallback = null)
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            for (int i = 0; i < args.Length - 1; i++)
+            {
+                if (string.Equals(args[i], flag, StringComparison.Ordinal))
+                {
+                    return args[i + 1];
+                }
+            }
+            return fallback;
+        }
+
+        private static float GetArgFloat(string flag, float fallback)
+        {
+            string raw = GetArgValue(flag);
+            if (!string.IsNullOrEmpty(raw) &&
+                float.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float v))
+            {
+                return v;
+            }
+            return fallback;
         }
 
         /// <summary>
@@ -185,24 +222,130 @@ namespace ProSek.Viewer
             rt.Create();
             var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);
 
-            float[] previewTimes = ResolvePreviewTimes(musicId, song);
-            foreach (float t in previewTimes)
+            if (HasFlag("--preview") || (!HasFlag("--record") && !HasFlag("--export-models")))
             {
-                _player.SampleCamera(t);
+                float[] previewTimes = ResolvePreviewTimes(musicId, song);
+                foreach (float t in previewTimes)
+                {
+                    _player.SampleCamera(t);
+                    yield return null;
+                    _player.RenderFrameToTexture(rt);
+
+                    RenderTexture.active = rt;
+                    tex.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0);
+                    tex.Apply();
+                    RenderTexture.active = null;
+
+                    string tag = Mathf.Approximately(t, Mathf.Round(t))
+                        ? $"{Mathf.RoundToInt(t):000}"
+                        : t.ToString("000.00", System.Globalization.CultureInfo.InvariantCulture).Replace('.', 'p');
+                    string file = Path.Combine(_outDir, $"player_{musicId:0000}_{tag}.png");
+                    File.WriteAllBytes(file, tex.EncodeToPNG());
+                    Debug.Log($"[ProSek] wrote {file} cam={cam.transform.position} fov={cam.fieldOfView:F1}");
+                }
+            }
+
+            if (HasFlag("--record"))
+            {
+                float recStart = GetArgFloat("--record-start", LivePvPlayer.DefaultMvStartTime);
+                float recDur = Mathf.Clamp(GetArgFloat("--record-duration", 3.0f), 0.25f, 300f);
+                int recFps = Mathf.Clamp(Mathf.RoundToInt(GetArgFloat("--record-fps", 60f)), 15, 120);
+                string recOut = GetArgValue("--record-out");
+
+                string audioFile = ResolveSongAudioFile(song);
+                var recorder = gameObject.AddComponent<PjskRecorder>();
+                recorder.StartRecording(
+                    $"mv_{musicId:0000}",
+                    audioFile,
+                    recStart,
+                    1280,
+                    720,
+                    recFps,
+                    recOut,
+                    lockFramerate: false);
+
+                int totalFrames = Mathf.Max(2, Mathf.RoundToInt(recDur * recFps));
+                for (int f = 0; f < totalFrames; f++)
+                {
+                    float simT = recStart + (f / (float)recFps);
+                    _player.SampleCamera(simT);
+                    yield return null;
+                    recorder.CaptureFrame(_player, null, null);
+                }
+                string savedMp4 = recorder.StopRecordingBlocking();
+                long mp4Bytes = (!string.IsNullOrEmpty(savedMp4) && File.Exists(savedMp4)) ? new FileInfo(savedMp4).Length : 0L;
+                Debug.Log($"[ProSek] recorded {savedMp4} frames={recorder.RecordedFrames} fps={recFps} audio={!string.IsNullOrEmpty(audioFile)} bytes={mp4Bytes}");
+            }
+
+            if (HasFlag("--export-models"))
+            {
+                float poseTime = GetArgFloat("--export-time", 36.33f);
+                _player.SampleCamera(poseTime);
                 yield return null;
-                _player.RenderFrameToTexture(rt);
 
-                RenderTexture.active = rt;
-                tex.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0);
-                tex.Apply();
-                RenderTexture.active = null;
+                string expDir = GetArgValue("--export-dir", PjskExporter.DefaultExportDirectory());
+                Directory.CreateDirectory(expDir);
 
-                string tag = Mathf.Approximately(t, Mathf.Round(t))
-                    ? $"{Mathf.RoundToInt(t):000}"
-                    : t.ToString("000.00", System.Globalization.CultureInfo.InvariantCulture).Replace('.', 'p');
-                string file = Path.Combine(_outDir, $"player_{musicId:0000}_{tag}.png");
-                File.WriteAllBytes(file, tex.EncodeToPNG());
-                Debug.Log($"[ProSek] wrote {file} cam={cam.transform.position} fov={cam.fieldOfView:F1}");
+                var stageRoots = new System.Collections.Generic.List<GameObject>();
+                if (_player.StageRoot != null) stageRoots.Add(_player.StageRoot);
+                foreach (GameObject deco in _player.StageDecorations)
+                {
+                    if (deco != null) stageRoots.Add(deco);
+                }
+
+                if (stageRoots.Count > 0)
+                {
+                    string stGlb = Path.Combine(expDir, $"stage_{musicId:0000}.glb");
+                    string stFbx = Path.Combine(expDir, $"stage_{musicId:0000}.fbx");
+                    PjskExporter.ExportGlb(stageRoots, $"stage_{musicId:0000}", stGlb, null, true, out PjskExporter.ExportReport repStGlb);
+                    PjskExporter.ExportFbx(stageRoots, $"stage_{musicId:0000}", stFbx, null, true, out PjskExporter.ExportReport repStFbx);
+                    Debug.Log($"[ProSek] exported stage GLB: {repStGlb.Path} meshes={repStGlb.MeshCount} verts={repStGlb.VertexCount} tris={repStGlb.TriangleCount} nodes={repStGlb.NodeCount} tex={repStGlb.TextureCount} bytes={repStGlb.ByteLength}");
+                    Debug.Log($"[ProSek] exported stage FBX: {repStFbx.Path} meshes={repStFbx.MeshCount} verts={repStFbx.VertexCount} tris={repStFbx.TriangleCount} nodes={repStFbx.NodeCount} tex={repStFbx.TextureCount} bytes={repStFbx.ByteLength}");
+                }
+
+                GameObject activeDancer = null;
+                foreach (GameObject d in dancers.Dancers)
+                {
+                    if (d != null && d.activeInHierarchy)
+                    {
+                        foreach (Renderer r in d.GetComponentsInChildren<Renderer>(false))
+                        {
+                            if (r.enabled)
+                            {
+                                activeDancer = d;
+                                break;
+                            }
+                        }
+                        if (activeDancer != null) break;
+                    }
+                }
+
+                if (activeDancer != null)
+                {
+                    dancers.LoadAnimationBundle(PjskPaths.Timeline(musicId, "character"));
+                    AnimationClip danceClip = dancers.ActiveClip;
+                    string chGlb = Path.Combine(expDir, $"dancer_{musicId:0000}.glb");
+                    string chFbx = Path.Combine(expDir, $"dancer_{musicId:0000}.fbx");
+                    PjskExporter.ExportGlb(new[] { activeDancer }, activeDancer.name, chGlb, danceClip, false, out PjskExporter.ExportReport repChGlb);
+                    PjskExporter.ExportFbx(new[] { activeDancer }, activeDancer.name, chFbx, danceClip, false, out PjskExporter.ExportReport repChFbx);
+                    Debug.Log($"[ProSek] exported dancer GLB: {repChGlb.Path} meshes={repChGlb.MeshCount} verts={repChGlb.VertexCount} tris={repChGlb.TriangleCount} nodes={repChGlb.NodeCount} skins={repChGlb.SkinCount} tex={repChGlb.TextureCount} anim={repChGlb.HasAnimation} bytes={repChGlb.ByteLength}");
+                    Debug.Log($"[ProSek] exported dancer FBX: {repChFbx.Path} meshes={repChFbx.MeshCount} verts={repChFbx.VertexCount} tris={repChFbx.TriangleCount} nodes={repChFbx.NodeCount} skins={repChFbx.SkinCount} tex={repChFbx.TextureCount} anim={repChFbx.HasAnimation} bytes={repChFbx.ByteLength}");
+                }
+
+                var ensembleRoots = new System.Collections.Generic.List<GameObject>(stageRoots);
+                foreach (GameObject d in dancers.Dancers)
+                {
+                    if (d != null && d.activeInHierarchy)
+                    {
+                        ensembleRoots.Add(d);
+                    }
+                }
+                if (ensembleRoots.Count > 0)
+                {
+                    string mvGlb = Path.Combine(expDir, $"mv_scene_{musicId:0000}.glb");
+                    PjskExporter.ExportGlb(ensembleRoots, $"mv_scene_{musicId:0000}", mvGlb, null, true, out PjskExporter.ExportReport repMvGlb);
+                    Debug.Log($"[ProSek] exported ensemble GLB: {repMvGlb.Path} meshes={repMvGlb.MeshCount} verts={repMvGlb.VertexCount} tris={repMvGlb.TriangleCount} nodes={repMvGlb.NodeCount} skins={repMvGlb.SkinCount} tex={repMvGlb.TextureCount} bytes={repMvGlb.ByteLength}");
+                }
             }
 
             string perfEnv = Environment.GetEnvironmentVariable("PROSEK_PERF_FRAMES");
@@ -242,6 +385,32 @@ namespace ProSek.Viewer
 
             Debug.Log("[ProSek] preview complete");
             Application.Quit(0);
+        }
+
+        private string ResolveSongAudioFile(SongInfo song)
+        {
+            if (song == null || song.vocals == null || song.vocals.Length == 0 || _loader?.Store == null)
+            {
+                return null;
+            }
+            string suffix = song.vocals[0].assetbundleName;
+            string ogg = PjskAudio.PathFor(_loader.Store, suffix);
+            if (!string.IsNullOrEmpty(ogg) && File.Exists(ogg))
+            {
+                return ogg;
+            }
+            string wav = PjskAudio.CachedWavPathFor(suffix);
+            if (File.Exists(wav) && new FileInfo(wav).Length > 1024)
+            {
+                return wav;
+            }
+            string repo = PjskStore.FindRepoRoot();
+            if (!string.IsNullOrEmpty(repo) &&
+                PjskAudio.DecodeToWavBlocking(repo, "--bundle-suffix", suffix, wav, out _))
+            {
+                return wav;
+            }
+            return null;
         }
 
         private static float[] ResolvePreviewTimes(int musicId, SongInfo song)

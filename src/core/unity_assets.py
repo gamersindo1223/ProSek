@@ -170,6 +170,7 @@ class ParsedSubMesh:
     bindposes: np.ndarray | None  # (B, 4, 4) float32 inverse bind matrices
     bone_node_indices: list[int] = field(default_factory=list)
     material_name: str | None = None
+    node_index: int | None = None
 
 
 @dataclass
@@ -388,8 +389,20 @@ class UnityAssetParser:
             )
             if not is_add and not is_trans and not is_character and zwrite < 0.5 and 0.5 < src_blend < 1.5 and 9.5 < dst_blend < 10.5:
                 is_add = True
-            is_cutout = is_character and any(tok.lower() in mname.lower() for tok in sh_cfg["face_overlay_tokens"])
-            alpha_mode = "BLEND" if (is_add or is_trans) else ("MASK" if is_cutout else "OPAQUE")
+            is_eye_hl = is_character and "_ehl_" in mname.lower()
+            if is_eye_hl and albedo_name and albedo_name in textures:
+                ptex = textures[albedo_name]
+                rgba = np.frombuffer(ptex.rgba_bytes, dtype=np.uint8).reshape(-1, 4).copy()
+                rgba[:, 3] = rgba[:, 0]
+                ptex.rgba_bytes = rgba.tobytes()
+                ptex._png_bytes = None
+            is_cutout = is_character and (is_eye_hl or any(tok.lower() in mname.lower() for tok in sh_cfg["face_overlay_tokens"]))
+            alpha_mode = "MASK" if is_eye_hl else ("BLEND" if (is_add or is_trans) else ("MASK" if is_cutout else "OPAQUE"))
+            alpha_cutoff = (
+                float(floats.get("_Threshold", 0.5))
+                if is_eye_hl
+                else float(floats.get("_Cutoff", 0.5 if is_cutout else 0.01))
+            )
             sub_shader = (
                 sh_cfg["substitutes"]["additive"]
                 if is_add
@@ -401,7 +414,7 @@ class UnityAssetParser:
                 base_color=bcol,
                 albedo_texture=albedo_name,
                 alpha_mode=alpha_mode,
-                alpha_cutoff=float(floats.get("_Cutoff", 0.5 if is_cutout else 0.01)),
+                alpha_cutoff=alpha_cutoff,
                 is_additive=is_add,
             )
 
@@ -420,6 +433,7 @@ class UnityAssetParser:
         roots = sorted(pid for pid, tt in tr_trees.items() if int((tt.get("m_Father") or {}).get("m_PathID", 0)) == 0)
         nodes: list[TransformNode] = []
         tr_pid_to_idx: dict[int, int] = {}
+        go_pid_to_tr_idx: dict[int, int] = {}
 
         def visit_tr(pid: int, parent_idx: int, parent_path: str, parent_world: np.ndarray) -> None:
             tt = tr_trees[pid]
@@ -438,6 +452,8 @@ class UnityAssetParser:
             world_m = parent_world @ local_m
             idx = len(nodes)
             tr_pid_to_idx[pid] = idx
+            if go_pid != 0:
+                go_pid_to_tr_idx[go_pid] = idx
             nodes.append(
                 TransformNode(
                     index=idx,
@@ -538,7 +554,8 @@ class UnityAssetParser:
                 icount = int(sm["indexCount"])
                 if icount <= 0:
                     continue
-                tri_idx = full_indices[first_idx : first_idx + icount]
+                base_vertex = int(sm.get("baseVertex", 0))
+                tri_idx = (full_indices[first_idx : first_idx + icount] + base_vertex).astype(np.uint32)
                 mat_name = None
                 if sm_i < len(mat_list):
                     mpid = int(mat_list[sm_i].get("m_PathID", 0))
@@ -555,6 +572,7 @@ class UnityAssetParser:
                         bindposes=bindposes,
                         bone_node_indices=list(bone_node_indices),
                         material_name=mat_name,
+                        node_index=go_pid_to_tr_idx.get(go_pid),
                     )
                 )
 
@@ -603,22 +621,18 @@ class UnityAssetParser:
             if cid != matched_cid:
                 face_candidates.append(tmpl["character_face_v2"].format(character_id=character_id, face_name=f"{cid:04d}"))
         face_candidates.append(tmpl["character_face_common"])
-        face_path: Path | None = None
+        face_model: ParsedModel | None = None
         for fb in face_candidates:
             fpath = resolve_store_file(fb, self.cfg)
             if fpath.is_file():
-                face_path = fpath
-                break
-        if face_path is None:
-            return self.parse_model_bundle(body_path, is_character=True)
-
-        from concurrent.futures import ThreadPoolExecutor
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            f_body = pool.submit(self.parse_model_bundle, body_path, is_character=True)
-            f_face = pool.submit(self.parse_model_bundle, face_path, is_character=True)
-            body_model = f_body.result()
-            face_model = f_face.result()
+                try:
+                    face_model = self.parse_model_bundle(fpath, is_character=True)
+                    break
+                except AssetParseError:
+                    continue
+        body_model = self.parse_model_bundle(body_path, is_character=True)
+        if face_model is None:
+            return body_model
 
         skel_cfg = self.cfg.raw["skeleton"]
         head_name = str(skel_cfg["head_bone"])

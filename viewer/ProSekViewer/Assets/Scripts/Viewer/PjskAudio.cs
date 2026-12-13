@@ -35,6 +35,7 @@ namespace ProSek.Viewer
         public float Length => IsReady ? _source.clip.length : 0f;
         public string LastError { get; private set; }
         public bool IsDecoding { get; private set; }
+        public string LoadedFilePath { get; private set; }
 
         private float _volume = 1f;
 
@@ -271,6 +272,7 @@ namespace ProSek.Viewer
                 }
                 _source.clip = clip;
                 _loadedFor = bundleSuffix;
+                LoadedFilePath = path;
                 LastError = null;
                 if (_wantPlaying)
                 {
@@ -310,6 +312,7 @@ namespace ProSek.Viewer
                 _source.clip = null;
             }
             _loadedFor = null;
+            LoadedFilePath = null;
             _wantPlaying = false;
         }
 

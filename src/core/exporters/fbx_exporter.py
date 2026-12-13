@@ -245,7 +245,13 @@ def export_fbx(
             [_FbxNode("Version", [_prop_i32(232)])],
         )
         objects_children.extend([geom_node, mesh_model_node])
-        connect_oo(mesh_model_id, 0)
+        is_skinned = sm.joints is not None and sm.weights is not None and bool(sm.bone_node_indices)
+        parent_mesh_fbx = (
+            node_fbx_ids[sm.node_index]
+            if (not is_skinned and sm.node_index is not None and sm.node_index in node_fbx_ids)
+            else 0
+        )
+        connect_oo(mesh_model_id, parent_mesh_fbx)
         connect_oo(geom_id, mesh_model_id)
         if sm.material_name and sm.material_name in mat_fbx_ids:
             connect_oo(mat_fbx_ids[sm.material_name], mesh_model_id)

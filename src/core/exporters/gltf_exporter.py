@@ -204,7 +204,10 @@ def export_glb(
         if skin_idx is not None:
             mesh_node["skin"] = skin_idx
         nodes_json.append(mesh_node)
-        root_node_indices.append(mesh_node_idx)
+        if skin_idx is None and sm.node_index is not None and 0 <= sm.node_index < len(model.nodes):
+            nodes_json[sm.node_index].setdefault("children", []).append(mesh_node_idx)
+        else:
+            root_node_indices.append(mesh_node_idx)
 
     # 4. Build animations mapped by CRC32 transform path hash
     crc_to_node_idx = {n.path_crc32: n.index for n in model.nodes}

@@ -88,6 +88,8 @@ namespace ProSek.Viewer
         }
 
         public static string[] RigCandidates => PjskGeneratedConfig.CameraRigCandidates;
+        public GameObject StageRoot => _stageRoot;
+        public IReadOnlyList<GameObject> StageDecorations => _stageDecorations;
 
         private PjskBundleLoader _loader;
         private GameObject _stageRoot;

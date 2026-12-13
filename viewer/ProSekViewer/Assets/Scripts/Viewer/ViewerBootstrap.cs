@@ -47,6 +47,7 @@ namespace ProSek.Viewer
         private Live2DViewer _live2d;
         private PjskVideoPlayer _video;
         private PjskAssetBrowser _assetBrowser;
+        private PjskRecorder _recorder;
         private PreviewCapture _preview;
 
         private Mode _mode = Mode.Songs;
@@ -90,7 +91,13 @@ namespace ProSek.Viewer
         private bool _showOnlyCachedCards = true;
         private bool _showOnlyCachedLive2D = true;
         private bool _uiHidden;
+        private bool _showCreditWhenHidden = true;
+        private float _uiHiddenHintUntil;
         private bool _showLightingPanel;
+        private bool _showExportPanel;
+        private Vector2 _exportScroll;
+        private bool _exportIncludeAnim = true;
+        private string _lastExportSummary = string.Empty;
         private bool _stopVideoRequested;
         private bool _audioOnlyMode;
         private float _fps;
@@ -245,6 +252,7 @@ namespace ProSek.Viewer
                 _loader = new PjskBundleLoader(_store);
                 _player = gameObject.AddComponent<LivePvPlayer>();
                 _player.Initialize(_loader);
+                _recorder = gameObject.AddComponent<PjskRecorder>();
 
                 _assetBrowser = gameObject.AddComponent<PjskAssetBrowser>();
                 _assetBrowser.Initialize(_store, _loader);
@@ -335,6 +343,35 @@ namespace ProSek.Viewer
             }
 
             bool typing = GUIUtility.keyboardControl != 0;
+            if (!typing && (Input.GetKeyDown(KeyCode.H) || Input.GetKeyDown(KeyCode.F1)))
+            {
+                SetUiHidden(!_uiHidden);
+            }
+            if (!typing && Input.GetKeyDown(KeyCode.Escape))
+            {
+                if (_uiHidden)
+                {
+                    SetUiHidden(false);
+                }
+                else if (_showExportPanel || _showLightingPanel)
+                {
+                    _showExportPanel = false;
+                    _showLightingPanel = false;
+                }
+            }
+            if (!typing && (Input.GetKeyDown(KeyCode.R) || Input.GetKeyDown(KeyCode.F9)))
+            {
+                ToggleRecording();
+            }
+            if (!typing && Input.GetKeyDown(KeyCode.F12))
+            {
+                CaptureCleanScreenshotNow();
+            }
+            if (!typing && Input.GetKeyDown(KeyCode.E))
+            {
+                _showExportPanel = !_showExportPanel;
+                if (_showExportPanel) _showLightingPanel = false;
+            }
             if (!typing && Input.GetKeyDown(KeyCode.Space) && _player != null && _player.IsLoaded)
             {
                 _player.TogglePlay();
@@ -353,6 +390,153 @@ namespace ProSek.Viewer
                 return;
             }
             HandleFreeCamera();
+        }
+
+        private void LateUpdate()
+        {
+            if (_preview != null || _recorder == null || !_recorder.IsRecording)
+            {
+                return;
+            }
+            if (_audio != null && _audio.IsReady && !string.IsNullOrEmpty(_audio.LoadedFilePath))
+            {
+                _recorder.SetLateAudioSource(_audio.LoadedFilePath, CurrentAudioCaptureTime());
+            }
+            Texture vidTex = (_video != null && _video.IsPlaying) ? _video.Image : null;
+            LivePvPlayer activePv = (_player != null && _player.IsLoaded) ? _player : null;
+            _recorder.CaptureFrame(activePv, _freeCamera, vidTex);
+
+            if (activePv != null && !activePv.Loop && !activePv.IsPlaying &&
+                activePv.CameraDuration > 1f && activePv.CameraTime >= activePv.CameraDuration - 0.05)
+            {
+                StopRecordingNow();
+            }
+        }
+
+        private void SetUiHidden(bool hidden)
+        {
+            _uiHidden = hidden;
+            if (hidden)
+            {
+                _uiHiddenHintUntil = Time.unscaledTime + 2.2f;
+            }
+        }
+
+        private float CurrentAudioCaptureTime()
+        {
+            if (_player != null && _player.IsLoaded)
+            {
+                float off = _audio != null ? _audio.AudioOffset : 0f;
+                return Mathf.Max(0f, (float)_player.CameraTime + off);
+            }
+            if (_audio != null && _audio.IsReady)
+            {
+                return Mathf.Max(0f, _audio.Time);
+            }
+            return 0f;
+        }
+
+        private string ActiveCaptureTag()
+        {
+            if (_selected != null && ((_player != null && _player.IsLoaded) || (_video != null && _video.IsPlaying)))
+            {
+                return $"mv_{_selected.id:0000}";
+            }
+            if (_mode == Mode.Stages && _selectedStageItem != null)
+            {
+                return $"stage_{_selectedStageItem.StageId:0000}";
+            }
+            if (_mode == Mode.Characters && _selectedCharacter != null)
+            {
+                return $"chr_{_selectedCharacter.id:00}";
+            }
+            if (_mode == Mode.Live2D && _live2dSelected != null)
+            {
+                return _live2dSelected.assetName;
+            }
+            return _mode.ToString().ToLowerInvariant();
+        }
+
+        private void CaptureCleanScreenshotNow()
+        {
+            if (_recorder == null)
+            {
+                _recorder = gameObject.GetComponent<PjskRecorder>() ?? gameObject.AddComponent<PjskRecorder>();
+            }
+            Texture vidTex = (_video != null && _video.IsPlaying) ? _video.Image : null;
+            LivePvPlayer activePv = (_player != null && _player.IsLoaded) ? _player : null;
+            string saved = _recorder.CaptureCleanScreenshot(activePv, _freeCamera, vidTex, ActiveCaptureTag());
+            _status = "Captured " + Path.GetFileName(saved);
+        }
+
+        private void ToggleRecording()
+        {
+            if (_recorder == null)
+            {
+                _recorder = gameObject.GetComponent<PjskRecorder>() ?? gameObject.AddComponent<PjskRecorder>();
+            }
+            if (_recorder.IsFinalizing)
+            {
+                return;
+            }
+            if (_recorder.IsRecording)
+            {
+                StopRecordingNow();
+                return;
+            }
+
+            string audioPath = (_audio != null && !string.IsNullOrEmpty(_audio.LoadedFilePath)) ? _audio.LoadedFilePath : null;
+            float audioStart = CurrentAudioCaptureTime();
+            if (_recorder.StartRecording(ActiveCaptureTag(), audioPath, audioStart, 1280, 720, 60))
+            {
+                _status = "Recording 60fps MP4... (press R or Stop to finish)";
+            }
+        }
+
+        private void StartRecordingFromMvStart()
+        {
+            if (_player == null || !_player.IsLoaded)
+            {
+                return;
+            }
+            if (_recorder != null && _recorder.IsRecording)
+            {
+                StopRecordingNow();
+                return;
+            }
+            float startAt = _player.CameraDuration > LivePvPlayer.DefaultMvStartTime + 2f
+                ? LivePvPlayer.DefaultMvStartTime
+                : 0f;
+            _player.Seek(startAt);
+            if (!_player.IsPlaying)
+            {
+                _player.Play();
+            }
+            if (_recorder == null)
+            {
+                _recorder = gameObject.GetComponent<PjskRecorder>() ?? gameObject.AddComponent<PjskRecorder>();
+            }
+            string audioPath = (_audio != null && !string.IsNullOrEmpty(_audio.LoadedFilePath)) ? _audio.LoadedFilePath : null;
+            float audioOff = _audio != null ? _audio.AudioOffset : 0f;
+            if (_recorder.StartRecording(ActiveCaptureTag(), audioPath, Mathf.Max(0f, startAt + audioOff), 1280, 720, 60))
+            {
+                _status = "Recording MV from start (60fps MP4)...";
+            }
+        }
+
+        private void StopRecordingNow()
+        {
+            if (_recorder == null || !_recorder.IsRecording)
+            {
+                return;
+            }
+            _status = "Finalizing MP4 recording...";
+            _recorder.StopRecordingAsync(savedPath =>
+            {
+                _status = string.IsNullOrEmpty(savedPath)
+                    ? "Recording failed: " + _recorder.LastError
+                    : "Saved recording: " + Path.GetFileName(savedPath);
+            });
         }
 
         private void HandleFreeCamera()
@@ -460,6 +644,15 @@ namespace ProSek.Viewer
                 {
                     GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _video.Image, ScaleMode.ScaleToFit);
                 }
+                if (_uiHidden)
+                {
+                    DrawHiddenUiOverlay(true);
+                    return;
+                }
+                if (GUI.Button(new Rect(Screen.width - 220f, 12f, 82f, 30f), "Hide UI"))
+                {
+                    SetUiHidden(true);
+                }
                 if (GUI.Button(new Rect(Screen.width - 130f, 12f, 110f, 30f), "Stop MV"))
                 {
                     _stopVideoRequested = true;
@@ -467,7 +660,7 @@ namespace ProSek.Viewer
                 string audioInfo = _audio != null && _audio.IsReady
                     ? $"  |  audio {_audio.Time:F1}s / {_audio.Length:F1}s"
                     : (_audio != null && _audio.IsDecoding ? "  |  decoding audio..." : string.Empty);
-                GUI.Box(new Rect(12f, 12f, 360f, 28f), $"2D/Orig MV {_video.Time:F1}s / {_video.Length:F1}s{audioInfo}");
+                GUI.Box(new Rect(12f, 12f, 380f, 28f), $"2D/Orig MV {_video.Time:F1}s / {_video.Length:F1}s{audioInfo}");
                 return;
             }
 
@@ -490,14 +683,11 @@ namespace ProSek.Viewer
             }
             if (_uiHidden)
             {
-                DrawCredit(true);
-                Color prevCol = GUI.color;
-                GUI.color = new Color(1f, 1f, 1f, 0.55f);
-                if (GUI.Button(new Rect(10, 10, 86, 24), "Show UI"))
+                if (_showCreditWhenHidden)
                 {
-                    _uiHidden = false;
+                    DrawCredit(true);
                 }
-                GUI.color = prevCol;
+                DrawHiddenUiOverlay(false);
                 GUI.skin = prevSkin;
                 return;
             }
@@ -509,6 +699,10 @@ namespace ProSek.Viewer
             if (_showLightingPanel)
             {
                 DrawCameraAndLightingPanel();
+            }
+            if (_showExportPanel)
+            {
+                DrawExportModelsPanel();
             }
 
             if ((_assetBrowser != null && _assetBrowser.IsBusy) ||
@@ -633,16 +827,66 @@ namespace ProSek.Viewer
             GUILayout.EndArea();
         }
 
+        private void DrawHiddenUiOverlay(bool is2dVideo)
+        {
+            Vector2 mp = Event.current != null ? Event.current.mousePosition : new Vector2(999f, 999f);
+            bool hoverTop = mp.y >= 0f && mp.y <= 40f;
+            if (hoverTop)
+            {
+                Color prev = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, 0.88f);
+                GUILayout.BeginArea(new Rect(10f, 8f, 540f, 30f));
+                GUILayout.BeginHorizontal(GUI.skin.box);
+                if (GUILayout.Button("Show UI (H)", GUILayout.Width(96f)))
+                {
+                    SetUiHidden(false);
+                }
+                if (GUILayout.Button("Capture (F12)", GUILayout.Width(102f)))
+                {
+                    CaptureCleanScreenshotNow();
+                }
+                bool isRec = _recorder != null && _recorder.IsRecording;
+                Color prevBtn = GUI.color;
+                if (isRec) GUI.color = new Color(1f, 0.42f, 0.42f, 0.96f);
+                string recLabel = isRec ? $"Stop Rec ({_recorder.RecordedSeconds:F1}s)" : "Record (R)";
+                if (GUILayout.Button(recLabel, GUILayout.Width(132f)))
+                {
+                    ToggleRecording();
+                }
+                GUI.color = prevBtn;
+                if (!is2dVideo)
+                {
+                    _showCreditWhenHidden = GUILayout.Toggle(_showCreditWhenHidden, "Credit", GUILayout.Width(66f));
+                }
+                else if (GUILayout.Button("Stop MV", GUILayout.Width(76f)))
+                {
+                    _stopVideoRequested = true;
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.EndArea();
+                GUI.color = prev;
+            }
+            else if (Time.unscaledTime < _uiHiddenHintUntil)
+            {
+                float alpha = Mathf.Clamp01((_uiHiddenHintUntil - Time.unscaledTime) / 0.8f);
+                Color prev = GUI.color;
+                GUI.color = new Color(1f, 1f, 1f, alpha * 0.85f);
+                GUI.Box(new Rect(Screen.width * 0.5f - 210f, 14f, 420f, 28f),
+                    "UI hidden — press H or Esc (or move cursor to top edge) to restore");
+                GUI.color = prev;
+            }
+        }
+
         private void DrawTopBar()
         {
             GUILayout.BeginArea(new Rect(336, 8, Screen.width - 344, 30));
             GUILayout.BeginHorizontal(GUI.skin.box);
-            if (GUILayout.Button("Songs", GUILayout.Width(62))) _deferred = () => SwitchMode(Mode.Songs);
-            if (GUILayout.Button("Stages", GUILayout.Width(64))) _deferred = () => SwitchMode(Mode.Stages);
-            if (GUILayout.Button("Characters", GUILayout.Width(86))) _deferred = () => SwitchMode(Mode.Characters);
-            if (GUILayout.Button("Cards", GUILayout.Width(58))) _deferred = () => SwitchMode(Mode.Cards);
-            if (GUILayout.Button("Live2D", GUILayout.Width(64))) _deferred = () => SwitchMode(Mode.Live2D);
-            if (GUILayout.Button("Audio", GUILayout.Width(58)))
+            if (GUILayout.Button("Songs", GUILayout.Width(56))) _deferred = () => SwitchMode(Mode.Songs);
+            if (GUILayout.Button("Stages", GUILayout.Width(58))) _deferred = () => SwitchMode(Mode.Stages);
+            if (GUILayout.Button("Characters", GUILayout.Width(80))) _deferred = () => SwitchMode(Mode.Characters);
+            if (GUILayout.Button("Cards", GUILayout.Width(52))) _deferred = () => SwitchMode(Mode.Cards);
+            if (GUILayout.Button("Live2D", GUILayout.Width(58))) _deferred = () => SwitchMode(Mode.Live2D);
+            if (GUILayout.Button("Audio", GUILayout.Width(52)))
             {
                 _deferred = () =>
                 {
@@ -650,7 +894,7 @@ namespace ProSek.Viewer
                     _assetBrowser?.SetFilterPreset("audio");
                 };
             }
-            if (GUILayout.Button("Assets", GUILayout.Width(62)))
+            if (GUILayout.Button("Assets", GUILayout.Width(56)))
             {
                 _deferred = () =>
                 {
@@ -658,20 +902,46 @@ namespace ProSek.Viewer
                     _assetBrowser?.EnsureIndexLoaded();
                 };
             }
-            if (GUILayout.Button("Cam/Light", GUILayout.Width(78)))
+            if (GUILayout.Button("Cam/Light", GUILayout.Width(74)))
             {
-                _deferred = () => _showLightingPanel = !_showLightingPanel;
+                _deferred = () =>
+                {
+                    _showLightingPanel = !_showLightingPanel;
+                    if (_showLightingPanel) _showExportPanel = false;
+                };
             }
-            if (GUILayout.Button("Hide UI", GUILayout.Width(64))) _deferred = () => _uiHidden = true;
-            if (GUILayout.Button("Capture", GUILayout.Width(66)))
+            Color prevExp = GUI.color;
+            if (_showExportPanel) GUI.color = Color.cyan;
+            if (GUILayout.Button("Export Models", GUILayout.Width(98)))
             {
-                string file = $"ProSek_{DateTime.Now:yyyyMMdd_HHmmss}.png";
-                ScreenCapture.CaptureScreenshot(file);
-                _status = "captured " + file;
+                _deferred = () =>
+                {
+                    _showExportPanel = !_showExportPanel;
+                    if (_showExportPanel) _showLightingPanel = false;
+                };
             }
+            GUI.color = prevExp;
+            if (GUILayout.Button("Hide UI", GUILayout.Width(62))) _deferred = () => SetUiHidden(true);
+            if (GUILayout.Button("Capture", GUILayout.Width(62)))
+            {
+                _deferred = CaptureCleanScreenshotNow;
+            }
+            bool isRec = _recorder != null && _recorder.IsRecording;
+            bool isFin = _recorder != null && _recorder.IsFinalizing;
+            Color prevRec = GUI.color;
+            if (isRec) GUI.color = new Color(1f, 0.36f, 0.36f, 1f);
+            else if (isFin) GUI.color = new Color(1f, 0.82f, 0.35f, 1f);
+            string recText = isFin
+                ? "Saving..."
+                : (isRec ? $"Stop {_recorder.RecordedSeconds:F1}s" : "Record");
+            if (GUILayout.Button(recText, GUILayout.Width(isRec ? 86 : 64)))
+            {
+                _deferred = ToggleRecording;
+            }
+            GUI.color = prevRec;
             GUILayout.FlexibleSpace();
             GUILayout.Label($"{_fps:F0} fps");
-            GUILayout.Label(Shorten(_status, 72));
+            GUILayout.Label(Shorten(_status, 48));
             GUILayout.EndHorizontal();
             GUILayout.EndArea();
         }
@@ -1180,7 +1450,7 @@ namespace ProSek.Viewer
             if (_selected == null) return;
 
             float w = 360f;
-            float h = _selectedJacketTex != null ? 440f : 330f;
+            float h = _selectedJacketTex != null ? 500f : 390f;
             GUILayout.BeginArea(new Rect(Screen.width - w - 8, 44, w, h), GUI.skin.box);
             string artistSuffix = string.IsNullOrEmpty(_selected.artist) ? string.Empty : $"  —  {_selected.artist}";
             GUILayout.Label($"{_selected.id}: {_selected.title}{artistSuffix}");
@@ -1379,6 +1649,27 @@ namespace ProSek.Viewer
                     ? "decoding audio..."
                     : (_audio.IsReady ? $"audio {_audio.Length:F1}s" : (_audio.LastError ?? "loading audio")));
             GUILayout.Label(audioState);
+
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            bool isRec = _recorder != null && _recorder.IsRecording;
+            Color prevCol = GUI.color;
+            if (isRec) GUI.color = new Color(1f, 0.36f, 0.36f, 1f);
+            if (GUILayout.Button(isRec ? $"Stop Rec ({_recorder.RecordedSeconds:F1}s)" : "Record Clip"))
+            {
+                _deferred = ToggleRecording;
+            }
+            GUI.color = prevCol;
+            if (!isRec && GUILayout.Button("Rec Full MV"))
+            {
+                _deferred = StartRecordingFromMvStart;
+            }
+            if (GUILayout.Button("Export Models"))
+            {
+                _showExportPanel = true;
+                _showLightingPanel = false;
+            }
+            GUILayout.EndHorizontal();
         }
 
         private void DrawCharacterDetails()
@@ -1473,21 +1764,187 @@ namespace ProSek.Viewer
             GUILayout.EndArea();
         }
 
+        private void DrawExportModelsPanel()
+        {
+            GUILayout.BeginArea(new Rect(336f, 44f, 410f, Mathf.Min(460f, Screen.height - 60f)), GUI.skin.box);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Export 3D Models (glTF 2.0 .glb / Binary FBX 7400)");
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("X", GUILayout.Width(26f)))
+            {
+                _showExportPanel = false;
+            }
+            GUILayout.EndHorizontal();
+
+            string expDir = PjskExporter.DefaultExportDirectory();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Folder: " + Shorten(expDir, 40));
+            if (GUILayout.Button("Open Folder", GUILayout.Width(94f)))
+            {
+                try
+                {
+                    Directory.CreateDirectory(expDir);
+                    if (Application.platform == RuntimePlatform.WindowsPlayer || Application.platform == RuntimePlatform.WindowsEditor)
+                    {
+                        System.Diagnostics.Process.Start("explorer.exe", "\"" + expDir.Replace('/', '\\') + "\"");
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+            GUILayout.EndHorizontal();
+
+            _exportIncludeAnim = GUILayout.Toggle(_exportIncludeAnim, "Include active animation clip (when loaded)");
+            GUILayout.Space(4f);
+
+            var stageRoots = new List<GameObject>();
+            if (_player != null && _player.StageRoot != null)
+            {
+                stageRoots.Add(_player.StageRoot);
+                foreach (GameObject deco in _player.StageDecorations)
+                {
+                    if (deco != null) stageRoots.Add(deco);
+                }
+            }
+            else if (_activeStageOrSceneGo != null)
+            {
+                stageRoots.Add(_activeStageOrSceneGo);
+            }
+
+            var activeDancers = new List<GameObject>();
+            if (_dancers != null)
+            {
+                foreach (GameObject d in _dancers.Dancers)
+                {
+                    if (d != null && d.activeInHierarchy)
+                    {
+                        activeDancers.Add(d);
+                    }
+                }
+            }
+
+            _exportScroll = GUILayout.BeginScrollView(_exportScroll, GUILayout.ExpandHeight(true));
+
+            if (stageRoots.Count > 0 && activeDancers.Count > 0)
+            {
+                GUILayout.Label("Combined MV Scene (Stage + Decorations + All Dancers):");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Export MV Scene (.glb)"))
+                {
+                    var all = new List<GameObject>(stageRoots);
+                    all.AddRange(activeDancers);
+                    string stem = _selected != null ? $"mv_scene_{_selected.id:0000}" : "mv_scene";
+                    ExportEnsembleModels(all, stem, null, true, true);
+                }
+                if (GUILayout.Button("Export MV Scene (.fbx)"))
+                {
+                    var all = new List<GameObject>(stageRoots);
+                    all.AddRange(activeDancers);
+                    string stem = _selected != null ? $"mv_scene_{_selected.id:0000}" : "mv_scene";
+                    ExportEnsembleModels(all, stem, null, false, true);
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.Space(6f);
+            }
+
+            if (stageRoots.Count > 0)
+            {
+                string stLabel = stageRoots[0].name + (stageRoots.Count > 1 ? $" (+{stageRoots.Count - 1} deco)" : string.Empty);
+                GUILayout.Label($"Stage / Scene: {stLabel}");
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Export Stage (.glb)"))
+                {
+                    ExportEnsembleModels(stageRoots, stageRoots[0].name, null, true, stageRoots.Count > 1);
+                }
+                if (GUILayout.Button("Export Stage (.fbx)"))
+                {
+                    ExportEnsembleModels(stageRoots, stageRoots[0].name, null, false, stageRoots.Count > 1);
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.Space(6f);
+            }
+
+            if (activeDancers.Count > 0)
+            {
+                GUILayout.Label($"Characters / Dancers ({activeDancers.Count} active):");
+                AnimationClip clip = _exportIncludeAnim && _dancers != null ? _dancers.ActiveClip : null;
+                for (int i = 0; i < activeDancers.Count; i++)
+                {
+                    GameObject d = activeDancers[i];
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label(Shorten($"{i + 1}. {d.name}", 22), GUILayout.Width(160f));
+                    if (GUILayout.Button("glTF (.glb)"))
+                    {
+                        ExportLoadedModel(d, clip, true);
+                    }
+                    if (GUILayout.Button("FBX (.fbx)"))
+                    {
+                        ExportLoadedModel(d, clip, false);
+                    }
+                    GUILayout.EndHorizontal();
+                }
+            }
+
+            if (stageRoots.Count == 0 && activeDancers.Count == 0)
+            {
+                GUILayout.Label("Load a 3D MV (Songs), Stage/Area (Stages), or Character (Characters) first to export its 3D meshes, rig, and textures.");
+            }
+
+            GUILayout.EndScrollView();
+
+            if (!string.IsNullOrEmpty(_lastExportSummary))
+            {
+                GUILayout.Space(4f);
+                GUILayout.Label(_lastExportSummary);
+            }
+            GUILayout.EndArea();
+        }
+
         private void ExportLoadedModel(GameObject modelGo, AnimationClip clip, bool glb)
+        {
+            if (modelGo == null) return;
+            ExportEnsembleModels(new[] { modelGo }, modelGo.name, clip, glb, false);
+        }
+
+        private void ExportEnsembleModels(
+            IReadOnlyList<GameObject> roots,
+            string baseName,
+            AnimationClip clip,
+            bool glb,
+            bool preserveRootTransforms)
         {
             try
             {
                 string dir = PjskExporter.DefaultExportDirectory();
                 string ext = glb ? ".glb" : ".fbx";
-                string safeName = string.IsNullOrEmpty(modelGo.name) ? "model" : modelGo.name;
+                string safeName = string.IsNullOrEmpty(baseName) ? "model" : baseName;
+                foreach (char c in Path.GetInvalidFileNameChars())
+                {
+                    safeName = safeName.Replace(c, '_');
+                }
                 string outPath = Path.Combine(dir, $"{safeName}_{DateTime.Now:HHmmss}{ext}");
-                if (glb) PjskExporter.ExportGlb(modelGo, outPath, clip);
-                else PjskExporter.ExportFbx(modelGo, outPath, clip);
-                _status = "Exported " + outPath;
+                PjskExporter.ExportReport rep;
+                if (glb)
+                {
+                    PjskExporter.ExportGlb(roots, safeName, outPath, clip, preserveRootTransforms, out rep);
+                }
+                else
+                {
+                    PjskExporter.ExportFbx(roots, safeName, outPath, clip, preserveRootTransforms, out rep);
+                }
+                double mb = rep.ByteLength / (1024.0 * 1024.0);
+                _lastExportSummary =
+                    $"Saved {Path.GetFileName(rep.Path)} ({mb:F2} MB): {rep.MeshCount} meshes, " +
+                    $"{rep.VertexCount:N0} verts, {rep.TriangleCount:N0} tris, {rep.TextureCount} tex" +
+                    (rep.SkinCount > 0 ? $", {rep.SkinCount} skin(s)" : string.Empty) +
+                    (rep.HasAnimation ? ", +anim" : string.Empty);
+                _status = _lastExportSummary;
             }
             catch (Exception e)
             {
-                _status = "Export failed: " + e.Message;
+                _lastExportSummary = "Export failed: " + e.Message;
+                _status = _lastExportSummary;
                 Debug.LogError($"[ProSek] export failed: {e}");
             }
         }
@@ -1850,6 +2307,10 @@ namespace ProSek.Viewer
 
         private void StopPlayback()
         {
+            if (_recorder != null && _recorder.IsRecording)
+            {
+                StopRecordingNow();
+            }
             _audioOnlyMode = false;
             StopVideo();
             if (_player != null)
