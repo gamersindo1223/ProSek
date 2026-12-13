@@ -328,3 +328,32 @@
 - Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`).
 - Verified re-exported `dancer_0001.fbx`, `dancer_0630.fbx`, `stage_0001.fbx`, `stage_0630.fbx`, `py_stage_0023.fbx`, and Python `py_miku_0001.fbx` with **0 errors** in both **Three.js `FBXLoader.js`** (`dancer_0001.fbx`: 8 skinned meshes, 13,005 tris, 8/8 embedded PNG textured materials, symmetric `1.549m` T-pose bbox, `125.02s` `motion_0001` clip) and **Blender 5.1** (EEVEE visual renders confirmed upright, un-mirrored `"01"` shoulder mark, transparent sparkling eye highlights, and clean frame 1 & frame 360 dance poses on Miku and Kanade).
 - Added FBX `7400` structural assertions (`GlobalSettings`, `Definitions`, `Documents`, `Layer`, `Texture.FileName`, `BindPose`, binary footer) to `tests/test_exporters.py`; `python -m unittest discover -s tests -t . -v`: **18/18 tests PASS** (including `test_hardcode_lint.py`).
+
+## 2026-12-13 — Complete 3D MV Shader, Post-FX, Planar Reflection & Character Shadow Parity
+
+### What Was Implemented (1:1 from Decompiled GLSL ES 3.00 & `libil2cpp.so`)
+1. **RE Codegen Extension (`games/pjsekai.yaml`, `tools/codegen/generate.py`, `generated/*`, `PjskGeneratedTypes.cs`)**:
+   - Generated 23 additional timeline/rendering MonoBehaviour & PlayableAsset types from `dump_kit/dump.cs`: `ChromaticAberrationTrack/Clip`, `DirectionalBlurTrack/Clip`, `ScreenDistortionTrack/Clip`, `SolarizationTrack/Clip`, `IncidentLightTrack/Clip`, `MainCameraUvScrollTrack/Clip`, `LegacyDofTrack/Clip`, `CharacterReflectionColorBlendTrack/Clip`, `SekaiGlobalCharacterShadowLight`, `MaterialST`, `LiveMonitor`, and `Sekai.LivePerformance.CharacterShadow*`.
+   - Fixed `LivePvPlayer.LoadMainTimeline` / `CharacterPlayer` to prefer `timeline.playable` over leftover `sample.playable` assets shipped inside MV bundles (e.g. `0100/camera`).
+2. **All Remaining Camera Post-FX Passes (`ProSekPostProcess.shader`, `PjskPostProcess.cs`)**:
+   - `MainCameraUvScroll` (`Clamp` / `Repeat` / `Mirror` wrap + `applyToScreenPos`).
+   - `ScreenDistortion` (exact 3-harmonic sine wave + `_ScreenDistortionNoiseTexture` aspect-scaled scroll).
+   - `ChromaticAberration` (`FullScreen` `_offsetR/G/B * 0.1f` from `VA 0x5489308` + `Lateral` radial `-0.0333333351` distortion).
+   - `DirectionalBlur` & `RadialBlur` (Pass 11 exact 8-tap symmetric `8/21` and 16-tap radial `32/85` parabolic bell kernels with `(90° - deg)` direction mapping from `VA 0xAB7FA6C`).
+   - `IncidentLight` orders 0..2 (`Add` Flare & `Multiply` Para using `1 / (len * len)` from `GetIncidentLightVector` `VA 0xAB7FC3C`).
+   - `Solarization`, **Dual 3D LUT crossfade** (`_FrontLut` + `_BackLut` both sampling pre-LUT color), `LegacyDof` fallback in `PassDofCocPack`, and global `_PerformanceElapsedTime`.
+3. **Specialized Stage, Planar Reflection, Monitor & Effect Shaders**:
+   - **`ProSekStage.shader` + `PjskPlanarReflection.cs`**: Real-time mirrored planar floor reflection camera (half-res ARGB32 RT, oblique clip plane, `_SekaiRenderingReflectionPass` alpha=1 coverage, `CharacterReflectionColorBlendTrack` modulation, and Mode 1 water ripple distortion / polar UV), `LightMap-Emission` inverse-intensity glow, `Brightness/SphereMap` view-normal matcap, and `Penlight`/`FixedPenlight`/`Psylium` vertex-color LUT lookup.
+   - **`ProSekMonitor.shader` + `PjskLiveMonitor.cs`**: Exact `Sekai/Live/Brightness/Monitor` sprite-sheet UV animation (`_LocalTime`, `_SheetValue`), `_BgTex` compositing, distance-faded LED `_SubTex` scanline mask, `_Brightness`/`_Fade`/`_FadeColor` + runtime `LiveMonitor` & `MaterialST` synchronization.
+   - **`ProSekStageFX.shader`**: Exact 8-mode effect shader covering `Billboard-{Add,Transparent}` / `Flare/Billboard-Add`, `CrossLightFlare`, `RimDark-{Add,Transparent}` (`ndv^3`), `Specular/Transparent` (Phong reflect), `ColorMap-Smoke` / `ColorMap-Add-Smoke`, `ColorMap-Mask-Distortion` (dual scrolling distortion + world-Y `_Soft` fade), `Soft-Transparent`, and `Particle/Uber-{Opaque,Transparent,Brightness}`.
+4. **Character Floor Shadows, CollaboE Variants, WaterEye & Outline Polish**:
+   - **`ProSekCharacterShadow.shader` + `PjskCharacterShadow.cs` + `CharacterPlayer.cs`**: Projected/directional floor shadow quads beneath active dancers driven by `CharacterShadowTrack`/`CharacterShadowClip` with foot-height alpha attenuation and reflection-pass clipping.
+   - **`ProSekCharacterToon.shader` + `PjskMaterialRemap.cs`**: `WaterEyeTrack` animated watery eye shimmer (`_WaterEyeWeight`), `Toon-CollaboE-Pearl` (`_DetailMap` + iridescent Fresnel + emission), `Toon-CollaboE-Eye` (sclera + iris + highlight composition), `_OutlineOffset` clip-Z bias, and `_UseOutlineSecondNormal` tangent normal support. Registered all 3 new shaders in `ProSekTools.PinnedShaders` (18 pinned total).
+
+### Verification
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` (`BuildWindows`) and `viewer/Build/ProSekViewer.exe` (`BuildPlayer`) with **0 errors** (`size=78,363,213 B`, 18 pinned shaders).
+- Visually verified headless renders across 3 MVs:
+  - **`0630` (*幸福刑*)** at `9.47s`, `36.33s`, `67.83s`, `98.75s`: zero regressions on pastel purple bars, lighting, bloom, and DoF.
+  - **`0001` (*Tell Your World*)** at `10.50s`, `48.35s`, `60.25s`: `stage materials=23 unsupported=0 | dancer materials=8 unsupported=0`, planar reflection active at `y=0.000`, `IncidentLight` (101 clips), vertical `DirectionalBlur` (22 clips), and outward `RadialBlur` verified visually.
+  - **`0100`** at `43.29s`, `50.30s`, `66.98s`, `84.95s`: `stage materials=23 unsupported=0 | dancer materials=169 unsupported=0`, live planar floor reflections of dancers' sneakers & monitors, full `Solarization` inversion, horizontal wave `ScreenDistortion` (167 clips), `ChromaticAberration` RGB split (23 clips), and `CharacterShadowTrack` verified visually.
+- `python -m unittest discover -s tests -t . -v`: **18/18 tests PASS** (`OK`, including `test_codegen_is_byte_deterministic` and `test_hardcode_lint`).

@@ -26,6 +26,7 @@ namespace ProSek.Viewer
         private const float FlarePosWeight = 0.01f;     // PARAMETER_POSITION_WEIGHT (0x5421DD8)
         private const float FlareScaleWeight = 0.10f;   // PARAMETER_SCALE_WEIGHT (0x5421DD8)
         private const int MaxFlareOrders = 4;
+        private const int MaxIncidentLightOrders = 3;
         private const int BloomOctaves = 7;
 
         private const int PassBloomExtract = 0;
@@ -39,6 +40,7 @@ namespace ProSek.Viewer
         private const int PassSatBlurPrep = 8;
         private const int PassComposite = 9;
         private const int PassPostPropFade = 10;
+        private const int PassDirectionalBlur = 11;
 
         private sealed class TimedClip<T> where T : class
         {
@@ -89,16 +91,29 @@ namespace ProSek.Viewer
         private readonly List<TimedClip<Sekai.Core.Live.SaturationClip>> _sats = new List<TimedClip<Sekai.Core.Live.SaturationClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.SaturationBlurClip>> _satBlurs = new List<TimedClip<Sekai.Core.Live.SaturationBlurClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.SekaiDofClip>> _dofs = new List<TimedClip<Sekai.Core.Live.SekaiDofClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.LegacyDofClip>> _legacyDofs = new List<TimedClip<Sekai.Core.Live.LegacyDofClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.FadeOutClip>> _fades = new List<TimedClip<Sekai.Core.Live.FadeOutClip>>();
         private readonly List<TimedClip<Sekai.Core.Live.MeshFlareParaClip>> _flares = new List<TimedClip<Sekai.Core.Live.MeshFlareParaClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.ChromaticAberrationClip>> _chromaticAberrations = new List<TimedClip<Sekai.Core.Live.ChromaticAberrationClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.DirectionalBlurClip>> _directionalBlurs = new List<TimedClip<Sekai.Core.Live.DirectionalBlurClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.ScreenDistortionClip>> _screenDistortions = new List<TimedClip<Sekai.Core.Live.ScreenDistortionClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.SolarizationClip>> _solarizations = new List<TimedClip<Sekai.Core.Live.SolarizationClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.IncidentLightClip>> _incidentLights = new List<TimedClip<Sekai.Core.Live.IncidentLightClip>>();
+        private readonly List<TimedClip<Sekai.Core.Live.MainCameraUvScrollClip>> _uvScrolls = new List<TimedClip<Sekai.Core.Live.MainCameraUvScrollClip>>();
         private readonly List<(double start, double end)> _camDecoPostFxWindows = new List<(double start, double end)>();
 
-        // Sampled frame state
+        // Sampled frame state (Dual-LUT Front + Back)
         private Texture3D _activeLut;
         private bool _lutIsWhole = true;
         private float _lutWeight;
         private Vector2 _lutPos = new Vector2(0f, 1f);
         private Vector2 _nonLutPos = new Vector2(0f, -1f);
+
+        private Texture3D _backLut;
+        private bool _backLutIsWhole = true;
+        private float _backLutWeight;
+        private Vector2 _backLutPos = new Vector2(0f, 1f);
+        private Vector2 _backNonLutPos = new Vector2(0f, -1f);
 
         private bool _hasOverlay;
         private Color _brightColor = new Color(0.5f, 0.5f, 0.5f, 1f);
@@ -118,6 +133,47 @@ namespace ProSek.Viewer
         private float _dofAperture = 6.5f;
         private float _dofFocalLength;
         private bool _dofDisableForeBokeh = true;
+
+        private bool _hasLegacyDof;
+        private float _legacyDofTransitionRange = 1f;
+        private float _legacyDofFocalRegion = 1f;
+
+        // ChromaticAberration
+        private bool _hasChromaticAberration;
+        private int _chromaticAberrationParamType;
+        private Vector2 _chromaticOffsetR;
+        private Vector2 _chromaticOffsetG;
+        private Vector2 _chromaticOffsetB;
+        private Vector3 _chromaticScale;
+
+        // Directional / Radial Blur
+        private int _dirBlurMode; // 0 = off, 1 = directional, 2 = radial
+        private float _dirBlurStrength;
+        private float _dirBlurDirectionDeg;
+        private Vector2 _radialBlurCenter;
+
+        // ScreenDistortion
+        private float _distortionIntensity;
+        private float _distortionScale = 1f;
+        private float _distortionOffset;
+        private bool _distortionUseNoise;
+        private Texture2D _distortionNoiseTex;
+        private Vector2 _distortionNoiseScale = Vector2.one;
+        private Vector2 _distortionNoiseScroll;
+        private float _sampledTime;
+
+        // Solarization
+        private float _solarization;
+
+        // IncidentLight (orders 0..2)
+        private readonly bool[] _incidentActive = new bool[MaxIncidentLightOrders];
+        private readonly Color[] _incidentColor = new Color[MaxIncidentLightOrders];
+        private readonly Vector4[] _incidentVector = new Vector4[MaxIncidentLightOrders];
+
+        // MainCameraUvScroll
+        private Vector2 _uvScrollOffset;
+        private int _uvScrollWrapMode;
+        private bool _uvScrollApplyToScreenPos;
 
         private Color _vignetteColor = Color.black;
         private Vector2 _vignetteCenter = new Vector2(0.5f, 0.5f);
@@ -161,7 +217,7 @@ namespace ProSek.Viewer
         }
 
         public string Summary =>
-            $"lut={_luts.Count} overlay={_overlays.Count} vig={_vignettes.Count} bloom={_blooms.Count} sat={_sats.Count} satBlur={_satBlurs.Count} dof={_dofs.Count} flare={_flares.Count} fade={_fades.Count}";
+            $"lut={_luts.Count} overlay={_overlays.Count} vig={_vignettes.Count} bloom={_blooms.Count} sat={_sats.Count} satBlur={_satBlurs.Count} dof={_dofs.Count} legDof={_legacyDofs.Count} flare={_flares.Count} ca={_chromaticAberrations.Count} dirBlur={_directionalBlurs.Count} distort={_screenDistortions.Count} solar={_solarizations.Count} incLight={_incidentLights.Count} uvScroll={_uvScrolls.Count} fade={_fades.Count}";
 
         private void Awake()
         {
@@ -409,8 +465,15 @@ namespace ProSek.Viewer
             _sats.Clear();
             _satBlurs.Clear();
             _dofs.Clear();
+            _legacyDofs.Clear();
             _fades.Clear();
             _flares.Clear();
+            _chromaticAberrations.Clear();
+            _directionalBlurs.Clear();
+            _screenDistortions.Clear();
+            _solarizations.Clear();
+            _incidentLights.Clear();
+            _uvScrolls.Clear();
             _camDecoPostFxWindows.Clear();
             ReleaseRuntimeLuts();
             EnsureFallbackFlareTextures();
@@ -427,6 +490,9 @@ namespace ProSek.Viewer
             _activeLut = null;
             _lutWeight = 0f;
             _lutIsWhole = true;
+            _backLut = null;
+            _backLutWeight = 0f;
+            _backLutIsWhole = true;
             _hasOverlay = false;
             _brightColor = new Color(0.5f, 0.5f, 0.5f, 1f);
             _darkColor = new Color(0.5f, 0.5f, 0.5f, 1f);
@@ -442,6 +508,36 @@ namespace ProSek.Viewer
             _dofAperture = 6.5f;
             _dofFocalLength = 0f;
             _dofDisableForeBokeh = true;
+            _hasLegacyDof = false;
+            _legacyDofTransitionRange = 1f;
+            _legacyDofFocalRegion = 1f;
+            _hasChromaticAberration = false;
+            _chromaticAberrationParamType = 0;
+            _chromaticOffsetR = Vector2.zero;
+            _chromaticOffsetG = Vector2.zero;
+            _chromaticOffsetB = Vector2.zero;
+            _chromaticScale = Vector3.zero;
+            _dirBlurMode = 0;
+            _dirBlurStrength = 0f;
+            _dirBlurDirectionDeg = 0f;
+            _radialBlurCenter = Vector2.zero;
+            _distortionIntensity = 0f;
+            _distortionScale = 1f;
+            _distortionOffset = 0f;
+            _distortionUseNoise = false;
+            _distortionNoiseTex = null;
+            _distortionNoiseScale = Vector2.one;
+            _distortionNoiseScroll = Vector2.zero;
+            _solarization = 0f;
+            for (int i = 0; i < MaxIncidentLightOrders; i++)
+            {
+                _incidentActive[i] = false;
+                _incidentColor[i] = Color.clear;
+                _incidentVector[i] = Vector4.zero;
+            }
+            _uvScrollOffset = Vector2.zero;
+            _uvScrollWrapMode = 0;
+            _uvScrollApplyToScreenPos = false;
             _vignetteColor = Color.black;
             _vignetteCenter = new Vector2(0.5f, 0.5f);
             _vignetteIntensity = 0f;
@@ -511,6 +607,34 @@ namespace ProSek.Viewer
                 {
                     AddClips(track, sdt.m_ParamType, _dofs);
                 }
+                else if (track is Sekai.Core.Live.LegacyDofTrack ldt)
+                {
+                    AddClips(track, ldt.m_ParamType, _legacyDofs);
+                }
+                else if (track is Sekai.Core.Live.ChromaticAberrationTrack cat)
+                {
+                    AddClips(track, cat.m_ParamType, _chromaticAberrations);
+                }
+                else if (track is Sekai.Core.Live.DirectionalBlurTrack dbt)
+                {
+                    AddClips(track, dbt.m_ParamType, _directionalBlurs);
+                }
+                else if (track is Sekai.Core.Live.ScreenDistortionTrack distTrack)
+                {
+                    AddClips(track, distTrack.m_ParamType, _screenDistortions);
+                }
+                else if (track is Sekai.Core.Live.SolarizationTrack solTrack)
+                {
+                    AddClips(track, solTrack.m_ParamType, _solarizations);
+                }
+                else if (track is Sekai.Core.Live.IncidentLightTrack ilt)
+                {
+                    AddClips(track, Mathf.Clamp(ilt.m_ParamType, 0, MaxIncidentLightOrders - 1), _incidentLights);
+                }
+                else if (track is Sekai.Core.Live.MainCameraUvScrollTrack uvTrack)
+                {
+                    AddClips(track, uvTrack.m_ParamType, _uvScrolls);
+                }
                 else if (track is Sekai.Core.Live.FadeOutTrack fot)
                 {
                     AddClips(track, fot.m_ParamType, _fades);
@@ -567,23 +691,37 @@ namespace ProSek.Viewer
         public void Sample(float time)
         {
             ResetSampledState();
+            _sampledTime = time;
+            Shader.SetGlobalFloat("_PerformanceElapsedTime", time);
             if (_camera == null)
             {
                 _camera = GetComponent<Camera>();
             }
 
-            // 1. 3D LUT (sorted by Start so later-starting overlapping clips take precedence)
+            // 1. Dual 3D LUT (_FrontLut + _BackLut crossfade, sorted by Start so overlapping clips blend cleanly)
             for (int i = 0; i < _luts.Count; i++)
             {
                 TimedClip<Sekai.Core.Live.LutClip> c = _luts[i];
                 float w = c.Weight(time);
-                if (w > 0.001f && c.Asset?.template?.texture3D != null && w >= _lutWeight)
+                if (w > 0.001f && c.Asset?.template?.texture3D != null)
                 {
-                    _activeLut = EnsureNativeLut(c.Asset.template.texture3D);
-                    _lutIsWhole = c.Asset.template.isWholeLut;
-                    _lutPos = c.Asset.template.lutPosition;
-                    _nonLutPos = c.Asset.template.nonLutPosition;
-                    _lutWeight = w;
+                    Texture3D tex = EnsureNativeLut(c.Asset.template.texture3D);
+                    if (_activeLut == null)
+                    {
+                        _activeLut = tex;
+                        _lutIsWhole = c.Asset.template.isWholeLut;
+                        _lutPos = c.Asset.template.lutPosition;
+                        _nonLutPos = c.Asset.template.nonLutPosition;
+                        _lutWeight = w;
+                    }
+                    else
+                    {
+                        _backLut = tex;
+                        _backLutIsWhole = c.Asset.template.isWholeLut;
+                        _backLutPos = c.Asset.template.lutPosition;
+                        _backNonLutPos = c.Asset.template.nonLutPosition;
+                        _backLutWeight = w;
+                    }
                 }
             }
 
@@ -681,6 +819,143 @@ namespace ProSek.Viewer
                 {
                     _dofDisableForeBokeh = c.Asset.disableForeBokeh.param;
                 }
+            }
+            for (int i = 0; i < _legacyDofs.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.LegacyDofClip> c = _legacyDofs[i];
+                if (time < c.Start || time > c.End) continue;
+                float nt = c.NormalizedTime(time);
+                _hasLegacyDof = true;
+                if (c.ParamType == 0 && c.Asset.transitionRange != null)
+                {
+                    _legacyDofTransitionRange = Mathf.Max(0.05f, c.Asset.transitionRange.Evaluate(nt));
+                }
+                else if (c.ParamType == 1 && c.Asset.focalRegion != null)
+                {
+                    _legacyDofFocalRegion = Mathf.Max(0f, c.Asset.focalRegion.Evaluate(nt));
+                }
+            }
+
+            // 4b. ChromaticAberration (0 = FullScreen [_offsetR/G/B * 0.1], 1 = Lateral [_scaleR/G/B])
+            for (int i = 0; i < _chromaticAberrations.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.ChromaticAberrationClip> c = _chromaticAberrations[i];
+                if (time < c.Start || time > c.End) continue;
+                float nt = c.NormalizedTime(time);
+                _hasChromaticAberration = true;
+                _chromaticAberrationParamType = c.ParamType;
+                if (c.ParamType == 0)
+                {
+                    // Exact ChromaticAberrationMixerBehaviour.ProcessPostEffect (VA 0x5489308): offset *= 0.1f
+                    if (c.Asset._offsetR != null) _chromaticOffsetR = c.Asset._offsetR.Evaluate(nt) * 0.1f;
+                    if (c.Asset._offsetG != null) _chromaticOffsetG = c.Asset._offsetG.Evaluate(nt) * 0.1f;
+                    if (c.Asset._offsetB != null) _chromaticOffsetB = c.Asset._offsetB.Evaluate(nt) * 0.1f;
+                    _chromaticScale = Vector3.zero;
+                }
+                else
+                {
+                    _chromaticOffsetR = Vector2.zero;
+                    _chromaticOffsetG = Vector2.zero;
+                    _chromaticOffsetB = Vector2.zero;
+                    float sr = c.Asset._scaleR != null ? c.Asset._scaleR.Evaluate(nt) : 0f;
+                    float sg = c.Asset._scaleG != null ? c.Asset._scaleG.Evaluate(nt) : 0f;
+                    float sb = c.Asset._scaleB != null ? c.Asset._scaleB.Evaluate(nt) : 0f;
+                    _chromaticScale = new Vector3(sr, sg, sb);
+                }
+            }
+
+            // 4c. DirectionalBlur / RadialBlur (0 = DirectionalBlur, 1 = RadialBlur)
+            for (int i = 0; i < _directionalBlurs.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.DirectionalBlurClip> c = _directionalBlurs[i];
+                if (time < c.Start || time > c.End) continue;
+                float nt = c.NormalizedTime(time);
+                if (c.ParamType == 0)
+                {
+                    float s = c.Asset.directionalBlurStrength != null ? c.Asset.directionalBlurStrength.Evaluate(nt) : 0f;
+                    if (s > 0.01f)
+                    {
+                        _dirBlurMode = 1;
+                        _dirBlurStrength = Mathf.Clamp(s, 0f, 300f);
+                        _dirBlurDirectionDeg = c.Asset.directionalBlurDirection != null ? c.Asset.directionalBlurDirection.Evaluate(nt) : 0f;
+                    }
+                }
+                else
+                {
+                    float s = c.Asset.radialBlurStrength != null ? c.Asset.radialBlurStrength.Evaluate(nt) : 0f;
+                    if (s > 0.01f)
+                    {
+                        _dirBlurMode = 2;
+                        _dirBlurStrength = Mathf.Clamp(s, 0f, 300f);
+                        _radialBlurCenter = c.Asset.radialBlurCenterPosition != null ? c.Asset.radialBlurCenterPosition.Evaluate(nt) : Vector2.zero;
+                    }
+                }
+            }
+
+            // 4d. ScreenDistortion (0 = Intensity, 1 = Scale, 2 = Offset, 3 = Texture)
+            for (int i = 0; i < _screenDistortions.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.ScreenDistortionClip> c = _screenDistortions[i];
+                if (time < c.Start || time > c.End) continue;
+                float nt = c.NormalizedTime(time);
+                switch (c.ParamType)
+                {
+                    case 0:
+                        if (c.Asset.intensity != null) _distortionIntensity = Mathf.Max(0f, c.Asset.intensity.Evaluate(nt));
+                        break;
+                    case 1:
+                        if (c.Asset.scale != null) _distortionScale = c.Asset.scale.Evaluate(nt);
+                        break;
+                    case 2:
+                        if (c.Asset.offset != null) _distortionOffset = c.Asset.offset.Evaluate(nt);
+                        break;
+                    case 3:
+                        if (c.Asset.useNoiseTexture != null) _distortionUseNoise = c.Asset.useNoiseTexture.param;
+                        if (c.Asset.noiseTexture != null) _distortionNoiseTex = c.Asset.noiseTexture;
+                        if (c.Asset.noiseTextureScale != null) _distortionNoiseScale = c.Asset.noiseTextureScale.Evaluate(nt);
+                        if (c.Asset.noiseUVScrollSpeed != null) _distortionNoiseScroll = c.Asset.noiseUVScrollSpeed.Evaluate(nt);
+                        break;
+                }
+            }
+
+            // 4e. Solarization
+            for (int i = 0; i < _solarizations.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.SolarizationClip> c = _solarizations[i];
+                if (time < c.Start || time > c.End) continue;
+                if (c.Asset.solarization != null)
+                {
+                    _solarization = Mathf.Clamp01(c.Asset.solarization.Evaluate(c.NormalizedTime(time)));
+                }
+            }
+
+            // 4f. IncidentLight (orders 0..2; GetIncidentLightVector VA 0xAB7FC3C: z = 1 / (len * len), w = 0 Add | 1 Multiply)
+            for (int i = 0; i < _incidentLights.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.IncidentLightClip> c = _incidentLights[i];
+                if (time < c.Start || time > c.End) continue;
+                int order = Mathf.Clamp(c.ParamType, 0, MaxIncidentLightOrders - 1);
+                float nt = c.NormalizedTime(time);
+                float len = c.Asset.incidentLightLength != null ? c.Asset.incidentLightLength.Evaluate(nt) : 0f;
+                if (len <= 0.0001f) continue;
+                Color col = c.Asset.incidentLightColor != null ? c.Asset.incidentLightColor.Evaluate(nt) : Color.clear;
+                Vector2 pos = c.Asset.incidentLightPosition != null ? c.Asset.incidentLightPosition.Evaluate(nt) : Vector2.zero;
+                int lightType = c.Asset.incidentLightType != null ? Mathf.Clamp(c.Asset.incidentLightType.param, 0, 1) : 0;
+                float invLenSq = (1f / len) / len;
+                _incidentActive[order] = true;
+                _incidentColor[order] = col;
+                _incidentVector[order] = new Vector4(pos.x, pos.y, invLenSq, lightType);
+            }
+
+            // 4g. MainCameraUvScroll (0 = Clamp, 1 = Repeat, 2 = Mirror)
+            for (int i = 0; i < _uvScrolls.Count; i++)
+            {
+                TimedClip<Sekai.Core.Live.MainCameraUvScrollClip> c = _uvScrolls[i];
+                if (time < c.Start || time > c.End) continue;
+                float nt = c.NormalizedTime(time);
+                if (c.Asset.scrollOffset != null) _uvScrollOffset = c.Asset.scrollOffset.Evaluate(nt);
+                if (c.Asset.wrapMode != null) _uvScrollWrapMode = Mathf.Clamp(c.Asset.wrapMode.param, 0, 2);
+                if (c.Asset.applyToScreenPos != null) _uvScrollApplyToScreenPos = c.Asset.applyToScreenPos.param;
             }
 
             // 5. Vignette (VignetteParamType.Default = 0 carries all 6 fields on each active clip)
@@ -949,18 +1224,25 @@ namespace ProSek.Viewer
             mat.SetTexture("_BloomTex", rtBloom);
             mat.SetVector("_BloomParams", new Vector4(_bloomThreshold, _bloomIntensity, _bloomScatter, _bloomScreenBlend));
 
-            // 2. SekaiDepthOfField (`Hidden/Sekai/V2/SekaiDepthOfField` before SaturationBlur & UberPost)
+            // 2. SekaiDepthOfField (with LegacyDof fallback when SekaiDof is inactive)
             RenderTexture sceneSource = src;
             RenderTexture rtDofOut = null;
             float cocScale = ComputeDofCocScale();
-            if (cocScale > 0.02f)
+            bool useSekaiDof = cocScale > 0.02f;
+            bool useLegacyDof = !useSekaiDof && _hasLegacyDof && _legacyDofTransitionRange > 0.05f;
+            if (useSekaiDof || useLegacyDof)
             {
                 RenderTexture rtCoc = RenderTexture.GetTemporary(src.width, src.height, 0, hdrFmt);
                 rtCoc.filterMode = FilterMode.Bilinear;
                 mat.SetVector("_DofParams", new Vector4(
                     Mathf.Max(0.1f, FocusDistance),
-                    cocScale,
-                    _dofDisableForeBokeh ? 1f : 0f,
+                    useSekaiDof ? cocScale : 1f,
+                    (useSekaiDof && _dofDisableForeBokeh) ? 1f : 0f,
+                    useLegacyDof ? 1f : 0f));
+                mat.SetVector("_LegacyDofParams", new Vector4(
+                    Mathf.Max(0.1f, FocusDistance),
+                    _legacyDofFocalRegion,
+                    _legacyDofTransitionRange,
                     0f));
                 Graphics.Blit(src, rtCoc, mat, PassDofCocPack);
 
@@ -978,7 +1260,7 @@ namespace ProSek.Viewer
                 mat.SetTexture("_DofBgTex", rtBgB);
 
                 RenderTexture rtFgB = null;
-                if (!_dofDisableForeBokeh)
+                if (!(useSekaiDof && _dofDisableForeBokeh))
                 {
                     RenderTexture rtFgA = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
                     rtFgB = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
@@ -1001,6 +1283,22 @@ namespace ProSek.Viewer
                 RenderTexture.ReleaseTemporary(rtBgB);
                 if (rtFgB != null) RenderTexture.ReleaseTemporary(rtFgB);
                 sceneSource = rtDofOut;
+            }
+
+            // 2b. Directional / Radial Blur (UberPost Pass 4 parabolic bell kernel)
+            RenderTexture rtDirBlur = null;
+            if (_dirBlurMode > 0 && _dirBlurStrength > 0.01f)
+            {
+                rtDirBlur = RenderTexture.GetTemporary(src.width, src.height, 0, hdrFmt);
+                rtDirBlur.filterMode = FilterMode.Bilinear;
+                // UpdateDirectionalBlur (VA 0xAB7FA6C): angle = (90 - directionDeg) * Deg2Rad
+                float rad = (90f - _dirBlurDirectionDeg) * Mathf.Deg2Rad;
+                mat.SetFloat("_DirBlurMode", _dirBlurMode);
+                mat.SetFloat("_DirBlurStrength", _dirBlurStrength);
+                mat.SetVector("_DirBlurDirection", new Vector4(Mathf.Cos(rad), Mathf.Sin(rad), 0f, 0f));
+                mat.SetVector("_DirBlurCenterPosition", new Vector4(_radialBlurCenter.x, _radialBlurCenter.y, 0f, 0f));
+                Graphics.Blit(sceneSource, rtDirBlur, mat, PassDirectionalBlur);
+                sceneSource = rtDirBlur;
             }
 
             // 3. SaturationBlur (`m_BlurHandle -> m_SatTexHandle` at 1/4 res from actual scene color buffer!)
@@ -1027,7 +1325,48 @@ namespace ProSek.Viewer
                 mat.SetTexture("_SatTex", rtSat);
             }
 
-            // 4. UberPost Final Composite (Bloom + LightOverlay + SaturationBlur + Saturation + 3D LUT + FadeOutBeforeProp + Vignette)
+            // 4. UberPost Final Composite (UvScroll + ScreenDistortion + ChromaticAberration + Bloom + LightOverlay + SaturationBlur + Saturation + IncidentLight + Solarisation + Dual 3D LUT + FadeOutBeforeProp + Vignette)
+            mat.SetVector("_MainCameraUvScrollOffset", new Vector4(_uvScrollOffset.x, _uvScrollOffset.y, 0f, 0f));
+            mat.SetFloat("_MainCameraUvScrollWrapMode", _uvScrollWrapMode);
+            mat.SetFloat("_MainCameraUvScrollApplyToScreenPos", _uvScrollApplyToScreenPos ? 1f : 0f);
+
+            bool useNoise = _distortionUseNoise && _distortionNoiseTex != null;
+            mat.SetVector("_SekaiScreenDistortionParam", new Vector4(
+                _distortionIntensity,
+                _distortionScale,
+                _distortionOffset,
+                useNoise ? 1f : 0f));
+            mat.SetVector("_SekaiScreenDistortionNoiseTextureParam", new Vector4(
+                _distortionNoiseScale.x,
+                _distortionNoiseScale.y,
+                _distortionNoiseScroll.x * _sampledTime,
+                _distortionNoiseScroll.y * _sampledTime));
+            mat.SetTexture("_ScreenDistortionNoiseTexture", useNoise ? (Texture)_distortionNoiseTex : Texture2D.grayTexture);
+
+            bool caActive = _hasChromaticAberration && (
+                _chromaticOffsetR.sqrMagnitude > 1e-7f ||
+                _chromaticOffsetG.sqrMagnitude > 1e-7f ||
+                _chromaticOffsetB.sqrMagnitude > 1e-7f ||
+                _chromaticScale.sqrMagnitude > 1e-7f);
+            mat.SetFloat("_ChromaticAberrationActive", caActive ? 1f : 0f);
+            mat.SetFloat("_ChromaticAberrationParamType", _chromaticAberrationParamType);
+            mat.SetVector("_ChromaticAberrationOffsetR", new Vector4(_chromaticOffsetR.x, _chromaticOffsetR.y, 0f, 0f));
+            mat.SetVector("_ChromaticAberrationOffsetG", new Vector4(_chromaticOffsetG.x, _chromaticOffsetG.y, 0f, 0f));
+            mat.SetVector("_ChromaticAberrationOffsetB", new Vector4(_chromaticOffsetB.x, _chromaticOffsetB.y, 0f, 0f));
+            mat.SetVector("_ChromaticAberrationScale", new Vector4(_chromaticScale.x, _chromaticScale.y, _chromaticScale.z, 0f));
+
+            mat.SetFloat("_IncidentLightActive0", _incidentActive[0] ? 1f : 0f);
+            mat.SetColor("_IncidentLightColor0", _incidentColor[0]);
+            mat.SetVector("_IncidentLightVector0", _incidentVector[0]);
+            mat.SetFloat("_IncidentLightActive1", _incidentActive[1] ? 1f : 0f);
+            mat.SetColor("_IncidentLightColor1", _incidentColor[1]);
+            mat.SetVector("_IncidentLightVector1", _incidentVector[1]);
+            mat.SetFloat("_IncidentLightActive2", _incidentActive[2] ? 1f : 0f);
+            mat.SetColor("_IncidentLightColor2", _incidentColor[2]);
+            mat.SetVector("_IncidentLightVector2", _incidentVector[2]);
+
+            mat.SetFloat("_Solarisation", _solarization);
+
             if (_activeLut != null && _lutWeight > 0.001f)
             {
                 mat.SetTexture("_LutTex", _activeLut);
@@ -1037,6 +1376,16 @@ namespace ProSek.Viewer
             else
             {
                 mat.SetVector("_LutParams", Vector4.zero);
+            }
+            if (_backLut != null && _backLutWeight > 0.001f)
+            {
+                mat.SetTexture("_BackLutTex", _backLut);
+                mat.SetVector("_BackLutParams", new Vector4(1f, _backLut.width, _backLutIsWhole ? 1f : 0f, _backLutWeight));
+                mat.SetVector("_BackLutPosParams", new Vector4(_backLutPos.x, _backLutPos.y, _backNonLutPos.x, _backNonLutPos.y));
+            }
+            else
+            {
+                mat.SetVector("_BackLutParams", Vector4.zero);
             }
 
             mat.SetFloat("_UseLightOverlay", _hasOverlay ? 1f : 0f);
@@ -1066,6 +1415,7 @@ namespace ProSek.Viewer
             }
 
             if (rtSat != null) RenderTexture.ReleaseTemporary(rtSat);
+            if (rtDirBlur != null) RenderTexture.ReleaseTemporary(rtDirBlur);
             if (rtDofOut != null) RenderTexture.ReleaseTemporary(rtDofOut);
             RenderTexture.ReleaseTemporary(rtBloom);
         }

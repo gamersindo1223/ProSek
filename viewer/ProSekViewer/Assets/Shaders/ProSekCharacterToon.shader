@@ -56,9 +56,18 @@ Shader "ProSek/CharacterToon"
         _RimColor ("Rim Color", Color) = (1,1,1,0.42)
         _OutlineColor ("Outline Color", Color) = (0.14,0.10,0.16,1)
         _OutlineWidth ("Outline Width", Float) = 0.001
+        _OutlineOffset ("Outline Depth Offset", Float) = 0
+        _UseOutlineSecondNormal ("Use Tangent Outline Normal", Float) = 0
         _IsFace ("Is Face", Float) = 0
         _IsEye ("Is Eye Base", Float) = 0
         _IsEyeHighlight ("Is Eye Highlight", Float) = 0
+        _IsCollaboEye ("Is CollaboE Eye", Float) = 0
+        _HighlightColor ("CollaboE Eye Highlight Color", Color) = (1,1,1,1)
+        _IsPearl ("Is CollaboE Pearl", Float) = 0
+        _DetailMap ("Pearl Detail Map", 2D) = "white" {}
+        _EmissionColor ("Pearl Emission Color", Color) = (0,0,0,1)
+        _Emission ("Pearl Emission Weight", Float) = 0
+        _WaterEyeWeight ("Water Eye Shimmer Weight", Range(0,1)) = 0
         _Threshold ("Eye Highlight Threshold", Range(0,1)) = 0.5
         _LightInfluence ("Eye Light Influence", Range(0,1)) = 1
         _Cutoff ("Alpha Cutoff", Range(0,1)) = 0.05
@@ -125,10 +134,20 @@ Shader "ProSek/CharacterToon"
             half _IsFace;
             half _IsEye;
             half _IsEyeHighlight;
+            half _IsCollaboEye;
+            half4 _HighlightColor;
+            half _IsPearl;
+            sampler2D _DetailMap;
+            float4 _DetailMap_ST;
+            half4 _EmissionColor;
+            half _Emission;
+            half _WaterEyeWeight;
             half _Threshold;
             half _LightInfluence;
             half _Cutoff;
             half _Mode;
+            half _SekaiRenderingReflectionPass;
+            float _PerformanceElapsedTime;
 
             // Global timeline directional/shadow/HSVC state pushed by LivePvPlayer.SampleLights
             float4 _SekaiDirectionalLight;
@@ -222,20 +241,45 @@ Shader "ProSek/CharacterToon"
                 {
                     clip(mainCol.r - _Threshold);
                     half3 litEh = ApplyActorAndPartsAmbient(mainCol.rgb, ambRgb, ambInt, allInt);
-                    half4 outEh = half4(lerp(mainCol.rgb, litEh, _LightInfluence), 0.0);
+                    half3 ehRgb = lerp(mainCol.rgb, litEh, _LightInfluence);
+                    if (_WaterEyeWeight > 0.001)
+                    {
+                        half shimmer = 0.5 + 0.5 * sin(_PerformanceElapsedTime * 4.5 + i.uv.x * 18.0 + i.uv.y * 12.0);
+                        ehRgb = saturate(ehRgb + ehRgb * (shimmer * 0.35 * _WaterEyeWeight));
+                    }
+                    half4 outEh = half4(ehRgb, 0.0);
                     UNITY_APPLY_FOG(i.fogCoord, outEh);
-                    outEh.a = 0.0;
+                    outEh.a = (_SekaiRenderingReflectionPass > 0.5) ? 1.0 : 0.0;
                     return outEh;
                 }
 
-                // 2. Sekai/Live/Character/Eye-Base (no directional cel shadow, no rim light)
+                // 2. Sekai/Live/Character/Eye-Base & Toon-CollaboE-Eye (no directional cel shadow, no rim light)
                 if (_IsEye > 0.5)
                 {
                     half3 rawEye = mainCol.rgb * _Color.rgb;
+                    if (_IsCollaboEye > 0.5 && _HasShadowTex > 0.5)
+                    {
+                        half4 pup = tex2D(_ShadowTex, i.uv);
+                        rawEye = lerp(rawEye, pup.rgb, pup.a);
+                        if (_HasValueTex > 0.5)
+                        {
+                            half4 hi = tex2D(_ValueTex, i.uv);
+                            rawEye = saturate(rawEye + hi.rgb * hi.a * _HighlightColor.rgb);
+                        }
+                    }
+                    if (_WaterEyeWeight > 0.001)
+                    {
+                        float3 Vw = normalize(_WorldSpaceCameraPos.xyz - i.worldPos);
+                        float3 Nw = normalize(i.worldNormal);
+                        half rimW = pow(1.0 - saturate(dot(Nw, Vw)), 2.5);
+                        half wave = 0.5 + 0.5 * sin(_PerformanceElapsedTime * 3.8 + i.uv.x * 22.0);
+                        half lowerArc = smoothstep(0.15, 0.55, 1.0 - i.uv.y) * smoothstep(0.0, 0.35, i.uv.y);
+                        rawEye = saturate(rawEye + half3(0.85, 0.92, 1.0) * ((rimW * 0.28 + lowerArc * wave * 0.22) * _WaterEyeWeight));
+                    }
                     half3 litEye = ApplyActorAndPartsAmbient(rawEye, ambRgb, ambInt, allInt);
                     half4 outEye = half4(lerp(rawEye, litEye, _LightInfluence), 0.0);
                     UNITY_APPLY_FOG(i.fogCoord, outEye);
-                    outEye.a = 0.0;
+                    outEye.a = (_SekaiRenderingReflectionPass > 0.5) ? 1.0 : 0.0;
                     return outEye;
                 }
 
@@ -387,14 +431,29 @@ Shader "ProSek/CharacterToon"
                 // 8. Character Ambient Overlay * Intensity * AllLightIntensity + PartsAmbientColor
                 col = ApplyActorAndPartsAmbient(col, ambRgb, ambInt, allInt);
 
+                // 8b. Sekai/Live/Character/Toon-CollaboE-Pearl iridescent detail + emission
+                if (_IsPearl > 0.5)
+                {
+                    half3 detailRgb = tex2D(_DetailMap, i.uv * _DetailMap_ST.xy + _DetailMap_ST.zw).rgb;
+                    half ndv = saturate(dot(N, V));
+                    half fresnelP = pow(1.0 - ndv, 2.2);
+                    half3 irid = lerp(half3(1.0, 0.90, 0.98), half3(0.84, 0.96, 1.0), ndv);
+                    col = saturate(col * lerp(half3(1.0, 1.0, 1.0), detailRgb, 0.35) + irid * (fresnelP * 0.28));
+                    col = lerp(col, _EmissionColor.rgb, saturate(_Emission));
+                }
+
                 // Exact SV_Target2 emissive bloom contribution (Toon-v3 lines 485-516: AFTER character & parts ambient)
                 half emissiveMask = _HasValueTex > 0.5 ? valRaw.g : 0.0;
                 half3 bloomVec = max(col, 0.0) * emissiveMask + max(rimContrib, 0.0) * rimEmission;
+                if (_IsPearl > 0.5 && _Emission > 0.001)
+                {
+                    bloomVec += _EmissionColor.rgb * (_Emission * 0.2);
+                }
                 half bloomLuma = saturate(dot(bloomVec, half3(0.299, 0.587, 0.114)));
 
                 half4 outCol = half4(col, bloomLuma);
                 UNITY_APPLY_FOG(i.fogCoord, outCol);
-                outCol.a = bloomLuma;
+                outCol.a = (_SekaiRenderingReflectionPass > 0.5) ? 1.0 : bloomLuma;
                 return outCol;
             }
             ENDCG
@@ -422,16 +481,20 @@ Shader "ProSek/CharacterToon"
             half4 _PartsAmbientColor;
             fixed4 _OutlineColor;
             half _OutlineWidth;
+            half _OutlineOffset;
+            half _UseOutlineSecondNormal;
             half _Mode;
             half _IsEye;
             half _IsEyeHighlight;
             half _SekaiAllLightIntensity;
+            half _SekaiRenderingReflectionPass;
             half4 _ProSekCharAmbient;
 
             struct appdata
             {
                 float4 vertex : POSITION;
                 float3 normal : NORMAL;
+                float4 tangent : TANGENT;
                 float2 uv : TEXCOORD0;
             };
 
@@ -455,8 +518,19 @@ Shader "ProSek/CharacterToon"
                 float3 worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 float dist = length(_WorldSpaceCameraPos.xyz - worldPos);
                 float scale = clamp(dist * 0.35, 0.55, 2.0);
-                float3 extruded = v.vertex.xyz + normalize(v.normal) * (_OutlineWidth * scale);
+                float3 outNrm = (_UseOutlineSecondNormal > 0.5 && dot(v.tangent.xyz, v.tangent.xyz) > 0.01)
+                    ? normalize(v.tangent.xyz)
+                    : normalize(v.normal);
+                float3 extruded = v.vertex.xyz + outNrm * (_OutlineWidth * scale);
                 o.pos = UnityObjectToClipPos(float4(extruded, 1.0));
+                if (abs(_OutlineOffset) > 0.0001)
+                {
+                    #if UNITY_REVERSED_Z
+                    o.pos.z -= _OutlineOffset * 0.0005 * o.pos.w;
+                    #else
+                    o.pos.z += _OutlineOffset * 0.0005 * o.pos.w;
+                    #endif
+                }
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
@@ -478,7 +552,7 @@ Shader "ProSek/CharacterToon"
                               (_SekaiAllLightIntensity > 0.001 ? _SekaiAllLightIntensity : 1.0);
                 half4 outCol = half4(saturate(ink * ambInt), 0.0);
                 UNITY_APPLY_FOG(i.fogCoord, outCol);
-                outCol.a = 0.0;
+                outCol.a = (_SekaiRenderingReflectionPass > 0.5) ? 1.0 : 0.0;
                 return outCol;
             }
             ENDCG

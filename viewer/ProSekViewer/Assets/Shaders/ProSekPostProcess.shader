@@ -16,7 +16,9 @@ Shader "ProSek/PostProcess"
         _MainTex ("Source", 2D) = "white" {}
         _BloomTex ("Bloom", 2D) = "black" {}
         _SatTex ("Saturation Blur", 2D) = "black" {}
-        _LutTex ("3D LUT", 3D) = "" {}
+        _LutTex ("Front 3D LUT", 3D) = "" {}
+        _BackLutTex ("Back 3D LUT", 3D) = "" {}
+        _ScreenDistortionNoiseTexture ("Screen Distortion Noise", 2D) = "gray" {}
     }
 
     CGINCLUDE
@@ -41,16 +43,56 @@ Shader "ProSek/PostProcess"
     // Bloom: x = unused, y = intensity, z = scatter, w = screenBlend (0 add, 1 screen)
     float4 _BloomParams;
 
-    // SekaiDepthOfField: x = focusDistance (m), y = cocScale, z = disableForeBokeh (1 or 0)
+    // SekaiDepthOfField: x = focusDistance (m), y = cocScale, z = disableForeBokeh (1 or 0), w = useLegacyDof (0 or 1)
     float4 _DofParams;
+    float4 _LegacyDofParams; // x = focusDistance (m), y = focalRegion (m), z = transitionRange (m), w = unused
     float4 _DofBlurOffset; // xy = step uv
     sampler2D _DofBgTex;
     sampler2D _DofFgTex;
 
-    // 3D LUT: x = useLut, y = lutSize (16), z = isWholeLut, w = blendWeight
+    // Dual 3D LUT (Front + Back crossfade matching UberPost): x = useLut, y = lutSize (16), z = isWholeLut, w = blendWeight
     float4 _LutParams;
     float4 _LutPosParams; // xy = lutPos, zw = nonLutPos (-1..+1 aspect coords)
     sampler3D _LutTex;
+    float4 _BackLutParams;
+    float4 _BackLutPosParams;
+    sampler3D _BackLutTex;
+
+    // MainCameraUvScroll + ScreenDistortion (UberPost lines 100-137 & 2450-2465)
+    float2 _MainCameraUvScrollOffset;
+    float _MainCameraUvScrollWrapMode; // 0 = Clamp, 1 = Repeat, 2 = Mirror
+    float _MainCameraUvScrollApplyToScreenPos;
+    float4 _SekaiScreenDistortionParam; // x = intensity, y = scale, z = offset, w = useNoiseTex
+    float4 _SekaiScreenDistortionNoiseTextureParam; // xy = noiseScale, zw = scrollSpeed * time
+    sampler2D _ScreenDistortionNoiseTexture;
+
+    // ChromaticAberration (Hidden/SekaiRP/PostEffect/ChromaticAberration & UberPost)
+    float _ChromaticAberrationActive;
+    float _ChromaticAberrationParamType; // 0 = FullScreen, 1 = Lateral
+    float2 _ChromaticAberrationOffsetR;
+    float2 _ChromaticAberrationOffsetG;
+    float2 _ChromaticAberrationOffsetB;
+    float3 _ChromaticAberrationScale;
+
+    // Directional / Radial Blur (UberPost Pass 4: 8-tap symmetric / 16-tap radial parabolic kernel)
+    float _DirBlurMode; // 0 = off, 1 = directional, 2 = radial
+    float _DirBlurStrength;
+    float2 _DirBlurDirection;
+    float2 _DirBlurCenterPosition;
+
+    // IncidentLight orders 0..2 (UberPost _INCIDENT_LIGHT)
+    float _IncidentLightActive0;
+    half4 _IncidentLightColor0;
+    float4 _IncidentLightVector0; // xy = screenPos, z = 1/(len*len), w = 0 (Add) | 1 (Multiply)
+    float _IncidentLightActive1;
+    half4 _IncidentLightColor1;
+    float4 _IncidentLightVector1;
+    float _IncidentLightActive2;
+    half4 _IncidentLightColor2;
+    float4 _IncidentLightVector2;
+
+    // Solarization (UberPost _Solarisation: runs before LUT & FadeOutBeforeProp)
+    half _Solarisation;
 
     // LightOverlay (Photoshop Overlay, 0.5 = exact identity)
     half4 _OverlayBrightColor;
@@ -167,7 +209,7 @@ Shader "ProSek/PostProcess"
         return half4(saturate(b), 1.0);
     }
 
-    // Pass 4: SekaiDepthOfField PROG 0 + Toon-v3 CoC packing (rgb = scene color, a = 0.5 + 0.5 * coc)
+    // Pass 4: SekaiDepthOfField PROG 0 + LegacyDof fallback CoC packing (rgb = scene color, a = 0.5 + 0.5 * coc)
     half4 frag_dof_coc_pack(v2f_pp i) : SV_Target
     {
         half3 col = tex2D(_MainTex, i.uv).rgb;
@@ -180,7 +222,19 @@ Shader "ProSek/PostProcess"
         #endif
         float rawDepth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, depthUv);
         float eyeDepth = LinearEyeDepth(rawDepth);
-        float coc = ((eyeDepth - _DofParams.x) / max(eyeDepth, 0.05)) * _DofParams.y;
+        float coc;
+        if (_DofParams.w > 0.5)
+        {
+            // LegacyDof: focalRegion around focusDistance, linear ramp over transitionRange
+            float delta = eyeDepth - _LegacyDofParams.x;
+            float distOutside = max(0.0, abs(delta) - max(0.0, _LegacyDofParams.y));
+            float mag = saturate(distOutside / max(0.05, _LegacyDofParams.z));
+            coc = (delta >= 0.0) ? mag : -mag;
+        }
+        else
+        {
+            coc = ((eyeDepth - _DofParams.x) / max(eyeDepth, 0.05)) * _DofParams.y;
+        }
         if (_DofParams.z > 0.5)
         {
             coc = max(0.0, coc);
@@ -265,23 +319,87 @@ Shader "ProSek/PostProcess"
         return half4(saturate(lerp(half3(luma, luma, luma), c, _SatBlurSat)), 1.0);
     }
 
-    // Pass 9: UberPost Final Composite
+    float2 WrapScrollUv(float2 uv)
+    {
+        if (_MainCameraUvScrollWrapMode > 1.5)
+        {
+            // Mirror (2)
+            float2 m = frac(uv * 0.5) * 2.0 - 1.0;
+            return 1.0 - abs(m);
+        }
+        if (_MainCameraUvScrollWrapMode > 0.5)
+        {
+            // Repeat (1)
+            return frac(uv);
+        }
+        // Clamp (0)
+        return saturate(uv);
+    }
+
+    half3 ApplyIncidentLightOrder(half3 col, float2 screenPos, half4 incCol, float4 incVec)
+    {
+        float2 diff = screenPos - incVec.xy;
+        float d = saturate(length(diff) * incVec.z);
+        half isMul = floor(incVec.w + 0.0001);
+        half3 ramp = lerp(incCol.rgb, half3(isMul, isMul, isMul), (half)d);
+        half3 res = (isMul > 0.5) ? (col * ramp) : (col + ramp);
+        return saturate(res);
+    }
+
+    // Pass 9: UberPost Final Composite (exact decompiled Hidden/Sekai/V2/UberPost order)
     fixed4 frag_composite(v2f_pp i) : SV_Target
     {
-        half3 col = saturate(tex2D(_MainTex, i.uv).rgb);
         float aspect = _MainTex_TexelSize.z / max(1.0, _MainTex_TexelSize.w);
+
+        // 0. MainCameraUvScroll + ScreenDistortion (UberPost lines 100-137)
+        float2 uv = i.uv + _MainCameraUvScrollOffset;
+        if (_SekaiScreenDistortionParam.x > 0.0)
+        {
+            float s = ((sin(uv.y * 2.0) * 0.5 + 0.5) * 3.0 + 1.0) * _SekaiScreenDistortionParam.y;
+            float off = s * _SekaiScreenDistortionParam.z;
+            float3 w = sin(uv.y * s * float3(1.10000002, 2.29999995, 4.0999999) + off + float3(0.300000012, 0.200000003, 0.100000001));
+            float2 uvWave = float2(uv.x + (w.x + w.y * 0.5 + w.z * 0.25) * _SekaiScreenDistortionParam.x, uv.y);
+
+            float2 nUv = float2(uv.x * aspect, uv.y) * _SekaiScreenDistortionNoiseTextureParam.xy + _SekaiScreenDistortionNoiseTextureParam.zw;
+            float n = (tex2D(_ScreenDistortionNoiseTexture, nUv).r * 2.0 - 1.0) * 0.100000001;
+            float2 uvNoise = uv + n * _SekaiScreenDistortionParam.x;
+
+            uv = lerp(uvWave, uvNoise, _SekaiScreenDistortionParam.w);
+        }
+        uv = WrapScrollUv(uv);
+
+        // 0b. ChromaticAberration (Hidden/SekaiRP/PostEffect/ChromaticAberration & UberPost)
+        half3 col;
+        if (_ChromaticAberrationActive > 0.5)
+        {
+            float2 p = uv * 2.0 - 1.0;
+            float2 radial = p * dot(p, p) * (-0.0333333351) * _ChromaticAberrationParamType;
+            float2 uvR = saturate(uv - _ChromaticAberrationOffsetR + radial * _ChromaticAberrationScale.x);
+            float2 uvG = saturate(uv - _ChromaticAberrationOffsetG + radial * _ChromaticAberrationScale.y);
+            float2 uvB = saturate(uv - _ChromaticAberrationOffsetB + radial * _ChromaticAberrationScale.z);
+            col = half3(
+                tex2D(_MainTex, uvR).r,
+                tex2D(_MainTex, uvG).g,
+                tex2D(_MainTex, uvB).b);
+            col = saturate(col);
+        }
+        else
+        {
+            col = saturate(tex2D(_MainTex, uv).rgb);
+        }
 
         // 1. Multi-octave SV_Target2 Bloom (UberPost lines 1266-1271: 0 = add, 1 = screen blend)
         if (_BloomParams.y > 0.0001)
         {
-            half3 b = max(tex2D(_BloomTex, i.uv).rgb, 0.0);
+            half3 b = max(tex2D(_BloomTex, uv).rgb, 0.0);
             col = (_BloomParams.w > 0.5) ? (col + b * saturate(1.0 - col)) : (col + b);
         }
         col = saturate(col);
 
-        // Aspect-scaled screen position matching UberPost vertex lines 23260-23265:
-        // y in [-1..+1] bottom-to-top (i.uv.y * 2.0 - 1.0); x in [-aspect..+aspect].
-        float2 screenPos = float2((i.uv.x * 2.0 - 1.0) * aspect, i.uv.y * 2.0 - 1.0);
+        // Aspect-scaled screen position matching UberPost vertex lines 23260-23265 & lines 2450-2465:
+        // y in [-1..+1] bottom-to-top; x in [-aspect..+aspect].
+        float2 spUv = (_MainCameraUvScrollApplyToScreenPos > 0.5) ? WrapScrollUv(i.uv + _MainCameraUvScrollOffset) : i.uv;
+        float2 screenPos = float2((spUv.x * 2.0 - 1.0) * aspect, spUv.y * 2.0 - 1.0);
 
         // 2. LightOverlay (UberPost lines 216-233: Photoshop Overlay BEFORE SaturationBlur, Saturation & LUT!)
         if (_UseLightOverlay > 0.5)
@@ -290,7 +408,7 @@ Shader "ProSek/PostProcess"
             float2 dPos = _OverlayPositions.zw;
             float2 axis = bPos - dPos;
             float denom = dot(axis, axis);
-            half t = denom > 0.0001 ? saturate(dot(screenPos - dPos, axis) / denom) : i.uv.y;
+            half t = denom > 0.0001 ? saturate(dot(screenPos - dPos, axis) / denom) : spUv.y;
             half3 ov = lerp(_OverlayDarkColor.rgb, _OverlayBrightColor.rgb, t);
             col = Overlay3(saturate(col), saturate(ov));
         }
@@ -298,7 +416,7 @@ Shader "ProSek/PostProcess"
         // 3. SaturationBlur soft diffusion (V1 PROG 4..7 lerp; V2 PROG 8..11 square-screen max) + Rec.601 Saturation
         if (_SatAlpha > 0.001)
         {
-            half3 satTex = saturate(tex2D(_SatTex, i.uv).rgb);
+            half3 satTex = saturate(tex2D(_SatTex, uv).rgb);
             if (_SatBlurMode < 0.5)
             {
                 col = lerp(col, satTex, _SatAlpha);
@@ -316,22 +434,62 @@ Shader "ProSek/PostProcess"
         half luma = dot(col, half3(0.299, 0.587, 0.114));
         col = saturate(lerp(half3(luma, luma, luma), col, _Saturation));
 
-        // 4. 16x16x16 3D LUT (_FrontLut, UberPost lines 276-285: AFTER LightOverlay & Saturation!)
-        if (_LutParams.x > 0.5)
+        // 3b. IncidentLight orders 0..2 (UberPost _INCIDENT_LIGHT: right before Solarisation!)
+        if (_IncidentLightActive0 > 0.5)
         {
-            float lutN = max(2.0, _LutParams.y);
-            float scale = (lutN - 1.0) / lutN;
-            float offset = 0.5 / lutN;
-            half3 lutCol = tex3D(_LutTex, saturate(col) * scale + offset).rgb;
-            half w = _LutParams.w;
-            if (_LutParams.z < 0.5)
+            col = ApplyIncidentLightOrder(col, screenPos, _IncidentLightColor0, _IncidentLightVector0);
+        }
+        if (_IncidentLightActive1 > 0.5)
+        {
+            col = ApplyIncidentLightOrder(col, screenPos, _IncidentLightColor1, _IncidentLightVector1);
+        }
+        if (_IncidentLightActive2 > 0.5)
+        {
+            col = ApplyIncidentLightOrder(col, screenPos, _IncidentLightColor2, _IncidentLightVector2);
+        }
+
+        // 3c. Solarisation (UberPost lines 2468-2471: right before Dual 3D LUT!)
+        if (_Solarisation > 0.0001)
+        {
+            col = lerp(col, 1.0 - col, _Solarisation);
+        }
+
+        // 4. Dual 16x16x16 3D LUT (_FrontLut + _BackLut crossfade, UberPost lines 2472-2487)
+        if (_LutParams.x > 0.5 || _BackLutParams.x > 0.5)
+        {
+            half3 preLutCol = saturate(col);
+            if (_LutParams.x > 0.5)
             {
-                float2 axis = _LutPosParams.xy - _LutPosParams.zw;
-                float denom = max(0.0001, dot(axis, axis));
-                half grad = saturate(dot(screenPos - _LutPosParams.zw, axis) / denom);
-                w *= grad;
+                float lutN = max(2.0, _LutParams.y);
+                float scale = (lutN - 1.0) / lutN;
+                float offset = 0.5 / lutN;
+                half3 frontCol = tex3D(_LutTex, preLutCol * scale + offset).rgb;
+                half w = _LutParams.w;
+                if (_LutParams.z < 0.5)
+                {
+                    float2 axis = _LutPosParams.xy - _LutPosParams.zw;
+                    float denom = max(0.0001, dot(axis, axis));
+                    half grad = saturate(dot(screenPos - _LutPosParams.zw, axis) / denom);
+                    w *= grad;
+                }
+                col = lerp(col, frontCol, saturate(w));
             }
-            col = lerp(col, lutCol, saturate(w));
+            if (_BackLutParams.x > 0.5)
+            {
+                float lutN = max(2.0, _BackLutParams.y);
+                float scale = (lutN - 1.0) / lutN;
+                float offset = 0.5 / lutN;
+                half3 backCol = tex3D(_BackLutTex, preLutCol * scale + offset).rgb;
+                half w = _BackLutParams.w;
+                if (_BackLutParams.z < 0.5)
+                {
+                    float2 axis = _BackLutPosParams.xy - _BackLutPosParams.zw;
+                    float denom = max(0.0001, dot(axis, axis));
+                    half grad = saturate(dot(screenPos - _BackLutPosParams.zw, axis) / denom);
+                    w *= grad;
+                }
+                col = lerp(col, backCol, saturate(w));
+            }
         }
 
         // 5. FadeOutBeforeProp (UberPost lines 292-300: 0 = neutral, -1 = black, +1 = white)
@@ -348,7 +506,7 @@ Shader "ProSek/PostProcess"
         // 6. URP Vignette (UberPost lines 23425-23439)
         if (_VignetteParams.z > 0.001)
         {
-            float2 d = abs(i.uv - _VignetteParams.xy) * (_VignetteParams.z * 2.0);
+            float2 d = abs(uv - _VignetteParams.xy) * (_VignetteParams.z * 2.0);
             d.x *= _VignetteRoundness;
             float vfactor = pow(saturate(1.0 - dot(d, d)), max(0.0001, _VignetteParams.w));
             col *= lerp(_VignetteColor.rgb, half3(1.0, 1.0, 1.0), vfactor);
@@ -371,6 +529,47 @@ Shader "ProSek/PostProcess"
             col = col * saturate(1.0 + _PostFadeLerp);
         }
         return fixed4(saturate(col), 1.0);
+    }
+
+    // Pass 11: UberPost Pass 4 Directional / Radial Blur (exact decompiled parabolic bell kernel)
+    half4 frag_directional_blur(v2f_pp i) : SV_Target
+    {
+        float2 uv = i.uv;
+        if (_DirBlurMode > 1.5)
+        {
+            // Radial Blur (16 taps, norm = 32/85 = 0.376470596)
+            float aspect = _MainTex_TexelSize.z / max(1.0, _MainTex_TexelSize.w);
+            float2 screenPos = float2((uv.x * 2.0 - 1.0) * aspect, uv.y * 2.0 - 1.0);
+            float2 radDir = (screenPos - _DirBlurCenterPosition) * _MainTex_TexelSize.xy;
+            half3 acc = half3(0.0, 0.0, 0.0);
+            [unroll]
+            for (int k = 0; k < 16; k++)
+            {
+                float t = (float)k * 0.0625;
+                float w = t - t * t;
+                float2 tapUv = saturate(uv - radDir * (t * _DirBlurStrength));
+                acc += tex2D(_MainTex, tapUv).rgb * w;
+            }
+            return half4(acc * 0.376470596, 1.0);
+        }
+        else if (_DirBlurMode > 0.5)
+        {
+            // Directional Blur (8 symmetric pairs, norm = 8/21 = 0.380952388)
+            float2 dirStep = _DirBlurDirection * _MainTex_TexelSize.xy;
+            half3 acc = half3(0.0, 0.0, 0.0);
+            [unroll]
+            for (int k = 0; k < 8; k++)
+            {
+                float t = (float)k * 0.125;
+                float w = t - t * t;
+                float2 off = dirStep * (t * _DirBlurStrength);
+                half3 sPos = tex2D(_MainTex, saturate(uv + off)).rgb;
+                half3 sNeg = tex2D(_MainTex, saturate(uv - off)).rgb;
+                acc += (sPos + sNeg) * w;
+            }
+            return half4(acc * 0.380952388, 1.0);
+        }
+        return tex2D(_MainTex, uv);
     }
     ENDCG
 
@@ -475,6 +674,15 @@ Shader "ProSek/PostProcess"
             #pragma target 3.0
             #pragma vertex vert_pp
             #pragma fragment frag_post_prop_fade
+            ENDCG
+        }
+        Pass // 11
+        {
+            Name "DIRECTIONAL_BLUR"
+            CGPROGRAM
+            #pragma target 3.0
+            #pragma vertex vert_pp
+            #pragma fragment frag_directional_blur
             ENDCG
         }
     }

@@ -286,3 +286,26 @@ codegen:
     - Sekai.Core.Live.MeshFlareParaClip
     - Sekai.Core.Live.MeshFlareParaOrder
     - Sekai.Core.MeshFlareParaTexData
+    - Sekai.Core.Live.ChromaticAberrationTrack
+    - Sekai.Core.Live.ChromaticAberrationClip
+    - Sekai.Core.Live.DirectionalBlurTrack
+    - Sekai.Core.Live.DirectionalBlurClip
+    - Sekai.Core.Live.ScreenDistortionTrack
+    - Sekai.Core.Live.ScreenDistortionClip
+    - Sekai.Core.Live.SolarizationTrack
+    - Sekai.Core.Live.SolarizationClip
+    - Sekai.Core.Live.IncidentLightTrack
+    - Sekai.Core.Live.IncidentLightClip
+    - Sekai.Core.Live.MainCameraUvScrollTrack
+    - Sekai.Core.Live.MainCameraUvScrollClip
+    - Sekai.Core.Live.LegacyDofTrack
+    - Sekai.Core.Live.LegacyDofClip
+    - Sekai.Core.Live.CharacterReflectionColorBlendTrack
+    - Sekai.Core.Live.CharacterReflectionColorBlendClip
+    - Sekai.Core.SekaiGlobalCharacterShadowLight
+    - Sekai.Core.MaterialST
+    - Sekai.Core.LiveMonitor
+    - Sekai.LivePerformance.CharacterShadowBehaviour
+    - Sekai.LivePerformance.CharacterShadowClip
+    - Sekai.LivePerformance.CharacterShadowTrack
+    - Sekai.LivePerformance.CharacterShadowLightTrack

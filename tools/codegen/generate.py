@@ -33,9 +33,11 @@ UNITY_SERIALIZABLE_CS_TYPES = {
     "GameObject",
     "AnimationClip",
     "AnimationCurve",
+    "Texture",
     "Texture2D",
     "Texture2D[]",
     "Texture3D",
+    "Material",
     "Transform",
     "int[]",
     "float[]",
@@ -70,6 +72,8 @@ ENUM_LIKE_CS_TYPES = {
     "CharacterPartsAmbientLightClip.BlendMode",
     "SekaiCharacterRimLight.RimDirectionMode",
     "MeshFlareParaOrder",
+    "ReflectionBlendMode",
+    "LiveMonitor.ImageType",
 }
 
 
@@ -535,6 +539,18 @@ def _emit_csharp_types(
         if mapped:
             lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
     lines.append("    }")
+    for core_mb in ("Sekai.Core.SekaiGlobalCharacterShadowLight", "Sekai.Core.MaterialST", "Sekai.Core.LiveMonitor"):
+        mb_t = _find_type(types_map, core_mb)
+        lines.append(f"    // Generated from {mb_t['full_name']} (TypeDefIndex: {mb_t['type_def_index']})")
+        lines.append(f"    public class {mb_t['name']} : MonoBehaviour")
+        lines.append("    {")
+        for f in mb_t["fields"]:
+            if f["is_static"] or f["name"].startswith("<"):
+                continue
+            mapped = _map_unity_field_type(f["type"])
+            if mapped:
+                lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
+        lines.append("    }")
     lines.append("}")
 
     # Emit Sekai.Timeline.Common BlendBase/ParamBase serializable wrappers
@@ -634,6 +650,14 @@ def _emit_csharp_types(
         ("Sekai.Core.Live.SekaiDofClip", "Sekai.Core.Live.SekaiDofTrack", True),
         ("Sekai.Core.Live.FadeOutClip", "Sekai.Core.Live.FadeOutTrack", True),
         ("Sekai.Core.Live.MeshFlareParaClip", "Sekai.Core.Live.MeshFlareParaTrack", False),
+        ("Sekai.Core.Live.ChromaticAberrationClip", "Sekai.Core.Live.ChromaticAberrationTrack", True),
+        ("Sekai.Core.Live.DirectionalBlurClip", "Sekai.Core.Live.DirectionalBlurTrack", True),
+        ("Sekai.Core.Live.ScreenDistortionClip", "Sekai.Core.Live.ScreenDistortionTrack", True),
+        ("Sekai.Core.Live.SolarizationClip", "Sekai.Core.Live.SolarizationTrack", True),
+        ("Sekai.Core.Live.IncidentLightClip", "Sekai.Core.Live.IncidentLightTrack", True),
+        ("Sekai.Core.Live.MainCameraUvScrollClip", "Sekai.Core.Live.MainCameraUvScrollTrack", True),
+        ("Sekai.Core.Live.LegacyDofClip", "Sekai.Core.Live.LegacyDofTrack", True),
+        ("Sekai.Core.Live.CharacterReflectionColorBlendClip", "Sekai.Core.Live.CharacterReflectionColorBlendTrack", False),
     ]
     for clip_full, track_full, has_param_type in live_clip_track_pairs:
         c_t = _find_type(types_map, clip_full)
@@ -664,6 +688,51 @@ def _emit_csharp_types(
                 lines.append(f"        public {mapped} {f['name']}; // {f['offset']}")
         lines.append("    }")
     lines.append("}")
+
+    # Emit Sekai.LivePerformance CharacterShadow timeline types
+    cs_beh = _find_type(types_map, "Sekai.LivePerformance.CharacterShadowBehaviour")
+    cs_clip = _find_type(types_map, "Sekai.LivePerformance.CharacterShadowClip")
+    cs_track = _find_type(types_map, "Sekai.LivePerformance.CharacterShadowTrack")
+    cs_ltrack = _find_type(types_map, "Sekai.LivePerformance.CharacterShadowLightTrack")
+    lines.extend(
+        [
+            "",
+            "namespace Sekai.LivePerformance",
+            "{",
+            f"    // Generated from {cs_beh['full_name']} (TypeDefIndex: {cs_beh['type_def_index']})",
+            "    [Serializable]",
+            "    public class CharacterShadowBehaviour",
+            "    {",
+            "        [Serializable]",
+            "        public class Data",
+            "        {",
+            "            public float width = 1f;",
+            "            public float height = 1f;",
+            "            public Color color = new Color(0f, 0f, 0f, 0.5f);",
+            "            public Material material;",
+            "            public bool isAdjustShadow;",
+            "        }",
+            "        public Data data;",
+            "    }",
+            f"    // Generated from {cs_clip['full_name']} (TypeDefIndex: {cs_clip['type_def_index']})",
+            "    public class CharacterShadowClip : PlayableAsset",
+            "    {",
+            "        public CharacterShadowBehaviour template;",
+            "        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;",
+            "    }",
+            f"    // Generated from {cs_track['full_name']} (TypeDefIndex: {cs_track['type_def_index']})",
+            "    [TrackClipType(typeof(CharacterShadowClip))]",
+            "    public class CharacterShadowTrack : TrackAsset",
+            "    {",
+            "        public bool isAdjustShadowAlpha;",
+            "    }",
+            f"    // Generated from {cs_ltrack['full_name']} (TypeDefIndex: {cs_ltrack['type_def_index']})",
+            "    public class CharacterShadowLightTrack : TrackAsset",
+            "    {",
+            "    }",
+            "}",
+        ]
+    )
 
     lines.append("")
     return "\n".join(lines)

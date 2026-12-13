@@ -7743,6 +7743,346 @@
       ],
       "type_def_index": 15439
     },
+    "Sekai.Core.Live.CharacterReflectionColorBlendClip": {
+      "base_types": [
+        "CharacterClip"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "BlendMode",
+          "offset": "0x18",
+          "type": "ReflectionBlendMode"
+        },
+        {
+          "is_static": false,
+          "name": "BlendColor",
+          "offset": "0x1C",
+          "type": "Color"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547F1FC"
+        }
+      ],
+      "type_def_index": 15442
+    },
+    "Sekai.Core.Live.CharacterReflectionColorBlendTrack": {
+      "base_types": [
+        "CharacterTrackAsset<CharacterReflectionColorBlendClip>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "_needUpdateTrackName",
+          "offset": "0xA8",
+          "type": "bool"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "CreatePlayable",
+          "params": "PlayableGraph graph, GameObject gameObject, TimelineClip clip",
+          "return_type": "Playable",
+          "rva": "0x547F760"
+        },
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject gameObject, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x547F928"
+        },
+        {
+          "name": "OnValidate",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547FCDC"
+        },
+        {
+          "name": "OnBeforeTrackSerialize",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547FCE8"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x547FD50"
+        }
+      ],
+      "type_def_index": 15444
+    },
+    "Sekai.Core.Live.ChromaticAberrationClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<ChromaticAberrationParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "_offsetR",
+          "offset": "0x18",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "_offsetG",
+          "offset": "0x20",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "_offsetB",
+          "offset": "0x28",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "_scaleR",
+          "offset": "0x30",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "_scaleG",
+          "offset": "0x38",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "_scaleB",
+          "offset": "0x40",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x48",
+          "type": "ChromaticAberrationParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_OffsetR",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x5488544"
+        },
+        {
+          "name": "get_OffsetG",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x548854C"
+        },
+        {
+          "name": "get_OffsetB",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x5488554"
+        },
+        {
+          "name": "get_ScaleR",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548855C"
+        },
+        {
+          "name": "get_ScaleG",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5488564"
+        },
+        {
+          "name": "get_ScaleB",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548856C"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "ChromaticAberrationParamType",
+          "rva": "0x5488574"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "ChromaticAberrationParamType value",
+          "return_type": "void",
+          "rva": "0x548857C"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5488584"
+        },
+        {
+          "name": "SetParamType",
+          "params": "ChromaticAberrationParamType paramType",
+          "return_type": "void",
+          "rva": "0x548858C"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5488594"
+        }
+      ],
+      "type_def_index": 15497
+    },
+    "Sekai.Core.Live.ChromaticAberrationTrack": {
+      "base_types": [
+        "PostEffectTrackBase<ChromaticAberrationMixerBehaviour",
+        "ChromaticAberrationClip",
+        "ChromaticAberrationParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5489918"
+        }
+      ],
+      "type_def_index": 15501
+    },
+    "Sekai.Core.Live.DirectionalBlurClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<DirectionalBlurParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "directionalBlurStrength",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "directionalBlurDirection",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "radialBlurStrength",
+          "offset": "0x28",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "radialBlurCenterPosition",
+          "offset": "0x30",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x38",
+          "type": "DirectionalBlurParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_DirectionalBlurStrength",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5489960"
+        },
+        {
+          "name": "get_DirectionalBlurDirection",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5489968"
+        },
+        {
+          "name": "get_RadialBlurStrength",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5489970"
+        },
+        {
+          "name": "get_RadialBlurCenterPosition",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x5489978"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "DirectionalBlurParamType",
+          "rva": "0x5489980"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "DirectionalBlurParamType value",
+          "return_type": "void",
+          "rva": "0x5489988"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5489990"
+        },
+        {
+          "name": "SetParamType",
+          "params": "DirectionalBlurParamType paramType",
+          "return_type": "void",
+          "rva": "0x5489998"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x54899A0"
+        }
+      ],
+      "type_def_index": 15502
+    },
+    "Sekai.Core.Live.DirectionalBlurTrack": {
+      "base_types": [
+        "PostEffectTrackBase<DirectionalBlurMixerBehaviour",
+        "DirectionalBlurClip",
+        "DirectionalBlurParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548A7A4"
+        }
+      ],
+      "type_def_index": 15506
+    },
     "Sekai.Core.Live.FadeOutClip": {
       "base_types": [
         "PostEffectClipBase",
@@ -7861,6 +8201,124 @@
       ],
       "type_def_index": 15514
     },
+    "Sekai.Core.Live.IncidentLightClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<IncidentLightOrder>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "incidentLightType",
+          "offset": "0x18",
+          "type": "ReferenceEnumParam<IncidentLightClip.IncidentLight>"
+        },
+        {
+          "is_static": false,
+          "name": "incidentLightColor",
+          "offset": "0x20",
+          "type": "ReferenceColorBlend"
+        },
+        {
+          "is_static": false,
+          "name": "incidentLightPosition",
+          "offset": "0x28",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "incidentLightLength",
+          "offset": "0x30",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x38",
+          "type": "IncidentLightOrder"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_IncidentLightType",
+          "params": "",
+          "return_type": "ReferenceEnumParam<IncidentLightClip.IncidentLight>",
+          "rva": "0x548B844"
+        },
+        {
+          "name": "get_IncidentLightColor",
+          "params": "",
+          "return_type": "ReferenceColorBlend",
+          "rva": "0x548B84C"
+        },
+        {
+          "name": "get_IncidentLightPosition",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x548B854"
+        },
+        {
+          "name": "get_IncidentLightLength",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548B85C"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "IncidentLightOrder",
+          "rva": "0x548B864"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "IncidentLightOrder value",
+          "return_type": "void",
+          "rva": "0x548B86C"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x548B874"
+        },
+        {
+          "name": "SetParamType",
+          "params": "IncidentLightOrder paramType",
+          "return_type": "void",
+          "rva": "0x548B87C"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548B884"
+        }
+      ],
+      "type_def_index": 15516
+    },
+    "Sekai.Core.Live.IncidentLightTrack": {
+      "base_types": [
+        "PostEffectTrackBase<IncidentLightMixerBehaviour",
+        "IncidentLightClip",
+        "IncidentLightOrder>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548C2A8"
+        }
+      ],
+      "type_def_index": 15520
+    },
     "Sekai.Core.Live.LegacyBloomClip": {
       "base_types": [
         "PostEffectClipBase",
@@ -7966,6 +8424,100 @@
         }
       ],
       "type_def_index": 15525
+    },
+    "Sekai.Core.Live.LegacyDofClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<LegacyDofParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "transitionRange",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "focalRegion",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x28",
+          "type": "LegacyDofParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_TransitionRange",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548CC70"
+        },
+        {
+          "name": "get_FocalRegion",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x548CC78"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "LegacyDofParamType",
+          "rva": "0x548CC80"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "LegacyDofParamType value",
+          "return_type": "void",
+          "rva": "0x548CC88"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x548CC90"
+        },
+        {
+          "name": "SetParamType",
+          "params": "LegacyDofParamType paramType",
+          "return_type": "void",
+          "rva": "0x548CC98"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548CCA0"
+        }
+      ],
+      "type_def_index": 15526
+    },
+    "Sekai.Core.Live.LegacyDofTrack": {
+      "base_types": [
+        "PostEffectTrackBase<LegacyDofMixerBehaviour",
+        "LegacyDofClip",
+        "LegacyDofParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548D318"
+        }
+      ],
+      "type_def_index": 15530
     },
     "Sekai.Core.Live.LightOverlayClip": {
       "base_types": [
@@ -8213,6 +8765,106 @@
         }
       ],
       "type_def_index": 15380
+    },
+    "Sekai.Core.Live.MainCameraUvScrollClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<MainCameraUvScrollParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "scrollOffset",
+          "offset": "0x18",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "wrapMode",
+          "offset": "0x20",
+          "type": "ReferenceEnumParam<MainCameraUvScrollWrapMode>"
+        },
+        {
+          "is_static": false,
+          "name": "applyToScreenPos",
+          "offset": "0x28",
+          "type": "ReferenceBoolParam"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x30",
+          "type": "MainCameraUvScrollParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_ScrollOffset",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x548E000"
+        },
+        {
+          "name": "get_WrapMode",
+          "params": "",
+          "return_type": "ReferenceEnumParam<MainCameraUvScrollWrapMode>",
+          "rva": "0x548E008"
+        },
+        {
+          "name": "get_ApplyToScreenPos",
+          "params": "",
+          "return_type": "ReferenceBoolParam",
+          "rva": "0x548E010"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "MainCameraUvScrollParamType",
+          "rva": "0x548E018"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "MainCameraUvScrollParamType value",
+          "return_type": "void",
+          "rva": "0x548E020"
+        },
+        {
+          "name": "SetParamType",
+          "params": "MainCameraUvScrollParamType paramType",
+          "return_type": "void",
+          "rva": "0x548E028"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548E030"
+        }
+      ],
+      "type_def_index": 15536
+    },
+    "Sekai.Core.Live.MainCameraUvScrollTrack": {
+      "base_types": [
+        "PostEffectTrackBase<MainCameraUvScrollMixerBehaviour",
+        "MainCameraUvScrollClip",
+        "MainCameraUvScrollParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x548E8C8"
+        }
+      ],
+      "type_def_index": 15540
     },
     "Sekai.Core.Live.MeshFlareParaClip": {
       "base_types": [
@@ -8625,6 +9277,160 @@
       ],
       "type_def_index": 15551
     },
+    "Sekai.Core.Live.ScreenDistortionClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<ScreenDistortionParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "intensity",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "scale",
+          "offset": "0x20",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "offset",
+          "offset": "0x28",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "useNoiseTexture",
+          "offset": "0x30",
+          "type": "ReferenceBoolParam"
+        },
+        {
+          "is_static": false,
+          "name": "noiseTexture",
+          "offset": "0x38",
+          "type": "Texture2D"
+        },
+        {
+          "is_static": false,
+          "name": "noiseTextureScale",
+          "offset": "0x40",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "noiseUVScrollSpeed",
+          "offset": "0x48",
+          "type": "ReferenceVector2Blend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x50",
+          "type": "ScreenDistortionParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Intensity",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5490E80"
+        },
+        {
+          "name": "get_Scale",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5490E88"
+        },
+        {
+          "name": "get_Offset",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x5490E90"
+        },
+        {
+          "name": "get_UseNoiseTexture",
+          "params": "",
+          "return_type": "ReferenceBoolParam",
+          "rva": "0x5490E98"
+        },
+        {
+          "name": "get_NoiseTexture",
+          "params": "",
+          "return_type": "Texture2D",
+          "rva": "0x5490EA0"
+        },
+        {
+          "name": "get_NoiseTextureScale",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x5490EA8"
+        },
+        {
+          "name": "get_NoiseUVScrollSpeed",
+          "params": "",
+          "return_type": "ReferenceVector2Blend",
+          "rva": "0x5490EB0"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "ScreenDistortionParamType",
+          "rva": "0x5490EB8"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "ScreenDistortionParamType value",
+          "return_type": "void",
+          "rva": "0x5490EC0"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5490EC8"
+        },
+        {
+          "name": "SetParamType",
+          "params": "ScreenDistortionParamType paramType",
+          "return_type": "void",
+          "rva": "0x5490ED0"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5490ED8"
+        }
+      ],
+      "type_def_index": 15557
+    },
+    "Sekai.Core.Live.ScreenDistortionTrack": {
+      "base_types": [
+        "PostEffectTrackBase<ScreenDistortionMixerBehaviour",
+        "ScreenDistortionClip",
+        "ScreenDistortionParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5491D80"
+        }
+      ],
+      "type_def_index": 15561
+    },
     "Sekai.Core.Live.SekaiDofClip": {
       "base_types": [
         "PostEffectClipBase",
@@ -8730,6 +9536,88 @@
         }
       ],
       "type_def_index": 15566
+    },
+    "Sekai.Core.Live.SolarizationClip": {
+      "base_types": [
+        "PostEffectClipBase",
+        "IPostEffectClip<SolarizationParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "solarization",
+          "offset": "0x18",
+          "type": "ReferenceFloatBlend"
+        },
+        {
+          "is_static": false,
+          "name": "<ParamType>k__BackingField",
+          "offset": "0x20",
+          "type": "SolarizationParamType"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Solarization",
+          "params": "",
+          "return_type": "ReferenceFloatBlend",
+          "rva": "0x549282C"
+        },
+        {
+          "name": "get_ParamType",
+          "params": "",
+          "return_type": "SolarizationParamType",
+          "rva": "0x5492834"
+        },
+        {
+          "name": "set_ParamType",
+          "params": "SolarizationParamType value",
+          "return_type": "void",
+          "rva": "0x549283C"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x5492844"
+        },
+        {
+          "name": "SetParamType",
+          "params": "SolarizationParamType paramType",
+          "return_type": "void",
+          "rva": "0x549284C"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5492854"
+        }
+      ],
+      "type_def_index": 15567
+    },
+    "Sekai.Core.Live.SolarizationTrack": {
+      "base_types": [
+        "PostEffectTrackBase<SolarizationMixerBehaviour",
+        "SolarizationClip",
+        "SolarizationParamType>"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x5492DFC"
+        }
+      ],
+      "type_def_index": 15571
     },
     "Sekai.Core.Live.VignetteClip": {
       "base_types": [
@@ -9024,6 +9912,405 @@
         }
       ],
       "type_def_index": 15422
+    },
+    "Sekai.Core.LiveMonitor": {
+      "base_types": [
+        "MonoBehaviour"
+      ],
+      "constants": [
+        {
+          "name": "GROUP_NAME_ANIMATION",
+          "type": "string",
+          "value": "■ AnimationSheet設定",
+          "visibility": "private"
+        },
+        {
+          "name": "GROUP_NAME_FADE",
+          "type": "string",
+          "value": "■ フェード設定",
+          "visibility": "private"
+        },
+        {
+          "name": "GROUP_NAME_BG_TEXTURE",
+          "type": "string",
+          "value": "■ 背景テクスチャ(BgTex)",
+          "visibility": "private"
+        },
+        {
+          "name": "GROUP_NAME_CHARACTER_SETTINGS",
+          "type": "string",
+          "value": "■ キャラ用設定 (複数キャラレンダリング時に使用)",
+          "visibility": "private"
+        }
+      ],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "time",
+          "offset": "0x20",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "_defaultAnimationTexture",
+          "offset": "0x28",
+          "type": "Texture"
+        },
+        {
+          "is_static": false,
+          "name": "_oldImageType",
+          "offset": "0x30",
+          "type": "LiveMonitor.ImageType"
+        },
+        {
+          "is_static": false,
+          "name": "currentTexture",
+          "offset": "0x38",
+          "type": "Texture"
+        },
+        {
+          "is_static": false,
+          "name": "imageType",
+          "offset": "0x40",
+          "type": "LiveMonitor.ImageType"
+        },
+        {
+          "is_static": false,
+          "name": "tileX",
+          "offset": "0x44",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "tileY",
+          "offset": "0x48",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "isOverrideBgTextureTilingOffset",
+          "offset": "0x4C",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "bgTexTilingX",
+          "offset": "0x50",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "bgTexTilingY",
+          "offset": "0x54",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "bgTexOffsetX",
+          "offset": "0x58",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "bgTexOffsetY",
+          "offset": "0x5C",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "fps",
+          "offset": "0x60",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "brightness",
+          "offset": "0x64",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "fade",
+          "offset": "0x68",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "fadeColor",
+          "offset": "0x6C",
+          "type": "Color"
+        },
+        {
+          "is_static": false,
+          "name": "overrideIntensity",
+          "offset": "0x7C",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "intensity",
+          "offset": "0x80",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "baseColor",
+          "offset": "0x84",
+          "type": "Color"
+        },
+        {
+          "is_static": false,
+          "name": "currentTileX",
+          "offset": "0x94",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "currentTileY",
+          "offset": "0x98",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "currentFps",
+          "offset": "0x9C",
+          "type": "int"
+        },
+        {
+          "is_static": false,
+          "name": "_defaultIntensity",
+          "offset": "0xA0",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "_renderer",
+          "offset": "0xA8",
+          "type": "Renderer"
+        },
+        {
+          "is_static": false,
+          "name": "_material",
+          "offset": "0xB0",
+          "type": "Material"
+        },
+        {
+          "is_static": false,
+          "name": "monitorStatusRoutine",
+          "offset": "0xB8",
+          "type": "IEnumerator"
+        },
+        {
+          "is_static": false,
+          "name": "characterIndex",
+          "offset": "0xC0",
+          "type": "int"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Type",
+          "params": "",
+          "return_type": "LiveMonitor.ImageType",
+          "rva": "0x541D778"
+        },
+        {
+          "name": "get_mainCameraRenderTexture",
+          "params": "",
+          "return_type": "Texture",
+          "rva": "0x541D780"
+        },
+        {
+          "name": "get_subCameraRenderTexture",
+          "params": "",
+          "return_type": "Texture",
+          "rva": "0x541D7D0"
+        },
+        {
+          "name": "Start",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541D820"
+        },
+        {
+          "name": "Setup",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541D850"
+        },
+        {
+          "name": "SetupMaterial",
+          "params": "Renderer renderer, ref Material material",
+          "return_type": "void",
+          "rva": "0x541D9E0"
+        },
+        {
+          "name": "OnEnable",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541DED0"
+        },
+        {
+          "name": "OnDisable",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541E040"
+        },
+        {
+          "name": "OnDestroy",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541E15C"
+        },
+        {
+          "name": "OnLateUpdate",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541E208"
+        },
+        {
+          "name": "Execute",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541E20C"
+        },
+        {
+          "name": "SetupRenderer",
+          "params": "ref Renderer renderer",
+          "return_type": "void",
+          "rva": "0x541D880"
+        },
+        {
+          "name": "UpdateMaterial",
+          "params": "Material material, bool forceRefresh",
+          "return_type": "void",
+          "rva": "0x541DCF8"
+        },
+        {
+          "name": "UpdateTexture",
+          "params": "Material material, bool forceRefresh",
+          "return_type": "void",
+          "rva": "0x541E314"
+        },
+        {
+          "name": "UpdateBgTilingOffset",
+          "params": "Material material",
+          "return_type": "void",
+          "rva": "0x541E6F8"
+        },
+        {
+          "name": "UpdateTilingOffset",
+          "params": "Material material, Texture texture",
+          "return_type": "void",
+          "rva": "0x541E584"
+        },
+        {
+          "name": "GetTextureTilingOffset",
+          "params": "MusicVideoCameraModel cameraModel, MusicVideoCharacterModel characterModel, Texture texture",
+          "return_type": "Vector4",
+          "rva": "0x541EBAC"
+        },
+        {
+          "name": "SetTexture",
+          "params": "Material material, Texture texture",
+          "return_type": "void",
+          "rva": "0x541E95C"
+        },
+        {
+          "name": "SetTextureSheet",
+          "params": "Material material, Texture animationTexture",
+          "return_type": "void",
+          "rva": "0x541EA48"
+        },
+        {
+          "name": "SetTextureSheetValue",
+          "params": "Material material",
+          "return_type": "void",
+          "rva": "0x541EAC4"
+        },
+        {
+          "name": "UpdateManyCharacterShaderKeyword",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541E7E8"
+        },
+        {
+          "name": "UpdateShaderKeyword",
+          "params": "Material material, string keyword, bool enable",
+          "return_type": "void",
+          "rva": "0x541ED98"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x541EDBC"
+        }
+      ],
+      "type_def_index": 15178
+    },
+    "Sekai.Core.MaterialST": {
+      "base_types": [
+        "MonoBehaviour"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "tilingX",
+          "offset": "0x20",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "tilingY",
+          "offset": "0x24",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "offsetX",
+          "offset": "0x28",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "offsetY",
+          "offset": "0x2C",
+          "type": "float"
+        },
+        {
+          "is_static": false,
+          "name": "renderer",
+          "offset": "0x30",
+          "type": "Renderer"
+        },
+        {
+          "is_static": false,
+          "name": "materialProperty",
+          "offset": "0x38",
+          "type": "MaterialPropertyBlock"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "LateUpdate",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x540C1D4"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x540C368"
+        }
+      ],
+      "type_def_index": 15108
     },
     "Sekai.Core.MeshFlareParaTexData": {
       "base_types": [
@@ -9674,6 +10961,30 @@
       ],
       "type_def_index": 15106
     },
+    "Sekai.Core.SekaiGlobalCharacterShadowLight": {
+      "base_types": [
+        "MonoBehaviour"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "Awake",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x540C170"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x540C1CC"
+        }
+      ],
+      "type_def_index": 15107
+    },
     "Sekai.Core.SekaiGlobalSettings": {
       "base_types": [
         "MonoBehaviour"
@@ -10044,6 +11355,197 @@
         }
       ],
       "type_def_index": 15089
+    },
+    "Sekai.LivePerformance.CharacterShadowBehaviour": {
+      "base_types": [
+        "PlayableBehaviour"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "data",
+          "offset": "0x10",
+          "type": "CharacterShadowBehaviour.Data"
+        },
+        {
+          "is_static": false,
+          "name": "targetShadowController",
+          "offset": "0x18",
+          "type": "CharacterShadowController"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "Setup",
+          "params": "CharacterShadowController shadowController",
+          "return_type": "void",
+          "rva": "0x4FF5F3C"
+        },
+        {
+          "name": "OnBehaviourPlay",
+          "params": "Playable playable, FrameData info",
+          "return_type": "void",
+          "rva": "0x4FF5F44"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF5F98"
+        }
+      ],
+      "type_def_index": 11328
+    },
+    "Sekai.LivePerformance.CharacterShadowClip": {
+      "base_types": [
+        "PlayableAsset",
+        "ITimelineClipAsset"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "template",
+          "offset": "0x18",
+          "type": "CharacterShadowBehaviour"
+        },
+        {
+          "is_static": false,
+          "name": "<Behaviour>k__BackingField",
+          "offset": "0x20",
+          "type": "CharacterShadowBehaviour"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "get_Behaviour",
+          "params": "",
+          "return_type": "CharacterShadowBehaviour",
+          "rva": "0x4FF603C"
+        },
+        {
+          "name": "set_Behaviour",
+          "params": "CharacterShadowBehaviour value",
+          "return_type": "void",
+          "rva": "0x4FF6044"
+        },
+        {
+          "name": "get_clipCaps",
+          "params": "",
+          "return_type": "ClipCaps",
+          "rva": "0x4FF604C"
+        },
+        {
+          "name": "CreatePlayable",
+          "params": "PlayableGraph graph, GameObject owner",
+          "return_type": "Playable",
+          "rva": "0x4FF6054"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF614C"
+        }
+      ],
+      "type_def_index": 11329
+    },
+    "Sekai.LivePerformance.CharacterShadowLightTrack": {
+      "base_types": [
+        "TrackAsset"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "needUpdateTrackName",
+          "offset": "0xA0",
+          "type": "bool"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject go, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x4FF6AA0"
+        },
+        {
+          "name": "OnValidate",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF6C5C"
+        },
+        {
+          "name": "OnBeforeTrackSerialize",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF6C68"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF6CD0"
+        }
+      ],
+      "type_def_index": 11332
+    },
+    "Sekai.LivePerformance.CharacterShadowTrack": {
+      "base_types": [
+        "TrackAsset"
+      ],
+      "constants": [],
+      "enum_members": [],
+      "fields": [
+        {
+          "is_static": false,
+          "name": "needUpdateTrackName",
+          "offset": "0xA0",
+          "type": "bool"
+        },
+        {
+          "is_static": false,
+          "name": "isAdjustShadowAlpha",
+          "offset": "0xA1",
+          "type": "bool"
+        }
+      ],
+      "kind": "class",
+      "methods": [
+        {
+          "name": "CreateTrackMixer",
+          "params": "PlayableGraph graph, GameObject go, int inputCount",
+          "return_type": "Playable",
+          "rva": "0x4FF67D8"
+        },
+        {
+          "name": "OnValidate",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF6994"
+        },
+        {
+          "name": "OnBeforeTrackSerialize",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF69A0"
+        },
+        {
+          "name": ".ctor",
+          "params": "",
+          "return_type": "void",
+          "rva": "0x4FF6A40"
+        }
+      ],
+      "type_def_index": 11331
     },
     "Sekai.MasterDataManager": {
       "base_types": [

@@ -115,6 +115,8 @@ namespace ProSek.Viewer
         private PjskPropCameraFade _propCameraFade;
         private Transform _camParam;
         private PjskPostProcess _postProcess;
+        private PjskPlanarReflection _planarReflection;
+        private PjskLiveMonitorUpdater _monitorUpdater;
         private readonly List<Transform> _rigLeaves = new List<Transform>();
         private readonly List<IPvTimeSink> _sinks = new List<IPvTimeSink>();
 
@@ -265,6 +267,11 @@ namespace ProSek.Viewer
                     PjskMaterialRemap.Apply(_stageRoot);
                 }
                 PrepareStage(_stageRoot);
+                if (_planarReflection != null)
+                {
+                    _planarReflection.BindStage(_stageRoot);
+                }
+                EnsureMonitorUpdater().BindHierarchy(_stageRoot);
                 LastError = null;
                 return _stageRoot;
             }
@@ -274,6 +281,31 @@ namespace ProSek.Viewer
                 Debug.LogError($"[ProSek] stage load failed: {e}");
                 return null;
             }
+        }
+
+        /// <summary>
+        /// Prefer the real <c>timeline.playable</c> asset over leftover <c>sample.playable</c> assets
+        /// that ship in some MV bundles (e.g. <c>0100/camera</c>).
+        /// </summary>
+        internal static TimelineAsset LoadMainTimeline(AssetBundle bundle)
+        {
+            if (bundle == null) return null;
+            string[] names = bundle.GetAllAssetNames();
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (names[i].EndsWith("/timeline.playable", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(names[i], "timeline.playable", StringComparison.OrdinalIgnoreCase))
+                {
+                    TimelineAsset exact = bundle.LoadAsset<TimelineAsset>(names[i]);
+                    if (exact != null) return exact;
+                }
+            }
+            TimelineAsset[] all = bundle.LoadAllAssets<TimelineAsset>();
+            if (all == null || all.Length == 0) return null;
+            TimelineAsset preferred = all.FirstOrDefault(t => t != null && string.Equals(t.name, "timeline", StringComparison.OrdinalIgnoreCase));
+            if (preferred != null) return preferred;
+            TimelineAsset nonSample = all.FirstOrDefault(t => t != null && t.name.IndexOf("sample", StringComparison.OrdinalIgnoreCase) < 0);
+            return nonSample ?? all[0];
         }
 
         private static GameObject LoadMainPrefab(AssetBundle bundle, string preferredName)
@@ -398,6 +430,7 @@ namespace ProSek.Viewer
                         PjskMaterialRemap.Apply(inst);
                     }
                     PrepareStage(inst);
+                    EnsureMonitorUpdater().BindHierarchy(inst);
                     _stageDecorations.Add(inst);
                     _stageAccessories.Add(inst);
                     added++;
@@ -684,6 +717,23 @@ namespace ProSek.Viewer
 
             RenderSettings.fog = false;
             PjskMaterialRemap.ResetLightingGlobals();
+            if (_planarReflection != null)
+            {
+                _planarReflection.Clear();
+            }
+            if (_monitorUpdater != null)
+            {
+                _monitorUpdater.ClearBindings();
+            }
+        }
+
+        private PjskLiveMonitorUpdater EnsureMonitorUpdater()
+        {
+            if (_monitorUpdater == null)
+            {
+                _monitorUpdater = GetComponent<PjskLiveMonitorUpdater>() ?? gameObject.AddComponent<PjskLiveMonitorUpdater>();
+            }
+            return _monitorUpdater;
         }
 
         /// <summary>
@@ -716,7 +766,7 @@ namespace ProSek.Viewer
                     return false;
                 }
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                TimelineAsset timeline = bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault();
+                TimelineAsset timeline = LoadMainTimeline(bundle);
                 AnimationClip[] clips = bundle.LoadAllAssets<AnimationClip>();
                 _stageClips = clips;
 
@@ -1041,7 +1091,7 @@ namespace ProSek.Viewer
                     return false;
                 }
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                TimelineAsset timeline = bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault();
+                TimelineAsset timeline = LoadMainTimeline(bundle);
                 if (timeline == null)
                 {
                     _effectReport = $"no TimelineAsset in '{bundleName}'";
@@ -1072,6 +1122,10 @@ namespace ProSek.Viewer
                     }
                 }
 
+                if (_planarReflection != null)
+                {
+                    _planarReflection.LoadBlendClipsFromTimeline(timeline);
+                }
                 _effectReport = $"{_effectClips.Count} effect clips on {tracks} tracks";
                 return _effectClips.Count > 0;
             }
@@ -1283,7 +1337,7 @@ namespace ProSek.Viewer
                     return false;
                 }
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                TimelineAsset timeline = bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault();
+                TimelineAsset timeline = LoadMainTimeline(bundle);
 
                 if (_lightRig == null)
                 {
@@ -1932,6 +1986,11 @@ namespace ProSek.Viewer
             _camera.backgroundColor = new Color(0.03f, 0.03f, 0.05f, 0f);
             cameraGo.tag = "MainCamera";
             _postProcess = cameraGo.AddComponent<PjskPostProcess>();
+            _planarReflection = cameraGo.AddComponent<PjskPlanarReflection>();
+            if (_stageRoot != null)
+            {
+                _planarReflection.BindStage(_stageRoot);
+            }
 
             GameObject propCamGo = new GameObject("PropCamera");
             propCamGo.transform.SetParent(cameraGo.transform, false);
@@ -2083,7 +2142,7 @@ namespace ProSek.Viewer
                         _saturationBlurType = camMvData.postEffectInfo.SaturationBlurType;
                     }
                     _postProcess.SaturationBlurMode = _saturationBlurType;
-                    _postProcess.LoadFromTimeline(bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault(), flareTextures);
+                    _postProcess.LoadFromTimeline(LoadMainTimeline(bundle), flareTextures);
                 }
 
                 _cameraAdjustClip = bundle.LoadAllAssets<AnimationClip>()
@@ -2209,6 +2268,15 @@ namespace ProSek.Viewer
                     _postProcess.FocusDistance = _camParam.localScale.x;
                 }
                 _postProcess.Sample(t);
+            }
+
+            if (_planarReflection != null)
+            {
+                _planarReflection.Sample(t);
+            }
+            if (_monitorUpdater != null)
+            {
+                _monitorUpdater.UpdateAll();
             }
 
             AttachCameraDecorationToCamera();

@@ -98,6 +98,8 @@ namespace ProSek.Viewer
             public AnimationLayerMixerPlayable LayerMixer;
             public readonly List<TrackLayer> Layers = new List<TrackLayer>();
             public readonly List<OverrideWindow> Overrides = new List<OverrideWindow>();
+            public readonly List<(double start, double end)> WaterEyeWindows = new List<(double start, double end)>();
+            public float CurrentWaterEyeWeight;
             public Renderer[] Renderers = Array.Empty<Renderer>();
             public ActorPartKind[] RendererParts = Array.Empty<ActorPartKind>();
             public MaterialPropertyBlock PropBlock;
@@ -115,9 +117,11 @@ namespace ProSek.Viewer
         private static readonly int ActorRimSharpnessPropId = Shader.PropertyToID("_ActorRimShadowSharpness");
         private static readonly int HeadDotDirLightPropId = Shader.PropertyToID("_HeadDotDirectionalLightValues");
         private static readonly int HeadPositionPropId = Shader.PropertyToID("_HeadPosition");
+        private static readonly int WaterEyeWeightPropId = Shader.PropertyToID("_WaterEyeWeight");
 
         private PjskBundleLoader _loader;
         private PjskMaster _master;
+        private readonly PjskCharacterShadowRig _shadowRig = new PjskCharacterShadowRig();
         private readonly List<GameObject> _dancers = new List<GameObject>();
         private readonly List<GameObject> _attachments = new List<GameObject>();
         private readonly List<PlayableGraph> _graphs = new List<PlayableGraph>();
@@ -295,7 +299,7 @@ namespace ProSek.Viewer
                 }
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
                 allClips = bundle.LoadAllAssets<AnimationClip>();
-                return bundle.LoadAllAssets<TimelineAsset>().FirstOrDefault();
+                return LivePvPlayer.LoadMainTimeline(bundle);
             }
             catch (Exception e)
             {
@@ -346,7 +350,27 @@ namespace ProSek.Viewer
         {
             var animTracksByActor = new Dictionary<(bool isInsert, int slot), List<AnimationTrack>>();
             var overridesByActor = new Dictionary<(bool isInsert, int slot), List<OverrideWindow>>();
+            var waterEyesByActor = new Dictionary<(bool isInsert, int slot), List<(double start, double end)>>();
+            var shadowsByActor = new Dictionary<(bool isInsert, int slot), (bool adjustAlpha, List<PjskCharacterShadowRig.ShadowClipData> clips)>();
             var orderedKeys = new List<(bool isInsert, int slot)>();
+            int fallbackWaterEyeSlot = 0;
+            int fallbackShadowSlot = 0;
+
+            bool ResolveActorTrackKey(TrackAsset tr, ref int fallbackSlot, out (bool isInsert, int slot) resolvedKey)
+            {
+                if (TryParseActorTrackName(tr.name, out bool ins, out int sl))
+                {
+                    resolvedKey = (ins, sl);
+                    return true;
+                }
+                if (tr.parent != null && TryParseActorTrackName(tr.parent.name, out ins, out sl))
+                {
+                    resolvedKey = (ins, sl);
+                    return true;
+                }
+                resolvedKey = (false, fallbackSlot++);
+                return true;
+            }
 
             void EnsureKey((bool isInsert, int slot) key)
             {
@@ -416,6 +440,59 @@ namespace ProSek.Viewer
                         animTracksByActor[key] = list;
                     }
                     list.Add(at);
+                }
+                else if (track is Sekai.Core.Live.WaterEyeTrack wet)
+                {
+                    ResolveActorTrackKey(wet, ref fallbackWaterEyeSlot, out var key);
+                    if (!waterEyesByActor.TryGetValue(key, out List<(double start, double end)> list))
+                    {
+                        list = new List<(double start, double end)>();
+                        waterEyesByActor[key] = list;
+                    }
+                    foreach (TimelineClip tc in wet.GetClips())
+                    {
+                        if (tc.asset is Sekai.Core.Live.WaterEyeClip)
+                        {
+                            list.Add((tc.start, tc.end));
+                        }
+                    }
+                }
+                else if (track is Sekai.LivePerformance.CharacterShadowTrack cst)
+                {
+                    ResolveActorTrackKey(cst, ref fallbackShadowSlot, out var key);
+                    if (!shadowsByActor.TryGetValue(key, out var shadowSpec))
+                    {
+                        shadowSpec = (cst.isAdjustShadowAlpha, new List<PjskCharacterShadowRig.ShadowClipData>());
+                    }
+                    foreach (TimelineClip tc in cst.GetClips())
+                    {
+                        if (tc.asset is Sekai.LivePerformance.CharacterShadowClip csc && csc.template?.data != null)
+                        {
+                            var d = csc.template.data;
+                            Texture customTex = null;
+                            if (d.material != null)
+                            {
+                                try
+                                {
+                                    if (d.material.HasProperty("_MainTex")) customTex = d.material.GetTexture("_MainTex");
+                                }
+                                catch (Exception)
+                                {
+                                }
+                            }
+                            shadowSpec.clips.Add(new PjskCharacterShadowRig.ShadowClipData
+                            {
+                                Start = tc.start,
+                                End = tc.end,
+                                Width = d.width,
+                                Height = d.height,
+                                Color = d.color,
+                                CustomTexture = customTex,
+                                IsAdjustShadow = d.isAdjustShadow,
+                            });
+                        }
+                    }
+                    shadowsByActor[key] = shadowSpec;
                 }
             }
 
@@ -540,6 +617,14 @@ namespace ProSek.Viewer
                 if (ovList != null)
                 {
                     actor.Overrides.AddRange(ovList);
+                }
+                if (waterEyesByActor.TryGetValue(key, out var weList))
+                {
+                    actor.WaterEyeWindows.AddRange(weList);
+                }
+                if (shadowsByActor.TryGetValue(key, out var shSpec) && shSpec.clips.Count > 0)
+                {
+                    _shadowRig.RegisterActor(actor.Root, actor.Animator, shSpec.clips, shSpec.adjustAlpha);
                 }
 
                 if (actor.Animator != null && atList != null && atList.Count > 0)
@@ -1522,6 +1607,7 @@ namespace ProSek.Viewer
                 actor.PropBlock.SetFloat(ActorRimSharpnessPropId, data.RimShadowSharpness);
                 actor.PropBlock.SetVector(HeadDotDirLightPropId, headDotVec);
                 actor.PropBlock.SetVector(HeadPositionPropId, headPosVec);
+                actor.PropBlock.SetFloat(WaterEyeWeightPropId, actor.CurrentWaterEyeWeight);
                 r.SetPropertyBlock(actor.PropBlock);
             }
         }
@@ -1609,8 +1695,28 @@ namespace ProSek.Viewer
                     {
                         actor.Root.SetActive(visible);
                     }
-                    if (!visible || !actor.Graph.IsValid())
+                    if (!visible)
                     {
+                        _shadowRig.UpdateActor(actor.Root, false, local);
+                        continue;
+                    }
+
+                    // WaterEyeTrack activation window
+                    float weWeight = 0f;
+                    for (int wi = 0; wi < actor.WaterEyeWindows.Count; wi++)
+                    {
+                        var win = actor.WaterEyeWindows[wi];
+                        if (local >= win.start && local <= win.end)
+                        {
+                            weWeight = 1f;
+                            break;
+                        }
+                    }
+                    actor.CurrentWaterEyeWeight = weWeight;
+
+                    if (!actor.Graph.IsValid())
+                    {
+                        _shadowRig.UpdateActor(actor.Root, true, local);
                         continue;
                     }
 
@@ -1656,6 +1762,7 @@ namespace ProSek.Viewer
                     }
 
                     actor.Graph.Evaluate(0f);
+                    _shadowRig.UpdateActor(actor.Root, true, local);
                 }
                 return;
             }
@@ -1835,6 +1942,7 @@ namespace ProSek.Viewer
         public void Clear()
         {
             DestroyGraphs();
+            _shadowRig.Clear();
             _actors.Clear();
             _actorByKey.Clear();
             _availableClips.Clear();
@@ -1865,6 +1973,7 @@ namespace ProSek.Viewer
         private void OnDestroy()
         {
             Clear();
+            _shadowRig.Dispose();
         }
     }
 }

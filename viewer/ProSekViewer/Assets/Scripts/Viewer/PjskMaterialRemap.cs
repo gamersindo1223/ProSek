@@ -22,6 +22,9 @@ namespace ProSek.Viewer
         private static Shader _additive;
         private static Shader _characterToon;
         private static Shader _cameraProp;
+        private static Shader _monitor;
+        private static Shader _stageFx;
+        private static Shader _characterShadow;
 
         public static string AmbientProperty => PjskGeneratedConfig.AmbientGlobalProperty;
 
@@ -73,6 +76,15 @@ namespace ProSek.Viewer
 
         public static Shader CameraProp =>
             _cameraProp != null ? _cameraProp : _cameraProp = Shader.Find("ProSek/CameraProp");
+
+        public static Shader Monitor =>
+            _monitor != null ? _monitor : _monitor = Shader.Find("ProSek/Monitor");
+
+        public static Shader StageFx =>
+            _stageFx != null ? _stageFx : _stageFx = Shader.Find("ProSek/StageFX");
+
+        public static Shader CharacterShadow =>
+            _characterShadow != null ? _characterShadow : _characterShadow = Shader.Find("ProSek/CharacterShadow");
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void InitializeGlobals()
@@ -155,7 +167,9 @@ namespace ProSek.Viewer
             int replaced = 0;
             foreach (Renderer renderer in root.GetComponentsInChildren<Renderer>(true))
             {
-                bool meshHasUv2 = RendererHasUv2(renderer);
+                bool meshHasUv2 = RendererHasUv(renderer, UnityEngine.Rendering.VertexAttribute.TexCoord1);
+                bool meshHasUv3 = RendererHasUv(renderer, UnityEngine.Rendering.VertexAttribute.TexCoord2);
+                bool meshHasUv4 = RendererHasUv(renderer, UnityEngine.Rendering.VertexAttribute.TexCoord3);
                 Material[] materials = renderer.sharedMaterials;
                 bool changed = false;
                 for (int i = 0; i < materials.Length; i++)
@@ -163,13 +177,15 @@ namespace ProSek.Viewer
                     Material source = materials[i];
                     if (!NeedsRemap(source))
                     {
-                        if (source != null && source.HasProperty("_UseUv2"))
+                        if (source != null)
                         {
-                            source.SetFloat("_UseUv2", meshHasUv2 ? 1f : 0f);
+                            if (source.HasProperty("_UseUv2")) source.SetFloat("_UseUv2", meshHasUv2 ? 1f : 0f);
+                            if (source.HasProperty("_UseUv3")) source.SetFloat("_UseUv3", meshHasUv3 ? 1f : 0f);
+                            if (source.HasProperty("_UseUv4")) source.SetFloat("_UseUv4", meshHasUv4 ? 1f : 0f);
                         }
                         continue;
                     }
-                    materials[i] = Convert(source, character, renderer is ParticleSystemRenderer, cameraProp, meshHasUv2);
+                    materials[i] = Convert(source, character, renderer is ParticleSystemRenderer, cameraProp, meshHasUv2, meshHasUv3, meshHasUv4);
                     changed = true;
                     replaced++;
                 }
@@ -180,14 +196,14 @@ namespace ProSek.Viewer
 
                 if (renderer is ParticleSystemRenderer psr && NeedsRemap(psr.trailMaterial))
                 {
-                    psr.trailMaterial = Convert(psr.trailMaterial, character, true, cameraProp, meshHasUv2);
+                    psr.trailMaterial = Convert(psr.trailMaterial, character, true, cameraProp, meshHasUv2, meshHasUv3, meshHasUv4);
                     replaced++;
                 }
             }
             return replaced;
         }
 
-        private static bool RendererHasUv2(Renderer renderer)
+        private static bool RendererHasUv(Renderer renderer, UnityEngine.Rendering.VertexAttribute attr)
         {
             Mesh mesh = null;
             if (renderer is SkinnedMeshRenderer smr)
@@ -202,7 +218,7 @@ namespace ProSek.Viewer
             if (mesh == null) return false;
             try
             {
-                return mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord1);
+                return mesh.HasVertexAttribute(attr);
             }
             catch (Exception)
             {
@@ -379,6 +395,19 @@ namespace ProSek.Viewer
                 }
             }
 
+            public Vector4 GetVector(string name, Vector4 fallback)
+            {
+                if (!Vectors.Contains(name) && !Material.HasProperty(name)) return fallback;
+                try
+                {
+                    return Material.GetVector(name);
+                }
+                catch (Exception)
+                {
+                    return fallback;
+                }
+            }
+
             public bool HasFloat(string name)
             {
                 return Floats.Contains(name) || Material.HasProperty(name);
@@ -390,7 +419,9 @@ namespace ProSek.Viewer
             bool? knownCharacter,
             bool isParticle = false,
             bool forceCameraProp = false,
-            bool meshHasUv2 = false)
+            bool meshHasUv2 = false,
+            bool meshHasUv3 = false,
+            bool meshHasUv4 = false)
         {
             var props = new SourceProps(source);
             string sourceShader = source.shader != null ? source.shader.name : string.Empty;
@@ -475,9 +506,53 @@ namespace ProSek.Viewer
 
             bool faceOverlay = character && ContainsAnyToken(source.name, PjskGeneratedConfig.FaceOverlayTokens);
             bool isMonitor = !character && (
+                string.Equals(sourceShader, "Sekai/Live/Brightness/Monitor", StringComparison.OrdinalIgnoreCase) ||
                 sourceShader.IndexOf("Monitor", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 source.name.StartsWith("Brigh_M_", StringComparison.OrdinalIgnoreCase) ||
                 source.name.StartsWith("Brigh_S_", StringComparison.OrdinalIgnoreCase));
+            if (isMonitor && Monitor != null)
+            {
+                var monMat = new Material(Monitor) { name = source.name + "_prosek" };
+                monMat.mainTexture = main;
+                CopyTexTransform(source, props, new[] { "_MainTex" }, monMat, "_MainTex");
+                Texture monSub = props.GetTexture(SubTexProps);
+                if (monSub != null)
+                {
+                    monMat.SetTexture("_SubTex", monSub);
+                    monMat.SetFloat("_HasSubTex", 1f);
+                    CopyTexTransform(source, props, SubTexProps, monMat, "_SubTex");
+                }
+                Texture monBg = props.GetTexture(new[] { "_BgTex" });
+                if (monBg != null)
+                {
+                    monMat.SetTexture("_BgTex", monBg);
+                    monMat.SetFloat("_HasBgTex", 1f);
+                    CopyTexTransform(source, props, new[] { "_BgTex" }, monMat, "_BgTex");
+                }
+                monMat.SetColor("_BaseColor", props.GetColor("_BaseColor", Color.black));
+                monMat.SetColor("_FadeColor", props.GetColor("_FadeColor", Color.black));
+                monMat.SetFloat("_Brightness", props.GetFloat("_Brightness", 1f));
+                monMat.SetFloat("_Fade", props.GetFloat("_Fade", 0f));
+                monMat.SetFloat("_Intensity", props.GetFloat("_Intensity", 0.2f));
+                monMat.SetFloat("_LocalTime", props.GetFloat("_LocalTime", 0f));
+                Vector4 sv = props.GetVector("_SheetValue", new Vector4(1f, 1f, 1f, 0f));
+                if (sv.x <= 0.0001f && sv.y <= 0.0001f) sv = new Vector4(1f, 1f, 1f, 0f);
+                monMat.SetVector("_SheetValue", sv);
+                monMat.SetFloat("_Cull", Mathf.Clamp(Mathf.Round(props.GetFloat("_Cull", 2f)), 0f, 2f));
+                monMat.SetFloat("_UseUv2", meshHasUv2 ? 1f : 0f);
+                monMat.SetFloat("_UseUv3", meshHasUv3 ? 1f : 0f);
+                return monMat;
+            }
+
+            // Specialized Sekai effect shaders -> ProSek/StageFX (Billboard, CrossLightFlare, RimDark,
+            // Specular/Transparent, ColorMap-Smoke, ColorMap-Mask-Distortion, Soft-Transparent, Particle/Uber)
+            int fxMode = ClassifyStageFxMode(character, sourceShader);
+            if (fxMode > 0 && StageFx != null)
+            {
+                return BuildStageFxMaterial(source, props, sourceShader, main, tint, fxMode,
+                    hasSekaiBlend, sekaiBlendSrc, sekaiBlendDst, meshHasUv2, meshHasUv3, meshHasUv4);
+            }
+
             bool isReflectionFloor = !character && (
                 sourceShader.IndexOf("Reflection", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 source.name.IndexOf("reflection", StringComparison.OrdinalIgnoreCase) >= 0);
@@ -591,10 +666,31 @@ namespace ProSek.Viewer
                 (nameTransparent && (!hasBlendProps || isSekaiProgrammableBlend || zWrite < 0.5f || matMode >= 1.5f)) ||
                 (isParticle && !nameAdditive));
 
+            // Character floor shadow shaders -> ProSek/CharacterShadow
+            bool isCharShadowShader =
+                string.Equals(sourceShader, "Sekai/Live/Character/Shadow", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Character/Shadow-Directional", StringComparison.OrdinalIgnoreCase);
+            if (isCharShadowShader && CharacterShadow != null)
+            {
+                var shMat = new Material(CharacterShadow) { name = source.name + "_prosek" };
+                shMat.mainTexture = main;
+                CopyTexTransform(source, props, new[] { "_MainTex" }, shMat, "_MainTex");
+                shMat.SetColor("_Color", tint);
+                shMat.SetFloat("_Alpha", props.GetFloat("_Alpha", 1f));
+                bool isDir = string.Equals(sourceShader, "Sekai/Live/Character/Shadow-Directional", StringComparison.OrdinalIgnoreCase);
+                shMat.SetFloat("_IsDirectional", isDir ? 1f : 0f);
+                shMat.SetFloat("_DirectionalShadowSrcBlend", props.GetFloat("_DirectionalShadowSrcBlend", 5f));
+                return shMat;
+            }
+
             bool isEyeBase = character && (
                 string.Equals(sourceShader, "Sekai/Live/Character/Eye-Base", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(sourceShader, "Sekai/Live/Character/Toon-CollaboE-Eye", StringComparison.OrdinalIgnoreCase) ||
                 source.name.IndexOf("_eye_", StringComparison.OrdinalIgnoreCase) >= 0);
+            bool isCollaboEye = character &&
+                string.Equals(sourceShader, "Sekai/Live/Character/Toon-CollaboE-Eye", StringComparison.OrdinalIgnoreCase);
+            bool isPearl = character &&
+                string.Equals(sourceShader, "Sekai/Live/Character/Toon-CollaboE-Pearl", StringComparison.OrdinalIgnoreCase);
             bool isEyeHighlight = character && (
                 string.Equals(sourceShader, "Sekai/Live/Character/Eye-Highlight", StringComparison.OrdinalIgnoreCase) ||
                 source.name.IndexOf("_ehl_", StringComparison.OrdinalIgnoreCase) >= 0);
@@ -704,6 +800,37 @@ namespace ProSek.Viewer
                 material.SetFloat("_IsFace", isFace ? 1f : 0f);
                 material.SetFloat("_IsEye", isEyeBase ? 1f : 0f);
                 material.SetFloat("_IsEyeHighlight", isEyeHighlight ? 1f : 0f);
+                if (isCollaboEye)
+                {
+                    material.SetFloat("_IsCollaboEye", 1f);
+                    Texture pupWh = props.GetTexture(new[] { "DiffuseSampler_PupWH", "_MainTex" });
+                    if (pupWh != null) material.mainTexture = pupWh;
+                    Texture pup = props.GetTexture(new[] { "DiffuseSampler_Pup" });
+                    if (pup != null)
+                    {
+                        material.SetTexture("_ShadowTex", pup);
+                        material.SetFloat("_HasShadowTex", 1f);
+                    }
+                    Texture pupHi = props.GetTexture(new[] { "DiffuseSampler_PupHI" });
+                    if (pupHi != null)
+                    {
+                        material.SetTexture("_ValueTex", pupHi);
+                        material.SetFloat("_HasValueTex", 1f);
+                    }
+                    material.SetColor("_HighlightColor", props.GetColor("_HighlightColor", Color.white));
+                }
+                if (isPearl)
+                {
+                    material.SetFloat("_IsPearl", 1f);
+                    Texture detailMap = props.GetTexture(new[] { "_DetailMap", "_SubTex" });
+                    if (detailMap != null)
+                    {
+                        material.SetTexture("_DetailMap", detailMap);
+                        CopyTexTransform(source, props, new[] { "_DetailMap", "_SubTex" }, material, "_DetailMap");
+                    }
+                    material.SetColor("_EmissionColor", props.GetColor("_EmissionColor", Color.black));
+                    material.SetFloat("_Emission", props.GetFloat("_Emission", 0f));
+                }
                 material.SetFloat("_Threshold", props.GetFloat("_Threshold", 0.5f));
                 float lightInf = isEyeHighlight
                     ? props.GetFloat("_LightInfluenceForEyeHighlight", props.GetFloat("_LightInfluence", 1f))
@@ -720,6 +847,8 @@ namespace ProSek.Viewer
                     outlineW = Mathf.Min(outlineW, 0.0008f);
                 }
                 material.SetFloat("_OutlineWidth", outlineW);
+                material.SetFloat("_OutlineOffset", props.GetFloat("_OutlineOffset", 0f));
+                material.SetFloat("_UseOutlineSecondNormal", props.GetFloat("_UseOutlineSecondNormal", 0f));
                 if (source.renderQueue >= 0 && (faceOverlay || isEyeHighlight))
                 {
                     material.renderQueue = source.renderQueue;
@@ -869,6 +998,57 @@ namespace ProSek.Viewer
                     material.SetFloat("_Cull", cull);
                 }
 
+                // Specialized opaque stage modes inside ProSek/Stage:
+                //   LightMap-Emission, SphereMap, Penlight/FixedPenlight/Psylium, LightMap-Reflection
+                bool isEmissionBlend = string.Equals(sourceShader, "Sekai/Live/Stage/LightMap-Emission", StringComparison.OrdinalIgnoreCase);
+                if (isEmissionBlend && material.HasProperty("_HasEmissionBlend"))
+                {
+                    material.SetFloat("_HasEmissionBlend", 1f);
+                    material.SetFloat("_LightIntensityMin", props.GetFloat("_LightIntensityMin", 0f));
+                    material.SetFloat("_LightIntensityMax", props.GetFloat("_LightIntensityMax", 1f));
+                }
+
+                bool isSphereMap = string.Equals(sourceShader, "Sekai/Live/Brightness/SphereMap", StringComparison.OrdinalIgnoreCase);
+                if (isSphereMap && material.HasProperty("_IsSphereMap"))
+                {
+                    material.SetFloat("_IsSphereMap", 1f);
+                }
+
+                bool isPenlight =
+                    string.Equals(sourceShader, "Sekai/Live/Brightness/Penlight", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/Brightness/FixedPenlight", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(sourceShader, "Sekai/Live/Brightness/Psylium", StringComparison.OrdinalIgnoreCase);
+                if (isPenlight && material.HasProperty("_IsPenlight"))
+                {
+                    material.SetFloat("_IsPenlight", 1f);
+                }
+
+                if (isReflectionFloor && material.HasProperty("_HasReflection"))
+                {
+                    material.SetFloat("_HasReflection", 1f);
+                    float reflMode = props.GetFloat("_ReflectionMode", 0f);
+                    material.SetFloat("_ReflectionMode", reflMode);
+                    material.SetFloat("_Smoothness", props.GetFloat("_Smoothness", 0.35f));
+                    Texture noiseTex = props.GetTexture(new[] { "_NoiseTex" });
+                    if (noiseTex != null)
+                    {
+                        material.SetTexture("_NoiseTex", noiseTex);
+                        CopyTexTransform(source, props, new[] { "_NoiseTex" }, material, "_NoiseTex");
+                    }
+                    material.SetFloat("_DistortionPower", props.GetFloat("_DistortionPower", 0.05f));
+                    material.SetFloat("_MoveSpeedX", props.GetFloat("_MoveSpeedX", 0f));
+                    material.SetFloat("_MoveSpeedY", props.GetFloat("_MoveSpeedY", 0f));
+                    material.SetFloat("_WaterBrightness", props.GetFloat("_Brightness", 0.5f));
+                    material.SetVector("_LightDir", props.GetVector("_LightDir", new Vector4(0f, 1f, 0f, 0f)));
+                    material.SetFloat("_UsePolarUV", props.GetFloat("_UsePolarUV", 0f));
+                    material.SetVector("_CenterPos", props.GetVector("_CenterPos", new Vector4(0.5f, 0.5f, 0f, 0f)));
+                    material.SetFloat("_RadialScale", props.GetFloat("_RadialScale", 1f));
+                    material.SetFloat("_RadialSpreadSpeed", props.GetFloat("_RadialSpreadSpeed", 0f));
+                    material.SetFloat("_RotationSpeed", props.GetFloat("_RotationSpeed", 0f));
+                    material.SetFloat("_WaterSurfaceTime", props.GetFloat("_WaterSurfaceTime", 0f));
+                    CopyTexTransform(source, props, SubTexProps, material, "_SubTex");
+                }
+
                 material.SetFloat("_Mode", (faceOverlay || isCutout) ? 1f : 0f);
             }
 
@@ -885,6 +1065,10 @@ namespace ProSek.Viewer
             {
                 material.SetFloat("_UseUv2", meshHasUv2 ? 1f : 0f);
             }
+            if (material.HasProperty("_UseUv3"))
+            {
+                material.SetFloat("_UseUv3", meshHasUv3 ? 1f : 0f);
+            }
 
             if (source.renderQueue >= 0 && (additive || transparent))
             {
@@ -892,6 +1076,184 @@ namespace ProSek.Viewer
             }
 
             return material;
+        }
+
+        private static int ClassifyStageFxMode(bool character, string sourceShader)
+        {
+            if (character || string.IsNullOrEmpty(sourceShader)) return 0;
+            if (string.Equals(sourceShader, "Sekai/Live/Brightness/Billboard-Add", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/Billboard-Transparent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Flare/Billboard-Add", StringComparison.OrdinalIgnoreCase))
+            {
+                return 1;
+            }
+            if (string.Equals(sourceShader, "Sekai/Live/Default/CrossLightFlare", StringComparison.OrdinalIgnoreCase))
+            {
+                return 2;
+            }
+            if (string.Equals(sourceShader, "Sekai/Live/Brightness/RimDark-Add", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Brightness/RimDark-Transparent", StringComparison.OrdinalIgnoreCase))
+            {
+                return 3;
+            }
+            if (string.Equals(sourceShader, "Sekai/Live/Specular/Transparent", StringComparison.OrdinalIgnoreCase))
+            {
+                return 4;
+            }
+            if (string.Equals(sourceShader, "Sekai/Live/Default/ColorMap-Smoke", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Default/ColorMap-Add-Smoke", StringComparison.OrdinalIgnoreCase))
+            {
+                return 5;
+            }
+            if (string.Equals(sourceShader, "Sekai/Live/Default/ColorMap-Mask-Distortion", StringComparison.OrdinalIgnoreCase))
+            {
+                return 6;
+            }
+            if (string.Equals(sourceShader, "Sekai/Live/Default/Soft-Transparent", StringComparison.OrdinalIgnoreCase))
+            {
+                return 7;
+            }
+            if (string.Equals(sourceShader, "Sekai/Live/Particle/Uber-Opaque", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Particle/Uber-Transparent", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(sourceShader, "Sekai/Live/Particle/Uber-Brightness", StringComparison.OrdinalIgnoreCase))
+            {
+                return 8;
+            }
+            return 0;
+        }
+
+        private static Material BuildStageFxMaterial(
+            Material source,
+            SourceProps props,
+            string sourceShader,
+            Texture main,
+            Color tint,
+            int fxMode,
+            bool hasSekaiBlend,
+            float sekaiBlendSrc,
+            float sekaiBlendDst,
+            bool meshHasUv2,
+            bool meshHasUv3,
+            bool meshHasUv4)
+        {
+            var mat = new Material(StageFx) { name = source.name + "_prosek" };
+            mat.SetFloat("_FxMode", fxMode);
+            mat.SetFloat("_UseUv2", meshHasUv2 ? 1f : 0f);
+            mat.SetFloat("_UseUv3", meshHasUv3 ? 1f : 0f);
+            mat.SetFloat("_UseUv4", meshHasUv4 ? 1f : 0f);
+            mat.SetFloat("_VertexColor", 1f);
+
+            bool shaderAdd =
+                sourceShader.EndsWith("-Add", StringComparison.OrdinalIgnoreCase) ||
+                sourceShader.IndexOf("-Add-", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                fxMode == 2;
+            bool progAdd = hasSekaiBlend && Mathf.Approximately(sekaiBlendDst, 1f);
+            bool progOpaque = hasSekaiBlend && Mathf.Approximately(sekaiBlendSrc, 1f) && Mathf.Approximately(sekaiBlendDst, 0f);
+            bool uberOpaque = string.Equals(sourceShader, "Sekai/Live/Particle/Uber-Opaque", StringComparison.OrdinalIgnoreCase);
+            bool isAdditive = !uberOpaque && !progOpaque && (shaderAdd || progAdd || Mathf.Approximately(props.GetFloat("_BlendMode", 0f), 1f));
+            bool isBrightness = sourceShader.IndexOf("Brightness", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                sourceShader.IndexOf("Flare", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            float blendSrc = isAdditive ? 1f : ((uberOpaque || progOpaque) ? 1f : (hasSekaiBlend ? sekaiBlendSrc : 5f));
+            float blendDst = isAdditive ? 1f : ((uberOpaque || progOpaque) ? 0f : (hasSekaiBlend ? sekaiBlendDst : 10f));
+            float zWrite = (uberOpaque || progOpaque) ? 1f : props.GetFloat("_ZWrite", 0f);
+            float zTest = Mathf.Clamp(Mathf.Round(props.GetFloat("_ZTest", 4f)), 0f, 8f);
+            if (zTest <= 0.5f) zTest = 4f;
+            float cull = Mathf.Clamp(Mathf.Round(props.GetFloat("_Cull", 0f)), 0f, 2f);
+
+            mat.SetFloat("_IsAdditive", isAdditive ? 1f : 0f);
+            mat.SetFloat("_BlendSrc", blendSrc);
+            mat.SetFloat("_BlendDst", blendDst);
+            mat.SetFloat("_BloomSrcBlend", isAdditive ? 1f : (isBrightness ? 5f : 0f));
+            mat.SetFloat("_BloomDstBlend", isAdditive ? 1f : 10f);
+            mat.SetFloat("_BloomEmitScale", isBrightness ? 0.5f : 0f);
+            mat.SetFloat("_ZWrite", zWrite > 0.5f ? 1f : 0f);
+            mat.SetFloat("_ZTest", zTest);
+            mat.SetFloat("_Cull", cull);
+            mat.SetFloat("_Intensity", props.GetFloat("_Intensity", 1f));
+
+            if (fxMode == 2)
+            {
+                // CrossLightFlare uses _BaseLightTex and _BaseLightTint
+                Texture baseLight = props.GetTexture(new[] { "_BaseLightTex", "_MainTex" }) ?? main;
+                mat.SetTexture("_MainTex", baseLight);
+                CopyTexTransform(source, props, new[] { "_BaseLightTex", "_MainTex" }, mat, "_MainTex");
+                mat.SetColor("_Color", props.GetColor("_BaseLightTint", tint));
+            }
+            else if (fxMode == 6)
+            {
+                // ColorMap-Mask-Distortion: _NoiseTex -> _MainTex, _MaskTex -> _ColorTex, _MaskDistortionTex -> _SubTex, _NoiseDistortionTex
+                Texture noiseTex = props.GetTexture(new[] { "_NoiseTex", "_MainTex" }) ?? main;
+                Texture maskTex = props.GetTexture(new[] { "_MaskTex" });
+                Texture maskDist = props.GetTexture(new[] { "_MaskDistortionTex" });
+                Texture noiseDist = props.GetTexture(new[] { "_NoiseDistortionTex" });
+                mat.SetTexture("_MainTex", noiseTex);
+                CopyTexTransform(source, props, new[] { "_NoiseTex", "_MainTex" }, mat, "_MainTex");
+                if (maskTex != null)
+                {
+                    mat.SetTexture("_ColorTex", maskTex);
+                    mat.SetFloat("_HasColorTex", 1f);
+                    CopyTexTransform(source, props, new[] { "_MaskTex" }, mat, "_ColorTex");
+                }
+                if (maskDist != null)
+                {
+                    mat.SetTexture("_SubTex", maskDist);
+                    mat.SetFloat("_HasSubTex", 1f);
+                    CopyTexTransform(source, props, new[] { "_MaskDistortionTex" }, mat, "_SubTex");
+                }
+                if (noiseDist != null)
+                {
+                    mat.SetTexture("_NoiseDistortionTex", noiseDist);
+                    mat.SetFloat("_HasNoiseDistortionTex", 1f);
+                    CopyTexTransform(source, props, new[] { "_NoiseDistortionTex" }, mat, "_NoiseDistortionTex");
+                }
+                mat.SetColor("_Color", props.GetColor("_MainColor", tint));
+                mat.SetVector("_MaskDistortionSpeed", props.GetVector("_MaskDistortionSpeed", Vector4.zero));
+                mat.SetFloat("_MaskDistortionAmount", props.GetFloat("_MaskDistortionAmount", 0f));
+                mat.SetVector("_NoiseSpeed", props.GetVector("_NoiseSpeed", Vector4.zero));
+                mat.SetVector("_NoiseDistortionSpeed", props.GetVector("_NoiseDistortionSpeed", Vector4.zero));
+                mat.SetFloat("_NoiseDistortionAmount", props.GetFloat("_NoiseDistortionAmount", 0f));
+                Vector4 soft = props.GetVector("_Soft", new Vector4(0f, 0f, 1f, 0f));
+                if (soft.sqrMagnitude < 1e-6f) soft = new Vector4(0f, 0f, 1f, 0f);
+                mat.SetVector("_Soft", soft);
+            }
+            else
+            {
+                mat.mainTexture = main;
+                CopyTexTransform(source, props, new[] { "_MainTex" }, mat, "_MainTex");
+                Texture colorTex = props.GetTexture(ColorMapProps);
+                if (colorTex != null)
+                {
+                    mat.SetTexture("_ColorTex", colorTex);
+                    mat.SetFloat("_HasColorTex", 1f);
+                    CopyTexTransform(source, props, ColorMapProps, mat, "_ColorTex");
+                }
+                Texture subTex = props.GetTexture(SubTexProps);
+                if (subTex != null)
+                {
+                    mat.SetTexture("_SubTex", subTex);
+                    mat.SetFloat("_HasSubTex", 1f);
+                    CopyTexTransform(source, props, SubTexProps, mat, "_SubTex");
+                }
+                mat.SetColor("_Color", tint);
+                mat.SetFloat("_Scale", props.GetFloat("_Scale", 1f));
+                mat.SetFloat("_FloatMeshDist", props.GetFloat("_FloatMeshDist", 0f));
+                mat.SetFloat("_SpecularPower", props.GetFloat("_SpecularPower", 16f));
+                mat.SetVector("_MoveVector", props.GetVector("_MoveVector", Vector4.zero));
+                Vector4 soft = props.GetVector("_Soft", new Vector4(0f, 0f, 1f, 0f));
+                if (soft.sqrMagnitude < 1e-6f) soft = new Vector4(0f, 0f, 1f, 0f);
+                mat.SetVector("_Soft", soft);
+            }
+
+            if (uberOpaque || progOpaque)
+            {
+                mat.renderQueue = 2000;
+            }
+            else if (source.renderQueue >= 0)
+            {
+                mat.renderQueue = source.renderQueue;
+            }
+            return mat;
         }
 
         private static void CopyTexTransform(Material source, SourceProps props, string[] candidates, Material dest, string destProp)

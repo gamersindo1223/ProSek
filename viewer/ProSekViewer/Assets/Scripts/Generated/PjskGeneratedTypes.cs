@@ -333,6 +333,47 @@ namespace Sekai.Core
         public int id; // 0x18
         public Texture2D[] _texture2Ds; // 0x20
     }
+    // Generated from Sekai.Core.SekaiGlobalCharacterShadowLight (TypeDefIndex: 15107)
+    public class SekaiGlobalCharacterShadowLight : MonoBehaviour
+    {
+    }
+    // Generated from Sekai.Core.MaterialST (TypeDefIndex: 15108)
+    public class MaterialST : MonoBehaviour
+    {
+        public float tilingX; // 0x20
+        public float tilingY; // 0x24
+        public float offsetX; // 0x28
+        public float offsetY; // 0x2C
+    }
+    // Generated from Sekai.Core.LiveMonitor (TypeDefIndex: 15178)
+    public class LiveMonitor : MonoBehaviour
+    {
+        public float time; // 0x20
+        public Texture _defaultAnimationTexture; // 0x28
+        public int _oldImageType; // 0x30
+        public Texture currentTexture; // 0x38
+        public int imageType; // 0x40
+        public int tileX; // 0x44
+        public int tileY; // 0x48
+        public bool isOverrideBgTextureTilingOffset; // 0x4C
+        public float bgTexTilingX; // 0x50
+        public float bgTexTilingY; // 0x54
+        public float bgTexOffsetX; // 0x58
+        public float bgTexOffsetY; // 0x5C
+        public int fps; // 0x60
+        public float brightness; // 0x64
+        public float fade; // 0x68
+        public Color fadeColor; // 0x6C
+        public bool overrideIntensity; // 0x7C
+        public float intensity; // 0x80
+        public Color baseColor; // 0x84
+        public int currentTileX; // 0x94
+        public int currentTileY; // 0x98
+        public int currentFps; // 0x9C
+        public float _defaultIntensity; // 0xA0
+        public Material _material; // 0xB0
+        public int characterIndex; // 0xC0
+    }
 }
 
 namespace Sekai.Timeline.Common
@@ -589,5 +630,157 @@ namespace Sekai.Core.Live
     {
         public int _meshFlareParaOrder; // 0xA0
         public bool needUpdateTrackName; // 0xA4
+    }
+    // Generated from Sekai.Core.Live.ChromaticAberrationClip (TypeDefIndex: 15497)
+    public class ChromaticAberrationClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceVector2Blend _offsetR; // 0x18
+        public Sekai.Timeline.Common.ReferenceVector2Blend _offsetG; // 0x20
+        public Sekai.Timeline.Common.ReferenceVector2Blend _offsetB; // 0x28
+        public Sekai.Timeline.Common.ReferenceFloatBlend _scaleR; // 0x30
+        public Sekai.Timeline.Common.ReferenceFloatBlend _scaleG; // 0x38
+        public Sekai.Timeline.Common.ReferenceFloatBlend _scaleB; // 0x40
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.ChromaticAberrationTrack (TypeDefIndex: 15501)
+    [TrackClipType(typeof(ChromaticAberrationClip))]
+    public class ChromaticAberrationTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.DirectionalBlurClip (TypeDefIndex: 15502)
+    public class DirectionalBlurClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceFloatBlend directionalBlurStrength; // 0x18
+        public Sekai.Timeline.Common.ReferenceFloatBlend directionalBlurDirection; // 0x20
+        public Sekai.Timeline.Common.ReferenceFloatBlend radialBlurStrength; // 0x28
+        public Sekai.Timeline.Common.ReferenceVector2Blend radialBlurCenterPosition; // 0x30
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.DirectionalBlurTrack (TypeDefIndex: 15506)
+    [TrackClipType(typeof(DirectionalBlurClip))]
+    public class DirectionalBlurTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.ScreenDistortionClip (TypeDefIndex: 15557)
+    public class ScreenDistortionClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceFloatBlend intensity; // 0x18
+        public Sekai.Timeline.Common.ReferenceFloatBlend scale; // 0x20
+        public Sekai.Timeline.Common.ReferenceFloatBlend offset; // 0x28
+        public Sekai.Timeline.Common.ReferenceBoolParam useNoiseTexture; // 0x30
+        public Texture2D noiseTexture; // 0x38
+        public Sekai.Timeline.Common.ReferenceVector2Blend noiseTextureScale; // 0x40
+        public Sekai.Timeline.Common.ReferenceVector2Blend noiseUVScrollSpeed; // 0x48
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.ScreenDistortionTrack (TypeDefIndex: 15561)
+    [TrackClipType(typeof(ScreenDistortionClip))]
+    public class ScreenDistortionTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.SolarizationClip (TypeDefIndex: 15567)
+    public class SolarizationClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceFloatBlend solarization; // 0x18
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.SolarizationTrack (TypeDefIndex: 15571)
+    [TrackClipType(typeof(SolarizationClip))]
+    public class SolarizationTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.IncidentLightClip (TypeDefIndex: 15516)
+    public class IncidentLightClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceIntParam incidentLightType; // 0x18
+        public Sekai.Timeline.Common.ReferenceColorBlend incidentLightColor; // 0x20
+        public Sekai.Timeline.Common.ReferenceVector2Blend incidentLightPosition; // 0x28
+        public Sekai.Timeline.Common.ReferenceFloatBlend incidentLightLength; // 0x30
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.IncidentLightTrack (TypeDefIndex: 15520)
+    [TrackClipType(typeof(IncidentLightClip))]
+    public class IncidentLightTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.MainCameraUvScrollClip (TypeDefIndex: 15536)
+    public class MainCameraUvScrollClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceVector2Blend scrollOffset; // 0x18
+        public Sekai.Timeline.Common.ReferenceIntParam wrapMode; // 0x20
+        public Sekai.Timeline.Common.ReferenceBoolParam applyToScreenPos; // 0x28
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.MainCameraUvScrollTrack (TypeDefIndex: 15540)
+    [TrackClipType(typeof(MainCameraUvScrollClip))]
+    public class MainCameraUvScrollTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.LegacyDofClip (TypeDefIndex: 15526)
+    public class LegacyDofClip : PlayableAsset
+    {
+        public Sekai.Timeline.Common.ReferenceFloatBlend transitionRange; // 0x18
+        public Sekai.Timeline.Common.ReferenceFloatBlend focalRegion; // 0x20
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.LegacyDofTrack (TypeDefIndex: 15530)
+    [TrackClipType(typeof(LegacyDofClip))]
+    public class LegacyDofTrack : TrackAsset
+    {
+        public int m_ParamType; // PostEffectTrackBase.m_ParamType
+    }
+    // Generated from Sekai.Core.Live.CharacterReflectionColorBlendClip (TypeDefIndex: 15442)
+    public class CharacterReflectionColorBlendClip : PlayableAsset
+    {
+        public int BlendMode; // 0x18
+        public Color BlendColor; // 0x1C
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.Core.Live.CharacterReflectionColorBlendTrack (TypeDefIndex: 15444)
+    [TrackClipType(typeof(CharacterReflectionColorBlendClip))]
+    public class CharacterReflectionColorBlendTrack : TrackAsset
+    {
+        public bool _needUpdateTrackName; // 0xA8
+    }
+}
+
+namespace Sekai.LivePerformance
+{
+    // Generated from Sekai.LivePerformance.CharacterShadowBehaviour (TypeDefIndex: 11328)
+    [Serializable]
+    public class CharacterShadowBehaviour
+    {
+        [Serializable]
+        public class Data
+        {
+            public float width = 1f;
+            public float height = 1f;
+            public Color color = new Color(0f, 0f, 0f, 0.5f);
+            public Material material;
+            public bool isAdjustShadow;
+        }
+        public Data data;
+    }
+    // Generated from Sekai.LivePerformance.CharacterShadowClip (TypeDefIndex: 11329)
+    public class CharacterShadowClip : PlayableAsset
+    {
+        public CharacterShadowBehaviour template;
+        public override Playable CreatePlayable(PlayableGraph graph, GameObject owner) => Playable.Null;
+    }
+    // Generated from Sekai.LivePerformance.CharacterShadowTrack (TypeDefIndex: 11331)
+    [TrackClipType(typeof(CharacterShadowClip))]
+    public class CharacterShadowTrack : TrackAsset
+    {
+        public bool isAdjustShadowAlpha;
+    }
+    // Generated from Sekai.LivePerformance.CharacterShadowLightTrack (TypeDefIndex: 11332)
+    public class CharacterShadowLightTrack : TrackAsset
+    {
     }
 }
