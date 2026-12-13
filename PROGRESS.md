@@ -312,3 +312,19 @@
 - Verified 60 FPS `.mp4` recording (`ffprobe`: `1280x720`, `h264`, `60/1` fps, `yuv420p` + stereo `44100 Hz` `aac` audio, exact `3.500000s` duration, `210` frames, zero UI overlay).
 - Re-imported and 3D-rasterized runtime-exported `dancer_0630.glb`/`.fbx` (`9,835` verts, `13,243` tris, `227` bones, `7` skins / `109` FBX clusters, `131.98s` `motion_0630_01` animation, crisp sapphire irises + white eye-highlight cutouts), `stage_0630.glb`/`.fbx` (`48` meshes, `8,578` verts, `404` hierarchy nodes), `mv_scene_0630.glb` (`86` meshes, `58,529` verts, `73,944` tris, `1,408` nodes, `38` skins, `31` textures), and Python CLI `py_stage_0023.glb`/`.fbx`.
 - `python -I -m unittest discover -s tests -t . -v`: **18/18 tests PASS**.
+
+## 2026-12-13 — Spec-Compliant Binary FBX `7400` Fix (Meshy / Three.js `FBXLoader` & Blender 5.1)
+
+### Root Causes & Fixes
+1. **Missing Required FBX `7400` Sections & Metadata (`PjskExporter.cs`, `src/core/exporters/fbx_exporter.py`)**:
+   - **Three.js `FBXLoader.js` (Meshy 3D preview) crash**: `Texture` nodes omitted `FileName`, triggering `TypeError: Cannot read properties of undefined (reading 'split')` at `FBXLoader.js:460`.
+   - **Blender 5.1 & Autodesk FBX SDK crashes**: C# `ExportFbx` omitted `GlobalSettings`, `Documents`, `References`, `Definitions`, `Takes`, `NodeAttribute` (`LimbNode`/`Null`), `Pose` (`BindPose`), `Layer (0)` geometry TOC, `Name` children on `LayerElementNormal`/`UV`/`Material`, `AnimationCurve` `KeyAttr*` arrays, mandatory block sentinels on `AnimationStack`/`AnimationLayer`, and the CRC-matched Autodesk binary footer (`FileId` + `CreationTime` + `FootId` + 16-byte alignment + footer magic).
+   - **C# hex-escape corruption**: `"\0\x01Deformer"` / `"\0\x01AnimStack"` / `"\0\x01AnimLayer"` / `"\0\x01AnimCurveNode"` / `"\0\x01AnimCurve"` were parsed by C# as multi-digit hex escapes (`\u1DEF`, `\u001A`) because `D`/`e`/`f`/`A` are hex digits; replaced all 17 separators with explicit `\u0000\u0001`.
+2. **Right-Handed Y-Up Conversion, Unified Skeleton Bind Pose & Sub-Prefab Alignment (`PjskExporter.cs`, `fbx_exporter.py`)**:
+   - Converted FBX geometry, normals, triangle winding (`(t0, t2, t1)` CCW), transforms, extrinsic XYZ Euler rotations (`RotationOrder = 0` with continuous `+/-180°` keyframe unwrapping), and skin clusters to right-handed Y-up (`UpAxis = 1`, `UnitScaleFactor = 100.0`).
+   - Kept ancestor containers (`Position`, height-scaled `PositionOffset = 1.58`, and static stage nodes) as `Null` nodes rather than `LimbNode`s, aligned attached sub-prefab meshes (`Face`, `Hair`, `Acc`) into the primary skeleton's world bind space via shared bone bindposes (`M_mesh = W_bind[shared] * B_em[shared]`), set `Cluster.Transform = TransformLink^-1`, and derived consistent `Model` rest `Lcl TRS` and `BindPose` matrices (plus `_ehl_` `TransparencyFactor` texture linkage).
+
+### Verification
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`).
+- Verified re-exported `dancer_0001.fbx`, `dancer_0630.fbx`, `stage_0001.fbx`, `stage_0630.fbx`, `py_stage_0023.fbx`, and Python `py_miku_0001.fbx` with **0 errors** in both **Three.js `FBXLoader.js`** (`dancer_0001.fbx`: 8 skinned meshes, 13,005 tris, 8/8 embedded PNG textured materials, symmetric `1.549m` T-pose bbox, `125.02s` `motion_0001` clip) and **Blender 5.1** (EEVEE visual renders confirmed upright, un-mirrored `"01"` shoulder mark, transparent sparkling eye highlights, and clean frame 1 & frame 360 dance poses on Miku and Kanade).
+- Added FBX `7400` structural assertions (`GlobalSettings`, `Definitions`, `Documents`, `Layer`, `Texture.FileName`, `BindPose`, binary footer) to `tests/test_exporters.py`; `python -m unittest discover -s tests -t . -v`: **18/18 tests PASS** (including `test_hardcode_lint.py`).

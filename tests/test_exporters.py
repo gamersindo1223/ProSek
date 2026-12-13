@@ -145,6 +145,13 @@ class ExporterReimportTest(unittest.TestCase):
             self.assertEqual(fbx_info["triangle_count"], 2)
             self.assertEqual(fbx_info["bone_count"], 2)
             self.assertEqual(fbx_info["texture_count"], 1)
+            self.assertEqual(fbx_info["texture_with_filename_count"], 1)
+            self.assertEqual(fbx_info["geom_with_layer_count"], fbx_info["geom_count"])
+            self.assertGreaterEqual(fbx_info["pose_count"], 1)
+            self.assertTrue(fbx_info["has_global_settings"])
+            self.assertTrue(fbx_info["has_definitions"])
+            self.assertTrue(fbx_info["has_documents"])
+            self.assertTrue(fbx_info["has_footer"])
             self.assertEqual(len(fbx_info["animations"]), 1)
             self.assertAlmostEqual(fbx_info["animations"][0]["duration"], 2.5, places=3)
 
@@ -178,6 +185,13 @@ class ExporterReimportTest(unittest.TestCase):
             self.assertEqual(fbx_info["triangle_count"], model.total_triangles)
             self.assertEqual(fbx_info["bone_count"], len(model.nodes))
             self.assertEqual(fbx_info["texture_count"], len(model.textures))
+            self.assertEqual(fbx_info["texture_with_filename_count"], len(model.textures))
+            self.assertEqual(fbx_info["geom_with_layer_count"], fbx_info["geom_count"])
+            self.assertGreaterEqual(fbx_info["pose_count"], 1)
+            self.assertTrue(fbx_info["has_global_settings"])
+            self.assertTrue(fbx_info["has_definitions"])
+            self.assertTrue(fbx_info["has_documents"])
+            self.assertTrue(fbx_info["has_footer"])
             self.assertEqual(len(fbx_info["animations"]), 1)
             self.assertAlmostEqual(fbx_info["animations"][0]["duration"], motion.duration, delta=0.05)
 
@@ -210,6 +224,12 @@ class ExporterReimportTest(unittest.TestCase):
             self.assertEqual(fbx_info["vertex_count"], stage.total_vertices)
             self.assertEqual(fbx_info["triangle_count"], stage.total_triangles)
             self.assertEqual(fbx_info["bone_count"], len(stage.nodes))
+            self.assertEqual(fbx_info["texture_with_filename_count"], len(stage.textures))
+            self.assertEqual(fbx_info["geom_with_layer_count"], fbx_info["geom_count"])
+            self.assertTrue(fbx_info["has_global_settings"])
+            self.assertTrue(fbx_info["has_definitions"])
+            self.assertTrue(fbx_info["has_documents"])
+            self.assertTrue(fbx_info["has_footer"])
 
 
 if __name__ == "__main__":

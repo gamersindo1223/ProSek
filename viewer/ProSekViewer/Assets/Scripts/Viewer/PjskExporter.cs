@@ -1190,6 +1190,192 @@ namespace ProSek.Viewer
             return $"\"animations\":[{{\"name\":\"{EscapeJson(clip.name)}\",\"samplers\":[{string.Join(",", samplers)}],\"channels\":[{string.Join(",", channels)}]}}]";
         }
 
+        private const string FbxCreationTime = "1970-01-01 10:00:00:000";
+        private static readonly byte[] FbxFileId =
+        {
+            0x28, 0xb3, 0x2a, 0xeb, 0xb6, 0x24, 0xcc, 0xc2,
+            0xbf, 0xc8, 0xb0, 0x2a, 0xa9, 0x2b, 0xfc, 0xf1,
+        };
+        private static readonly byte[] FbxFootId =
+        {
+            0xfa, 0xbc, 0xab, 0x09, 0xd0, 0xc8, 0xd4, 0x66,
+            0xb1, 0x76, 0xfb, 0x83, 0x1c, 0xf7, 0x26, 0x7e,
+        };
+        private static readonly byte[] FbxFooterMagic =
+        {
+            0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e,
+            0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b,
+        };
+
+        private static Quaternion ReflectQuatX(Quaternion q)
+        {
+            return new Quaternion(q.x, -q.y, -q.z, q.w);
+        }
+
+        private static Vector3 QuatToFbxEulerDegXyz(Quaternion q)
+        {
+            double x = q.x, y = q.y, z = q.z, w = q.w;
+            double norm = Math.Sqrt(x * x + y * y + z * z + w * w);
+            if (norm > 1e-12)
+            {
+                x /= norm; y /= norm; z /= norm; w /= norm;
+            }
+            else
+            {
+                return Vector3.zero;
+            }
+
+            const double rad2Deg = 180.0 / Math.PI;
+            double sinp = 2.0 * (w * y - z * x);
+            if (Math.Abs(sinp) >= 0.999999)
+            {
+                double ryLock = sinp >= 0.0 ? 90.0 : -90.0;
+                double m01 = 2.0 * (x * y - w * z);
+                double m11 = 1.0 - 2.0 * (x * x + z * z);
+                double rzLock = Math.Atan2(-m01, m11) * rad2Deg;
+                return new Vector3(0f, (float)ryLock, (float)rzLock);
+            }
+
+            double rx = Math.Atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y)) * rad2Deg;
+            double ry = Math.Asin(sinp) * rad2Deg;
+            double rz = Math.Atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)) * rad2Deg;
+            return new Vector3((float)rx, (float)ry, (float)rz);
+        }
+
+        private static Vector3 UnwrapEulerDeg(Vector3 cur, Vector3 prev)
+        {
+            cur.x = UnwrapAngleDeg(cur.x, prev.x);
+            cur.y = UnwrapAngleDeg(cur.y, prev.y);
+            cur.z = UnwrapAngleDeg(cur.z, prev.z);
+            return cur;
+        }
+
+        private static float UnwrapAngleDeg(float angle, float reference)
+        {
+            float diff = angle - reference;
+            while (diff > 180f) { angle -= 360f; diff -= 360f; }
+            while (diff < -180f) { angle += 360f; diff += 360f; }
+            return angle;
+        }
+
+        private static Matrix4x4 InvertMatrixSafe(Matrix4x4 m)
+        {
+            if (Mathf.Abs(m.determinant) < 1e-10f)
+            {
+                return Matrix4x4.identity;
+            }
+            return m.inverse;
+        }
+
+        private static void DecomposeMatrixTrs(Matrix4x4 m, out Vector3 pos, out Quaternion rot, out Vector3 scale)
+        {
+            pos = new Vector3(m.m03, m.m13, m.m23);
+            Vector3 c0 = new Vector3(m.m00, m.m10, m.m20);
+            Vector3 c1 = new Vector3(m.m01, m.m11, m.m21);
+            Vector3 c2 = new Vector3(m.m02, m.m12, m.m22);
+            float sx = c0.magnitude;
+            float sy = c1.magnitude;
+            float sz = c2.magnitude;
+            if (Vector3.Dot(Vector3.Cross(c0, c1), c2) < 0f)
+            {
+                sx = -sx;
+            }
+            scale = new Vector3(
+                Mathf.Abs(sx) > 1e-6f ? sx : 1f,
+                Mathf.Abs(sy) > 1e-6f ? sy : 1f,
+                Mathf.Abs(sz) > 1e-6f ? sz : 1f);
+            Vector3 r0 = Mathf.Abs(scale.x) > 1e-6f ? c0 / scale.x : Vector3.right;
+            Vector3 r1 = Mathf.Abs(scale.y) > 1e-6f ? c1 / scale.y : Vector3.up;
+            Vector3 r2 = Mathf.Abs(scale.z) > 1e-6f ? c2 / scale.z : Vector3.forward;
+            Matrix4x4 rm = Matrix4x4.identity;
+            rm.SetColumn(0, new Vector4(r0.x, r0.y, r0.z, 0f));
+            rm.SetColumn(1, new Vector4(r1.x, r1.y, r1.z, 0f));
+            rm.SetColumn(2, new Vector4(r2.x, r2.y, r2.z, 0f));
+            rot = rm.rotation;
+            if (float.IsNaN(rot.x) || float.IsNaN(rot.y) || float.IsNaN(rot.z) || float.IsNaN(rot.w))
+            {
+                rot = Quaternion.identity;
+            }
+        }
+
+        private static FbxWriterNode FbxP70(string name, string type1, string type2, string flags, params byte[][] values)
+        {
+            var props = new byte[4 + values.Length][];
+            props[0] = FbxProp.Str(name);
+            props[1] = FbxProp.Str(type1);
+            props[2] = FbxProp.Str(type2);
+            props[3] = FbxProp.Str(flags);
+            for (int i = 0; i < values.Length; i++)
+            {
+                props[4 + i] = values[i];
+            }
+            return new FbxWriterNode("P", props);
+        }
+
+        private static FbxWriterNode BuildFbxDefinitionsNode(List<FbxWriterNode> objects)
+        {
+            var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (FbxWriterNode obj in objects)
+            {
+                counts[obj.Name] = counts.TryGetValue(obj.Name, out int c) ? c + 1 : 1;
+            }
+
+            var defs = new FbxWriterNode("Definitions");
+            defs.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+            defs.Children.Add(new FbxWriterNode("Count", FbxProp.I32(objects.Count + 1)));
+
+            var gsType = new FbxWriterNode("ObjectType", FbxProp.Str("GlobalSettings"));
+            gsType.Children.Add(new FbxWriterNode("Count", FbxProp.I32(1)));
+            defs.Children.Add(gsType);
+
+            var ordered = new (string objType, string tmplName)[]
+            {
+                ("Model", "FbxNode"),
+                ("NodeAttribute", "FbxNull"),
+                ("Geometry", "FbxMesh"),
+                ("Material", "FbxSurfacePhong"),
+                ("Texture", "FbxFileTexture"),
+                ("Video", "FbxVideo"),
+                ("Deformer", "FbxDeformer"),
+                ("Pose", "FbxPose"),
+                ("AnimationStack", "FbxAnimStack"),
+                ("AnimationLayer", "FbxAnimLayer"),
+                ("AnimationCurveNode", "FbxAnimCurveNode"),
+                ("AnimationCurve", "FbxAnimCurve"),
+            };
+
+            foreach (var entry in ordered)
+            {
+                if (!counts.TryGetValue(entry.objType, out int cnt) || cnt <= 0)
+                {
+                    continue;
+                }
+                var ot = new FbxWriterNode("ObjectType", FbxProp.Str(entry.objType));
+                ot.Children.Add(new FbxWriterNode("Count", FbxProp.I32(cnt)));
+                var pt = new FbxWriterNode("PropertyTemplate", FbxProp.Str(entry.tmplName));
+                pt.Children.Add(new FbxWriterNode("Properties70"));
+                ot.Children.Add(pt);
+                defs.Children.Add(ot);
+            }
+            return defs;
+        }
+
+        private static void WriteFbxFooter(MemoryStream ms, uint version)
+        {
+            ms.Write(FbxFootId, 0, FbxFootId.Length);
+            ms.Write(new byte[4], 0, 4);
+            int ofs = (int)ms.Position;
+            int pad = ((ofs + 15) & ~15) - ofs;
+            if (pad == 0)
+            {
+                pad = 16;
+            }
+            ms.Write(new byte[pad], 0, pad);
+            ms.Write(BitConverter.GetBytes(version), 0, 4);
+            ms.Write(new byte[120], 0, 120);
+            ms.Write(FbxFooterMagic, 0, FbxFooterMagic.Length);
+        }
+
         public static string ExportFbx(GameObject root, string outPath, AnimationClip clip = null)
         {
             return ExportFbx(new[] { root }, root != null ? root.name : "model", outPath, clip, false, out _);
@@ -1219,31 +1405,296 @@ namespace ProSek.Viewer
             void ConnectOP(long child, long parent, string propName) =>
                 connections.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(child), FbxProp.I64(parent), FbxProp.Str(propName)));
 
+            int nodeCount = scene.Transforms.Count;
             var topRootSet = new HashSet<int>(scene.RootNodeIndices);
-            var nodeIds = new long[scene.Transforms.Count];
-            for (int i = 0; i < scene.Transforms.Count; i++)
+            var parentIndices = new int[nodeCount];
+            var nodeDepth = new int[nodeCount];
+            for (int i = 0; i < nodeCount; i++)
+            {
+                Transform t = scene.Transforms[i];
+                bool isTop = topRootSet.Contains(i);
+                int pIdx = (!isTop && t.parent != null && scene.NodeIndex.TryGetValue(t.parent, out int pi)) ? pi : -1;
+                parentIndices[i] = pIdx;
+                nodeDepth[i] = pIdx >= 0 ? nodeDepth[pIdx] + 1 : 0;
+            }
+
+            // Pre-sample animation first so we know which container nodes (e.g. Position) are animated
+            GameObject animTarget = roots.Count > 0 ? roots[0] : null;
+            bool hasClip = animTarget != null && clip != null && clip.length > 0f;
+            long[] sampledTimes = null;
+            Vector3[,] sampledPos = null;
+            Vector3[,] sampledEuler = null;
+            var nodePosMoved = new bool[nodeCount];
+            var nodeRotMoved = new bool[nodeCount];
+            int animSamples = 0;
+            long clipStopTicks = 0L;
+            if (hasClip)
+            {
+                const float step = 1f / 30f;
+                animSamples = Mathf.Clamp(Mathf.CeilToInt(clip.length / step) + 1, 2, 1800);
+                float dt = clip.length / (animSamples - 1);
+                sampledTimes = new long[animSamples];
+                for (int k = 0; k < animSamples; k++)
+                {
+                    sampledTimes[k] = (long)Math.Round(k * dt * FbxTicksPerSecond);
+                }
+                clipStopTicks = (long)Math.Round(clip.length * FbxTicksPerSecond);
+
+                var savedPos = new Vector3[nodeCount];
+                var savedRot = new Quaternion[nodeCount];
+                for (int n = 0; n < nodeCount; n++)
+                {
+                    savedPos[n] = scene.Transforms[n].localPosition;
+                    savedRot[n] = scene.Transforms[n].localRotation;
+                }
+
+                sampledPos = new Vector3[nodeCount, animSamples];
+                sampledEuler = new Vector3[nodeCount, animSamples];
+                for (int k = 0; k < animSamples; k++)
+                {
+                    clip.SampleAnimation(animTarget, k * dt);
+                    for (int n = 1; n < nodeCount; n++)
+                    {
+                        Vector3 lpS = scene.Transforms[n].localPosition;
+                        sampledPos[n, k] = new Vector3(-lpS.x, lpS.y, lpS.z);
+                        Vector3 eS = QuatToFbxEulerDegXyz(ReflectQuatX(scene.Transforms[n].localRotation));
+                        sampledEuler[n, k] = k > 0 ? UnwrapEulerDeg(eS, sampledEuler[n, k - 1]) : eS;
+                    }
+                }
+
+                for (int n = 0; n < nodeCount; n++)
+                {
+                    scene.Transforms[n].localPosition = savedPos[n];
+                    scene.Transforms[n].localRotation = savedRot[n];
+                }
+
+                for (int n = 1; n < nodeCount; n++)
+                {
+                    Vector3 p0 = sampledPos[n, 0];
+                    Vector3 e0 = sampledEuler[n, 0];
+                    for (int k = 1; k < animSamples; k++)
+                    {
+                        if (!nodePosMoved[n] && (sampledPos[n, k] - p0).sqrMagnitude > 1e-8f) nodePosMoved[n] = true;
+                        if (!nodeRotMoved[n] && (sampledEuler[n, k] - e0).sqrMagnitude > 1e-5f) nodeRotMoved[n] = true;
+                        if (nodePosMoved[n] && nodeRotMoved[n]) break;
+                    }
+                }
+            }
+
+            // Identify actual skeleton bones (referenced by a skin cluster OR descendant of a skin bone).
+            // Ancestor containers (e.g. root, Position, PositionOffset with height scale) remain Null nodes.
+            bool hasAnySkinned = false;
+            var boneNodeSet = new HashSet<int>();
+            foreach (ExtractedMesh em in scene.Meshes)
+            {
+                if (em.BoneWeights != null && em.BoneNodeIndices != null && em.BoneNodeIndices.Length > 0)
+                {
+                    hasAnySkinned = true;
+                    for (int bi = 0; bi < em.BoneNodeIndices.Length; bi++)
+                    {
+                        boneNodeSet.Add(em.BoneNodeIndices[bi]);
+                    }
+                }
+            }
+
+            var isLimbNode = new bool[nodeCount];
+            for (int i = 0; i < nodeCount; i++)
+            {
+                int pIdx = parentIndices[i];
+                isLimbNode[i] = hasAnySkinned && (boneNodeSet.Contains(i) || (pIdx >= 0 && isLimbNode[pIdx]));
+            }
+
+            // Compute baseline right-handed rest local/world transforms (neutralizing animated container offsets)
+            var baseLocalRh = new Matrix4x4[nodeCount];
+            var baseWorldRh = new Matrix4x4[nodeCount];
+            for (int i = 0; i < nodeCount; i++)
+            {
+                Transform t = scene.Transforms[i];
+                bool isTop = topRootSet.Contains(i);
+                bool zeroRoot = !scene.PreserveRootTransforms && isTop;
+                bool neutralizeAnimatedContainer = !isLimbNode[i] && (nodePosMoved[i] || nodeRotMoved[i]);
+
+                Vector3 lp = (zeroRoot || neutralizeAnimatedContainer) ? Vector3.zero : (isTop ? t.position : t.localPosition);
+                Quaternion lr = (zeroRoot || neutralizeAnimatedContainer) ? Quaternion.identity : (isTop ? t.rotation : t.localRotation);
+                Vector3 ls = zeroRoot ? Vector3.one : (isTop ? t.lossyScale : t.localScale);
+
+                Vector3 lpRh = new Vector3(-lp.x, lp.y, lp.z);
+                Quaternion lrRh = ReflectQuatX(lr);
+                baseLocalRh[i] = Matrix4x4.TRS(lpRh, lrRh, ls);
+                int pIdx = parentIndices[i];
+                baseWorldRh[i] = pIdx >= 0 ? baseWorldRh[pIdx] * baseLocalRh[i] : baseLocalRh[i];
+            }
+
+            // Compute unified world-space mesh alignment & canonical bone bind transforms across all skinned meshes
+            // (so height-scaled roots like PositionOffset=1.58 and sub-prefabs like Face/Hair share one exact skeleton!)
+            var meshAlignMap = new Dictionary<ExtractedMesh, Matrix4x4>();
+            var meshClusterLinkMap = new Dictionary<ExtractedMesh, Matrix4x4[]>();
+            var meshClusterTransformMap = new Dictionary<ExtractedMesh, Matrix4x4[]>();
+            var canonicalBoneWorld = new Dictionary<int, Matrix4x4>();
+
+            var skinnedOrder = new List<(ExtractedMesh em, int minDepth)>();
+            foreach (ExtractedMesh em in scene.Meshes)
+            {
+                if (em.BoneWeights == null || em.BoneNodeIndices == null || em.BoneNodeIndices.Length == 0)
+                {
+                    continue;
+                }
+                int minD = int.MaxValue;
+                for (int bi = 0; bi < em.BoneNodeIndices.Length; bi++)
+                {
+                    int ni = em.BoneNodeIndices[bi];
+                    if ((uint)ni < (uint)nodeCount && nodeDepth[ni] < minD)
+                    {
+                        minD = nodeDepth[ni];
+                    }
+                }
+                skinnedOrder.Add((em, minD));
+            }
+            skinnedOrder.Sort((a, b) => a.minDepth.CompareTo(b.minDepth));
+
+            foreach (var entry in skinnedOrder)
+            {
+                ExtractedMesh em = entry.em;
+                int bCount = em.BoneNodeIndices.Length;
+                var ibmRhArr = new Matrix4x4[bCount];
+                var invIbmRhArr = new Matrix4x4[bCount];
+                for (int bi = 0; bi < bCount; bi++)
+                {
+                    Matrix4x4 rawBp = (em.Bindposes != null && bi < em.Bindposes.Length) ? em.Bindposes[bi] : Matrix4x4.identity;
+                    Matrix4x4 ibmRh = ReflectBindposeX(rawBp);
+                    if (Mathf.Abs(ibmRh.determinant) < 1e-10f)
+                    {
+                        ibmRh = Matrix4x4.identity;
+                    }
+                    ibmRhArr[bi] = ibmRh;
+                    invIbmRhArr[bi] = InvertMatrixSafe(ibmRh);
+                }
+
+                // Prefer aligning via the shallowest bone already anchored in canonicalBoneWorld (e.g. Face/Hair -> Body Head)
+                int sharedSlot = -1;
+                int sharedDepth = int.MaxValue;
+                int rootBoneSlot = 0;
+                int rootBoneDepth = int.MaxValue;
+                for (int bi = 0; bi < bCount; bi++)
+                {
+                    int ni = em.BoneNodeIndices[bi];
+                    if ((uint)ni >= (uint)nodeCount) continue;
+                    int d = nodeDepth[ni];
+                    if (d < rootBoneDepth)
+                    {
+                        rootBoneDepth = d;
+                        rootBoneSlot = bi;
+                    }
+                    if (canonicalBoneWorld.ContainsKey(ni) && d < sharedDepth)
+                    {
+                        sharedDepth = d;
+                        sharedSlot = bi;
+                    }
+                }
+
+                Matrix4x4 mMesh;
+                if (sharedSlot >= 0)
+                {
+                    int sharedNi = em.BoneNodeIndices[sharedSlot];
+                    mMesh = canonicalBoneWorld[sharedNi] * ibmRhArr[sharedSlot];
+                }
+                else
+                {
+                    int rootBoneNi = em.BoneNodeIndices[rootBoneSlot];
+                    int pIdx = ((uint)rootBoneNi < (uint)nodeCount) ? parentIndices[rootBoneNi] : -1;
+                    mMesh = pIdx >= 0 ? baseWorldRh[pIdx] : Matrix4x4.identity;
+                }
+
+                meshAlignMap[em] = mMesh;
+                var linkArr = new Matrix4x4[bCount];
+                var xformArr = new Matrix4x4[bCount];
+                for (int bi = 0; bi < bCount; bi++)
+                {
+                    Matrix4x4 linkMat = mMesh * invIbmRhArr[bi];
+                    linkArr[bi] = linkMat;
+                    xformArr[bi] = InvertMatrixSafe(linkMat);
+                    int ni = em.BoneNodeIndices[bi];
+                    if ((uint)ni < (uint)nodeCount && !canonicalBoneWorld.ContainsKey(ni))
+                    {
+                        canonicalBoneWorld[ni] = linkMat;
+                    }
+                }
+                meshClusterLinkMap[em] = linkArr;
+                meshClusterTransformMap[em] = xformArr;
+            }
+
+            // Build final unified rest world matrices so Model Lcl TRS, BindPose, and Cluster TransformLink agree 1:1
+            var finalWorldRh = new Matrix4x4[nodeCount];
+            for (int i = 0; i < nodeCount; i++)
+            {
+                if (canonicalBoneWorld.TryGetValue(i, out Matrix4x4 cw))
+                {
+                    finalWorldRh[i] = cw;
+                }
+                else
+                {
+                    int pIdx = parentIndices[i];
+                    finalWorldRh[i] = pIdx >= 0 ? finalWorldRh[pIdx] * baseLocalRh[i] : baseLocalRh[i];
+                }
+            }
+
+            // Emit hierarchy Models (LimbNode for skeleton bones, Null for containers/stages) with unique non-bone names
+            var nodeIds = new long[nodeCount];
+            var usedModelNames = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < nodeCount; i++)
             {
                 Transform t = scene.Transforms[i];
                 long id = AllocId();
+                long attrId = AllocId();
                 nodeIds[i] = id;
-                bool zeroRoot = !scene.PreserveRootTransforms && topRootSet.Contains(i);
-                Vector3 lp = zeroRoot ? Vector3.zero : (topRootSet.Contains(i) ? t.position : t.localPosition);
-                Vector3 le = zeroRoot ? Vector3.zero : (topRootSet.Contains(i) ? t.eulerAngles : t.localEulerAngles);
-                Vector3 ls = zeroRoot ? Vector3.one : (topRootSet.Contains(i) ? t.lossyScale : t.localScale);
 
-                var limb = new FbxWriterNode("Model", FbxProp.I64(id), FbxProp.Str(t.name + "\0\x01Model"), FbxProp.Str("LimbNode"));
+                int pIdx = parentIndices[i];
+                Matrix4x4 localFinal = pIdx >= 0 ? InvertMatrixSafe(finalWorldRh[pIdx]) * finalWorldRh[i] : finalWorldRh[i];
+                DecomposeMatrixTrs(localFinal, out Vector3 lpRh, out Quaternion lrRh, out Vector3 lsRh);
+                Vector3 eulerRh = QuatToFbxEulerDegXyz(lrRh);
+
+                bool isLimb = isLimbNode[i];
+                string modelSubtype = isLimb ? "LimbNode" : "Null";
+                string typeFlag = isLimb ? "Skeleton" : "Null";
+                string modelName = t.name;
+                if (!usedModelNames.Add(modelName) && !isLimb)
+                {
+                    int suffix = 1;
+                    while (!usedModelNames.Add($"{t.name}_{suffix}"))
+                    {
+                        suffix++;
+                    }
+                    modelName = $"{t.name}_{suffix}";
+                }
+
+                var attrNode = new FbxWriterNode("NodeAttribute", FbxProp.I64(attrId), FbxProp.Str(modelName + "\u0000\u0001NodeAttribute"), FbxProp.Str(modelSubtype));
+                attrNode.Children.Add(new FbxWriterNode("TypeFlags", FbxProp.Str(typeFlag)));
+                if (isLimb)
+                {
+                    var attrP70 = new FbxWriterNode("Properties70");
+                    attrP70.Children.Add(FbxP70("Size", "double", "Number", "", FbxProp.F64(1.0)));
+                    attrNode.Children.Add(attrP70);
+                }
+
+                var limb = new FbxWriterNode("Model", FbxProp.I64(id), FbxProp.Str(modelName + "\u0000\u0001Model"), FbxProp.Str(modelSubtype));
                 limb.Children.Add(new FbxWriterNode("Version", FbxProp.I32(232)));
                 var p70 = new FbxWriterNode("Properties70");
-                p70.Children.Add(new FbxWriterNode("P", FbxProp.Str("Lcl Translation"), FbxProp.Str("Lcl Translation"), FbxProp.Str(""), FbxProp.Str("A"), FbxProp.F64(lp.x), FbxProp.F64(lp.y), FbxProp.F64(lp.z)));
-                p70.Children.Add(new FbxWriterNode("P", FbxProp.Str("Lcl Rotation"), FbxProp.Str("Lcl Rotation"), FbxProp.Str(""), FbxProp.Str("A"), FbxProp.F64(le.x), FbxProp.F64(le.y), FbxProp.F64(le.z)));
-                p70.Children.Add(new FbxWriterNode("P", FbxProp.Str("Lcl Scaling"), FbxProp.Str("Lcl Scaling"), FbxProp.Str(""), FbxProp.Str("A"), FbxProp.F64(ls.x), FbxProp.F64(ls.y), FbxProp.F64(ls.z)));
+                p70.Children.Add(FbxP70("Lcl Translation", "Lcl Translation", "", "A", FbxProp.F64(lpRh.x), FbxProp.F64(lpRh.y), FbxProp.F64(lpRh.z)));
+                p70.Children.Add(FbxP70("Lcl Rotation", "Lcl Rotation", "", "A", FbxProp.F64(eulerRh.x), FbxProp.F64(eulerRh.y), FbxProp.F64(eulerRh.z)));
+                p70.Children.Add(FbxP70("Lcl Scaling", "Lcl Scaling", "", "A", FbxProp.F64(lsRh.x), FbxProp.F64(lsRh.y), FbxProp.F64(lsRh.z)));
+                p70.Children.Add(FbxP70("RotationOrder", "enum", "", "", FbxProp.I32(0)));
+                p70.Children.Add(FbxP70("InheritType", "enum", "", "", FbxProp.I32(1)));
+                p70.Children.Add(FbxP70("DefaultAttributeIndex", "int", "Integer", "", FbxProp.I32(0)));
                 limb.Children.Add(p70);
-                objects.Add(limb);
+                limb.Children.Add(new FbxWriterNode("MultiLayer", FbxProp.I32(0)));
+                limb.Children.Add(new FbxWriterNode("MultiTake", FbxProp.I32(0)));
+                limb.Children.Add(new FbxWriterNode("Shading", FbxProp.Bool(true)));
+                limb.Children.Add(new FbxWriterNode("Culling", FbxProp.Str("CullingOff")));
 
-                long parentId = (!topRootSet.Contains(i) && t.parent != null && scene.NodeIndex.TryGetValue(t.parent, out int pi))
-                    ? nodeIds[pi]
-                    : 0L;
-                ConnectOO(id, parentId);
+                objects.Add(attrNode);
+                objects.Add(limb);
+                ConnectOO(attrId, id);
+                ConnectOO(id, pIdx >= 0 ? nodeIds[pIdx] : 0L);
             }
 
             // Embedded PNG Videos + Textures
@@ -1256,15 +1707,34 @@ namespace ProSek.Viewer
                 string tname = scene.TextureNames[i];
                 string relFn = tname + ".png";
 
-                var vidNode = new FbxWriterNode("Video", FbxProp.I64(vidId), FbxProp.Str(tname + "\0\x01Video"), FbxProp.Str("Clip"));
+                var vidNode = new FbxWriterNode("Video", FbxProp.I64(vidId), FbxProp.Str(tname + "\u0000\u0001Video"), FbxProp.Str("Clip"));
                 vidNode.Children.Add(new FbxWriterNode("Type", FbxProp.Str("Clip")));
+                var vidP70 = new FbxWriterNode("Properties70");
+                vidP70.Children.Add(FbxP70("Path", "KString", "XRefUrl", "", FbxProp.Str(relFn)));
+                vidNode.Children.Add(vidP70);
+                vidNode.Children.Add(new FbxWriterNode("UseMipMap", FbxProp.I32(0)));
+                vidNode.Children.Add(new FbxWriterNode("Filename", FbxProp.Str(relFn)));
                 vidNode.Children.Add(new FbxWriterNode("RelativeFilename", FbxProp.Str(relFn)));
                 vidNode.Children.Add(new FbxWriterNode("Content", FbxProp.Raw(scene.TexturePngs[i])));
 
-                var texNode = new FbxWriterNode("Texture", FbxProp.I64(texId), FbxProp.Str(tname + "\0\x01Texture"), FbxProp.Str(""));
+                var texNode = new FbxWriterNode("Texture", FbxProp.I64(texId), FbxProp.Str(tname + "\u0000\u0001Texture"), FbxProp.Str(""));
                 texNode.Children.Add(new FbxWriterNode("Type", FbxProp.Str("TextureVideoClip")));
                 texNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(202)));
+                texNode.Children.Add(new FbxWriterNode("TextureName", FbxProp.Str(tname + "\u0000\u0001Texture")));
+                var texP70 = new FbxWriterNode("Properties70");
+                texP70.Children.Add(FbxP70("CurrentTextureBlendMode", "enum", "", "", FbxProp.I32(0)));
+                texP70.Children.Add(FbxP70("UVSet", "KString", "", "", FbxProp.Str("UVMap")));
+                texP70.Children.Add(FbxP70("UseMaterial", "bool", "", "", FbxProp.I32(1)));
+                texP70.Children.Add(FbxP70("WrapModeU", "enum", "", "", FbxProp.I32(0)));
+                texP70.Children.Add(FbxP70("WrapModeV", "enum", "", "", FbxProp.I32(0)));
+                texNode.Children.Add(texP70);
+                texNode.Children.Add(new FbxWriterNode("Media", FbxProp.Str(tname + "\u0000\u0001Video")));
+                texNode.Children.Add(new FbxWriterNode("FileName", FbxProp.Str(relFn)));
                 texNode.Children.Add(new FbxWriterNode("RelativeFilename", FbxProp.Str(relFn)));
+                texNode.Children.Add(new FbxWriterNode("ModelUVTranslation", FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                texNode.Children.Add(new FbxWriterNode("ModelUVScaling", FbxProp.F64(1.0), FbxProp.F64(1.0)));
+                texNode.Children.Add(new FbxWriterNode("Texture_Alpha_Source", FbxProp.Str("None")));
+                texNode.Children.Add(new FbxWriterNode("Cropping", FbxProp.I32(0), FbxProp.I32(0), FbxProp.I32(0), FbxProp.I32(0)));
 
                 objects.Add(vidNode);
                 objects.Add(texNode);
@@ -1274,6 +1744,7 @@ namespace ProSek.Viewer
             int totalVertices = 0;
             int totalTriangles = 0;
             int skinCount = 0;
+            var bindPoseNodes = new Dictionary<long, Matrix4x4>();
 
             foreach (ExtractedMesh em in scene.Meshes)
             {
@@ -1285,37 +1756,61 @@ namespace ProSek.Viewer
                 totalVertices += vCount;
                 totalTriangles += em.Triangles.Length / 3;
 
+                bool isSkinned = em.BoneWeights != null && em.BoneNodeIndices != null && em.BoneNodeIndices.Length > 0;
+                Matrix4x4 alignM = Matrix4x4.identity;
+                bool hasAlign = isSkinned && meshAlignMap.TryGetValue(em, out alignM);
+                Matrix4x4 alignNrmM = hasAlign ? InvertMatrixSafe(alignM).transpose : Matrix4x4.identity;
+
                 double[] verts = new double[vCount * 3];
                 double[] norms = new double[vCount * 3];
                 double[] uvs = new double[vCount * 2];
                 for (int i = 0; i < vCount; i++)
                 {
-                    verts[i * 3] = em.Vertices[i].x;
-                    verts[i * 3 + 1] = em.Vertices[i].y;
-                    verts[i * 3 + 2] = em.Vertices[i].z;
+                    // Convert Unity left-handed (+X, +Y, +Z) to FBX right-handed (-X, +Y, +Z)
+                    Vector3 vRh = new Vector3(-em.Vertices[i].x, em.Vertices[i].y, em.Vertices[i].z);
+                    Vector3 nRh = new Vector3(-em.Normals[i].x, em.Normals[i].y, em.Normals[i].z);
+                    if (hasAlign)
+                    {
+                        vRh = alignM.MultiplyPoint3x4(vRh);
+                        nRh = alignNrmM.MultiplyVector(nRh);
+                        if (nRh.sqrMagnitude > 1e-12f) nRh.Normalize();
+                    }
+                    verts[i * 3] = vRh.x;
+                    verts[i * 3 + 1] = vRh.y;
+                    verts[i * 3 + 2] = vRh.z;
 
-                    norms[i * 3] = em.Normals[i].x;
-                    norms[i * 3 + 1] = em.Normals[i].y;
-                    norms[i * 3 + 2] = em.Normals[i].z;
+                    norms[i * 3] = nRh.x;
+                    norms[i * 3 + 1] = nRh.y;
+                    norms[i * 3 + 2] = nRh.z;
 
                     uvs[i * 2] = em.Uv0[i].x;
                     uvs[i * 2 + 1] = em.Uv0[i].y;
                 }
 
-                int[] uvIndex = (int[])em.Triangles.Clone();
-                int[] poly = (int[])em.Triangles.Clone();
-                for (int i = 2; i < poly.Length; i += 3)
+                // Reverse triangle winding (t0, t2, t1) for right-handed CCW front faces; negate end-of-polygon index (~t1)
+                int[] uvIndex = new int[em.Triangles.Length];
+                int[] poly = new int[em.Triangles.Length];
+                for (int i = 0; i + 2 < em.Triangles.Length; i += 3)
                 {
-                    poly[i] = ~poly[i];
+                    int t0 = em.Triangles[i];
+                    int t1 = em.Triangles[i + 1];
+                    int t2 = em.Triangles[i + 2];
+                    uvIndex[i] = t0;
+                    uvIndex[i + 1] = t2;
+                    uvIndex[i + 2] = t1;
+                    poly[i] = t0;
+                    poly[i + 1] = t2;
+                    poly[i + 2] = ~t1;
                 }
 
-                var geom = new FbxWriterNode("Geometry", FbxProp.I64(geomId), FbxProp.Str(em.Name + "\0\x01Geometry"), FbxProp.Str("Mesh"));
+                var geom = new FbxWriterNode("Geometry", FbxProp.I64(geomId), FbxProp.Str(em.Name + "\u0000\u0001Geometry"), FbxProp.Str("Mesh"));
                 geom.Children.Add(new FbxWriterNode("GeometryVersion", FbxProp.I32(124)));
                 geom.Children.Add(new FbxWriterNode("Vertices", FbxProp.ArrF64(verts)));
                 geom.Children.Add(new FbxWriterNode("PolygonVertexIndex", FbxProp.ArrI32(poly)));
 
                 var layerNrm = new FbxWriterNode("LayerElementNormal", FbxProp.I32(0));
                 layerNrm.Children.Add(new FbxWriterNode("Version", FbxProp.I32(101)));
+                layerNrm.Children.Add(new FbxWriterNode("Name", FbxProp.Str("")));
                 layerNrm.Children.Add(new FbxWriterNode("MappingInformationType", FbxProp.Str("ByVertice")));
                 layerNrm.Children.Add(new FbxWriterNode("ReferenceInformationType", FbxProp.Str("Direct")));
                 layerNrm.Children.Add(new FbxWriterNode("Normals", FbxProp.ArrF64(norms)));
@@ -1323,6 +1818,7 @@ namespace ProSek.Viewer
 
                 var layerUv = new FbxWriterNode("LayerElementUV", FbxProp.I32(0));
                 layerUv.Children.Add(new FbxWriterNode("Version", FbxProp.I32(101)));
+                layerUv.Children.Add(new FbxWriterNode("Name", FbxProp.Str("UVMap")));
                 layerUv.Children.Add(new FbxWriterNode("MappingInformationType", FbxProp.Str("ByPolygonVertex")));
                 layerUv.Children.Add(new FbxWriterNode("ReferenceInformationType", FbxProp.Str("IndexToDirect")));
                 layerUv.Children.Add(new FbxWriterNode("UV", FbxProp.ArrF64(uvs)));
@@ -1331,32 +1827,81 @@ namespace ProSek.Viewer
 
                 var layerMat = new FbxWriterNode("LayerElementMaterial", FbxProp.I32(0));
                 layerMat.Children.Add(new FbxWriterNode("Version", FbxProp.I32(101)));
+                layerMat.Children.Add(new FbxWriterNode("Name", FbxProp.Str("")));
                 layerMat.Children.Add(new FbxWriterNode("MappingInformationType", FbxProp.Str("AllSame")));
                 layerMat.Children.Add(new FbxWriterNode("ReferenceInformationType", FbxProp.Str("IndexToDirect")));
                 layerMat.Children.Add(new FbxWriterNode("Materials", FbxProp.ArrI32(new[] { 0 })));
                 geom.Children.Add(layerMat);
+
+                var layerToc = new FbxWriterNode("Layer", FbxProp.I32(0));
+                layerToc.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+                foreach (string leType in new[] { "LayerElementNormal", "LayerElementUV", "LayerElementMaterial" })
+                {
+                    var le = new FbxWriterNode("LayerElement");
+                    le.Children.Add(new FbxWriterNode("Type", FbxProp.Str(leType)));
+                    le.Children.Add(new FbxWriterNode("TypedIndex", FbxProp.I32(0)));
+                    layerToc.Children.Add(le);
+                }
+                geom.Children.Add(layerToc);
                 objects.Add(geom);
 
-                var matNode = new FbxWriterNode("Material", FbxProp.I64(matId), FbxProp.Str(em.MaterialName + "\0\x01Material"), FbxProp.Str(""));
+                double alpha = Mathf.Clamp01(em.BaseColor.a);
+                double transp = 1.0 - alpha;
+                var matNode = new FbxWriterNode("Material", FbxProp.I64(matId), FbxProp.Str(em.MaterialName + "\u0000\u0001Material"), FbxProp.Str(""));
                 matNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(102)));
-                matNode.Children.Add(new FbxWriterNode("ShadingModel", FbxProp.Str("lambert")));
+                matNode.Children.Add(new FbxWriterNode("ShadingModel", FbxProp.Str("phong")));
+                matNode.Children.Add(new FbxWriterNode("MultiLayer", FbxProp.I32(0)));
                 var matP70 = new FbxWriterNode("Properties70");
-                matP70.Children.Add(new FbxWriterNode("P", FbxProp.Str("DiffuseColor"), FbxProp.Str("Color"), FbxProp.Str(""), FbxProp.Str("A"),
-                    FbxProp.F64(em.BaseColor.r), FbxProp.F64(em.BaseColor.g), FbxProp.F64(em.BaseColor.b)));
-                matP70.Children.Add(new FbxWriterNode("P", FbxProp.Str("Opacity"), FbxProp.Str("double"), FbxProp.Str("Number"), FbxProp.Str(""),
-                    FbxProp.F64(em.BaseColor.a)));
+                matP70.Children.Add(FbxP70("ShadingModel", "KString", "", "", FbxProp.Str("phong")));
+                matP70.Children.Add(FbxP70("DiffuseColor", "Color", "", "A", FbxProp.F64(em.BaseColor.r), FbxProp.F64(em.BaseColor.g), FbxProp.F64(em.BaseColor.b)));
+                matP70.Children.Add(FbxP70("DiffuseFactor", "Number", "", "A", FbxProp.F64(1.0)));
+                matP70.Children.Add(FbxP70("AmbientColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("AmbientFactor", "Number", "", "A", FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("SpecularColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("SpecularFactor", "Number", "", "A", FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("Shininess", "Number", "", "A", FbxProp.F64(2.0)));
+                matP70.Children.Add(FbxP70("ShininessExponent", "Number", "", "A", FbxProp.F64(2.0)));
+                matP70.Children.Add(FbxP70("EmissiveColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("EmissiveFactor", "Number", "", "A", FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("TransparentColor", "Color", "", "A", FbxProp.F64(transp), FbxProp.F64(transp), FbxProp.F64(transp)));
+                matP70.Children.Add(FbxP70("TransparencyFactor", "Number", "", "A", FbxProp.F64(transp)));
+                matP70.Children.Add(FbxP70("Opacity", "Number", "", "A", FbxProp.F64(alpha)));
                 matNode.Children.Add(matP70);
                 objects.Add(matNode);
                 if (em.TextureIndex >= 0 && em.TextureIndex < texIds.Length)
                 {
                     ConnectOP(texIds[em.TextureIndex], matId, "DiffuseColor");
+                    if (em.MaterialName.IndexOf("_ehl_", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        ConnectOP(texIds[em.TextureIndex], matId, "TransparencyFactor");
+                    }
                 }
 
-                var mNode = new FbxWriterNode("Model", FbxProp.I64(modelId), FbxProp.Str(em.Name + "\0\x01Model"), FbxProp.Str("Mesh"));
+                string meshModelName = em.Name;
+                if (!usedModelNames.Add(meshModelName))
+                {
+                    int suffix = 1;
+                    while (!usedModelNames.Add($"{em.Name}_mesh{suffix}"))
+                    {
+                        suffix++;
+                    }
+                    meshModelName = $"{em.Name}_mesh{suffix}";
+                }
+                var mNode = new FbxWriterNode("Model", FbxProp.I64(modelId), FbxProp.Str(meshModelName + "\u0000\u0001Model"), FbxProp.Str("Mesh"));
                 mNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(232)));
+                var mP70 = new FbxWriterNode("Properties70");
+                mP70.Children.Add(FbxP70("Lcl Translation", "Lcl Translation", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                mP70.Children.Add(FbxP70("Lcl Rotation", "Lcl Rotation", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                mP70.Children.Add(FbxP70("Lcl Scaling", "Lcl Scaling", "", "A", FbxProp.F64(1.0), FbxProp.F64(1.0), FbxProp.F64(1.0)));
+                mP70.Children.Add(FbxP70("DefaultAttributeIndex", "int", "Integer", "", FbxProp.I32(0)));
+                mP70.Children.Add(FbxP70("InheritType", "enum", "", "", FbxProp.I32(1)));
+                mNode.Children.Add(mP70);
+                mNode.Children.Add(new FbxWriterNode("MultiLayer", FbxProp.I32(0)));
+                mNode.Children.Add(new FbxWriterNode("MultiTake", FbxProp.I32(0)));
+                mNode.Children.Add(new FbxWriterNode("Shading", FbxProp.Bool(true)));
+                mNode.Children.Add(new FbxWriterNode("Culling", FbxProp.Str("CullingOff")));
                 objects.Add(mNode);
 
-                bool isSkinned = em.BoneWeights != null && em.BoneNodeIndices != null && em.BoneNodeIndices.Length > 0;
                 long parentMeshId = (!isSkinned && em.OwnerNodeIndex >= 0 && em.OwnerNodeIndex < nodeIds.Length)
                     ? nodeIds[em.OwnerNodeIndex]
                     : 0L;
@@ -1367,76 +1912,230 @@ namespace ProSek.Viewer
                 if (isSkinned)
                 {
                     skinCount++;
+                    bindPoseNodes[modelId] = Matrix4x4.identity;
                     long skinId = AllocId();
-                    var skinNode = new FbxWriterNode("Deformer", FbxProp.I64(skinId), FbxProp.Str(em.Name + "_Skin\0\x01Deformer"), FbxProp.Str("Skin"));
+                    var skinNode = new FbxWriterNode("Deformer", FbxProp.I64(skinId), FbxProp.Str(em.Name + "_Skin\u0000\u0001Deformer"), FbxProp.Str("Skin"));
                     skinNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(101)));
+                    skinNode.Children.Add(new FbxWriterNode("Link_DeformAcuracy", FbxProp.F64(50.0)));
                     objects.Add(skinNode);
                     ConnectOO(skinId, geomId);
 
                     int bCount = em.BoneNodeIndices.Length;
-                    var boneVertLists = new List<int>[bCount];
-                    var boneWeightLists = new List<double>[bCount];
+                    Matrix4x4[] linkArr = meshClusterLinkMap[em];
+                    Matrix4x4[] xformArr = meshClusterTransformMap[em];
+                    var boneWeightsByVert = new Dictionary<int, double>[bCount];
                     for (int i = 0; i < vCount; i++)
                     {
                         BoneWeight bw = em.BoneWeights[i];
-                        AddInfluence(bw.boneIndex0, bw.weight0, i);
-                        AddInfluence(bw.boneIndex1, bw.weight1, i);
-                        AddInfluence(bw.boneIndex2, bw.weight2, i);
-                        AddInfluence(bw.boneIndex3, bw.weight3, i);
+                        float wSum = bw.weight0 + bw.weight1 + bw.weight2 + bw.weight3;
+                        float invSum = wSum > 1e-6f ? 1f / wSum : 0f;
+                        AddInfluence(bw.boneIndex0, wSum > 1e-6f ? bw.weight0 * invSum : 1f, i);
+                        AddInfluence(bw.boneIndex1, bw.weight1 * invSum, i);
+                        AddInfluence(bw.boneIndex2, bw.weight2 * invSum, i);
+                        AddInfluence(bw.boneIndex3, bw.weight3 * invSum, i);
                     }
 
                     void AddInfluence(int bSlot, float w, int vIdx)
                     {
                         if (w <= 1e-6f || (uint)bSlot >= (uint)bCount) return;
-                        if (boneVertLists[bSlot] == null)
+                        Dictionary<int, double> map = boneWeightsByVert[bSlot];
+                        if (map == null)
                         {
-                            boneVertLists[bSlot] = new List<int>();
-                            boneWeightLists[bSlot] = new List<double>();
+                            map = new Dictionary<int, double>();
+                            boneWeightsByVert[bSlot] = map;
                         }
-                        boneVertLists[bSlot].Add(vIdx);
-                        boneWeightLists[bSlot].Add(w);
+                        map[vIdx] = map.TryGetValue(vIdx, out double prev) ? prev + w : w;
                     }
 
-                    double[] identM = MatrixToFbxColMajor(Matrix4x4.identity);
                     for (int bSlot = 0; bSlot < bCount; bSlot++)
                     {
-                        if (boneVertLists[bSlot] == null || boneVertLists[bSlot].Count == 0) continue;
+                        Dictionary<int, double> map = boneWeightsByVert[bSlot];
+                        if (map == null || map.Count == 0) continue;
                         long clusterId = AllocId();
-                        Matrix4x4 ibm = (em.Bindposes != null && bSlot < em.Bindposes.Length) ? em.Bindposes[bSlot] : Matrix4x4.identity;
-                        double[] linkM = MatrixToFbxColMajor(ibm.inverse);
+                        Matrix4x4 linkMat = linkArr[bSlot];
+                        Matrix4x4 xformMat = xformArr[bSlot];
 
-                        var cluster = new FbxWriterNode("Deformer", FbxProp.I64(clusterId), FbxProp.Str($"Cluster_{bSlot}\0\x01SubDeformer"), FbxProp.Str("Cluster"));
+                        var vIdxArr = new int[map.Count];
+                        var vWArr = new double[map.Count];
+                        int k = 0;
+                        foreach (KeyValuePair<int, double> kv in map)
+                        {
+                            vIdxArr[k] = kv.Key;
+                            vWArr[k] = kv.Value;
+                            k++;
+                        }
+
+                        var cluster = new FbxWriterNode("Deformer", FbxProp.I64(clusterId), FbxProp.Str($"Cluster_{bSlot}\u0000\u0001SubDeformer"), FbxProp.Str("Cluster"));
                         cluster.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
-                        cluster.Children.Add(new FbxWriterNode("Indexes", FbxProp.ArrI32(boneVertLists[bSlot].ToArray())));
-                        cluster.Children.Add(new FbxWriterNode("Weights", FbxProp.ArrF64(boneWeightLists[bSlot].ToArray())));
-                        cluster.Children.Add(new FbxWriterNode("Transform", FbxProp.ArrF64(identM)));
-                        cluster.Children.Add(new FbxWriterNode("TransformLink", FbxProp.ArrF64(linkM)));
+                        cluster.Children.Add(new FbxWriterNode("UserData", FbxProp.Str(""), FbxProp.Str("")));
+                        cluster.Children.Add(new FbxWriterNode("Indexes", FbxProp.ArrI32(vIdxArr)));
+                        cluster.Children.Add(new FbxWriterNode("Weights", FbxProp.ArrF64(vWArr)));
+                        cluster.Children.Add(new FbxWriterNode("Transform", FbxProp.ArrF64(MatrixToFbxColMajor(xformMat))));
+                        cluster.Children.Add(new FbxWriterNode("TransformLink", FbxProp.ArrF64(MatrixToFbxColMajor(linkMat))));
+                        cluster.Children.Add(new FbxWriterNode("Mode", FbxProp.Str("TotalOne")));
                         objects.Add(cluster);
                         ConnectOO(clusterId, skinId);
 
                         int boneNodeIdx = em.BoneNodeIndices[bSlot];
                         if (boneNodeIdx >= 0 && boneNodeIdx < nodeIds.Length)
                         {
-                            ConnectOO(nodeIds[boneNodeIdx], clusterId);
+                            long boneFbxId = nodeIds[boneNodeIdx];
+                            ConnectOO(boneFbxId, clusterId);
+                            if (!bindPoseNodes.ContainsKey(boneFbxId))
+                            {
+                                bindPoseNodes[boneFbxId] = finalWorldRh[boneNodeIdx];
+                            }
                         }
                     }
                 }
             }
 
-            bool hasAnim = false;
-            GameObject animTarget = roots.Count > 0 ? roots[0] : null;
-            if (animTarget != null && clip != null && clip.length > 0f)
+            if (bindPoseNodes.Count > 0)
             {
-                hasAnim = AppendSampledFbxAnimation(animTarget, scene, clip, nodeIds, AllocId, objects, connections);
+                for (int i = 0; i < nodeIds.Length; i++)
+                {
+                    if (!bindPoseNodes.ContainsKey(nodeIds[i]))
+                    {
+                        bindPoseNodes[nodeIds[i]] = finalWorldRh[i];
+                    }
+                }
+                long poseId = AllocId();
+                var poseNode = new FbxWriterNode("Pose", FbxProp.I64(poseId), FbxProp.Str("BindPose\u0000\u0001Pose"), FbxProp.Str("BindPose"));
+                poseNode.Children.Add(new FbxWriterNode("Type", FbxProp.Str("BindPose")));
+                poseNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+                poseNode.Children.Add(new FbxWriterNode("NbPoseNodes", FbxProp.I32(bindPoseNodes.Count)));
+                foreach (KeyValuePair<long, Matrix4x4> kv in bindPoseNodes)
+                {
+                    var pn = new FbxWriterNode("PoseNode");
+                    pn.Children.Add(new FbxWriterNode("Node", FbxProp.I64(kv.Key)));
+                    pn.Children.Add(new FbxWriterNode("Matrix", FbxProp.ArrF64(MatrixToFbxColMajor(kv.Value))));
+                    poseNode.Children.Add(pn);
+                }
+                objects.Add(poseNode);
             }
+
+            bool hasAnim = false;
+            long animStopTicks = 0L;
+            string animStackName = string.Empty;
+            if (hasClip)
+            {
+                hasAnim = AppendPreSampledFbxAnimation(
+                    clip.name,
+                    animSamples,
+                    clipStopTicks,
+                    sampledTimes,
+                    sampledPos,
+                    sampledEuler,
+                    nodePosMoved,
+                    nodeRotMoved,
+                    nodeIds,
+                    AllocId,
+                    objects,
+                    connections);
+                if (hasAnim)
+                {
+                    animStopTicks = clipStopTicks;
+                    animStackName = clip.name;
+                }
+            }
+
+            string fileNameOnly = Path.GetFileName(outPath);
+            long timeSpanStop = animStopTicks > 0L ? animStopTicks : FbxTicksPerSecond;
 
             var headerExt = new FbxWriterNode("FBXHeaderExtension");
             headerExt.Children.Add(new FbxWriterNode("FBXHeaderVersion", FbxProp.I32(1003)));
             headerExt.Children.Add(new FbxWriterNode("FBXVersion", FbxProp.I32(7400)));
+            headerExt.Children.Add(new FbxWriterNode("EncryptionType", FbxProp.I32(0)));
+            var cts = new FbxWriterNode("CreationTimeStamp");
+            cts.Children.Add(new FbxWriterNode("Version", FbxProp.I32(1000)));
+            cts.Children.Add(new FbxWriterNode("Year", FbxProp.I32(1970)));
+            cts.Children.Add(new FbxWriterNode("Month", FbxProp.I32(1)));
+            cts.Children.Add(new FbxWriterNode("Day", FbxProp.I32(1)));
+            cts.Children.Add(new FbxWriterNode("Hour", FbxProp.I32(10)));
+            cts.Children.Add(new FbxWriterNode("Minute", FbxProp.I32(0)));
+            cts.Children.Add(new FbxWriterNode("Second", FbxProp.I32(0)));
+            cts.Children.Add(new FbxWriterNode("Millisecond", FbxProp.I32(0)));
+            headerExt.Children.Add(cts);
+            headerExt.Children.Add(new FbxWriterNode("Creator", FbxProp.Str("ProSekRuntimeExporter/2.0")));
+
+            var sceneInfo = new FbxWriterNode("SceneInfo", FbxProp.Str("GlobalInfo\u0000\u0001SceneInfo"), FbxProp.Str("UserData"));
+            sceneInfo.Children.Add(new FbxWriterNode("Type", FbxProp.Str("UserData")));
+            sceneInfo.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+            var meta = new FbxWriterNode("MetaData");
+            meta.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+            meta.Children.Add(new FbxWriterNode("Title", FbxProp.Str(scene.Name)));
+            meta.Children.Add(new FbxWriterNode("Subject", FbxProp.Str("")));
+            meta.Children.Add(new FbxWriterNode("Author", FbxProp.Str("")));
+            meta.Children.Add(new FbxWriterNode("Keywords", FbxProp.Str("")));
+            meta.Children.Add(new FbxWriterNode("Revision", FbxProp.Str("")));
+            meta.Children.Add(new FbxWriterNode("Comment", FbxProp.Str("")));
+            sceneInfo.Children.Add(meta);
+            var siP70 = new FbxWriterNode("Properties70");
+            siP70.Children.Add(FbxP70("DocumentUrl", "KString", "Url", "", FbxProp.Str("/" + fileNameOnly)));
+            siP70.Children.Add(FbxP70("SrcDocumentUrl", "KString", "Url", "", FbxProp.Str("/" + fileNameOnly)));
+            siP70.Children.Add(FbxP70("Original", "Compound", "", ""));
+            siP70.Children.Add(FbxP70("Original|ApplicationVendor", "KString", "", "", FbxProp.Str("ProSek")));
+            siP70.Children.Add(FbxP70("Original|ApplicationName", "KString", "", "", FbxProp.Str("ProSekRuntimeExporter")));
+            siP70.Children.Add(FbxP70("Original|ApplicationVersion", "KString", "", "", FbxProp.Str("2.0")));
+            siP70.Children.Add(FbxP70("LastSaved", "Compound", "", ""));
+            siP70.Children.Add(FbxP70("LastSaved|ApplicationVendor", "KString", "", "", FbxProp.Str("ProSek")));
+            siP70.Children.Add(FbxP70("LastSaved|ApplicationName", "KString", "", "", FbxProp.Str("ProSekRuntimeExporter")));
+            siP70.Children.Add(FbxP70("LastSaved|ApplicationVersion", "KString", "", "", FbxProp.Str("2.0")));
+            sceneInfo.Children.Add(siP70);
+            headerExt.Children.Add(sceneInfo);
+
+            var fileIdNode = new FbxWriterNode("FileId", FbxProp.Raw(FbxFileId));
+            var creationTimeNode = new FbxWriterNode("CreationTime", FbxProp.Str(FbxCreationTime));
+            var creatorNode = new FbxWriterNode("Creator", FbxProp.Str("ProSekRuntimeExporter/2.0"));
+
+            var globalSettings = new FbxWriterNode("GlobalSettings");
+            globalSettings.Children.Add(new FbxWriterNode("Version", FbxProp.I32(1000)));
+            var gsP70 = new FbxWriterNode("Properties70");
+            gsP70.Children.Add(FbxP70("UpAxis", "int", "Integer", "", FbxProp.I32(1)));
+            gsP70.Children.Add(FbxP70("UpAxisSign", "int", "Integer", "", FbxProp.I32(1)));
+            gsP70.Children.Add(FbxP70("FrontAxis", "int", "Integer", "", FbxProp.I32(2)));
+            gsP70.Children.Add(FbxP70("FrontAxisSign", "int", "Integer", "", FbxProp.I32(1)));
+            gsP70.Children.Add(FbxP70("CoordAxis", "int", "Integer", "", FbxProp.I32(0)));
+            gsP70.Children.Add(FbxP70("CoordAxisSign", "int", "Integer", "", FbxProp.I32(1)));
+            gsP70.Children.Add(FbxP70("OriginalUpAxis", "int", "Integer", "", FbxProp.I32(1)));
+            gsP70.Children.Add(FbxP70("OriginalUpAxisSign", "int", "Integer", "", FbxProp.I32(1)));
+            gsP70.Children.Add(FbxP70("UnitScaleFactor", "double", "Number", "", FbxProp.F64(100.0)));
+            gsP70.Children.Add(FbxP70("OriginalUnitScaleFactor", "double", "Number", "", FbxProp.F64(100.0)));
+            gsP70.Children.Add(FbxP70("AmbientColor", "ColorRGB", "Color", "", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+            gsP70.Children.Add(FbxP70("DefaultCamera", "KString", "", "", FbxProp.Str("Producer Perspective")));
+            gsP70.Children.Add(FbxP70("TimeMode", "enum", "", "", FbxProp.I32(6)));
+            gsP70.Children.Add(FbxP70("TimeSpanStart", "KTime", "Time", "", FbxProp.I64(0)));
+            gsP70.Children.Add(FbxP70("TimeSpanStop", "KTime", "Time", "", FbxProp.I64(timeSpanStop)));
+            gsP70.Children.Add(FbxP70("CustomFrameRate", "double", "Number", "", FbxProp.F64(30.0)));
+            globalSettings.Children.Add(gsP70);
+
+            var documents = new FbxWriterNode("Documents");
+            documents.Children.Add(new FbxWriterNode("Count", FbxProp.I32(1)));
+            var doc = new FbxWriterNode("Document", FbxProp.I64(1000000000L), FbxProp.Str(scene.Name), FbxProp.Str("Scene"));
+            var docP70 = new FbxWriterNode("Properties70");
+            docP70.Children.Add(FbxP70("SourceObject", "object", "", ""));
+            docP70.Children.Add(FbxP70("ActiveAnimStackName", "KString", "", "", FbxProp.Str(animStackName)));
+            doc.Children.Add(docP70);
+            doc.Children.Add(new FbxWriterNode("RootNode", FbxProp.I64(0)));
+            documents.Children.Add(doc);
+
+            var references = new FbxWriterNode("References");
+            var definitions = BuildFbxDefinitionsNode(objects);
             var objRoot = new FbxWriterNode("Objects");
             objRoot.Children.AddRange(objects);
             var connRoot = new FbxWriterNode("Connections");
             connRoot.Children.AddRange(connections);
+
+            var takes = new FbxWriterNode("Takes");
+            takes.Children.Add(new FbxWriterNode("Current", FbxProp.Str(animStackName)));
+            if (hasAnim)
+            {
+                var take = new FbxWriterNode("Take", FbxProp.Str(animStackName));
+                take.Children.Add(new FbxWriterNode("FileName", FbxProp.Str(animStackName + ".tak")));
+                take.Children.Add(new FbxWriterNode("LocalTime", FbxProp.I64(0), FbxProp.I64(animStopTicks)));
+                take.Children.Add(new FbxWriterNode("ReferenceTime", FbxProp.I64(0), FbxProp.I64(animStopTicks)));
+                takes.Children.Add(take);
+            }
 
             string dir = Path.GetDirectoryName(outPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -1450,12 +2149,26 @@ namespace ProSek.Viewer
                 ms.WriteByte(0x00);
                 ms.Write(BitConverter.GetBytes(7400u), 0, 4);
 
-                foreach (FbxWriterNode top in new[] { headerExt, objRoot, connRoot })
+                foreach (FbxWriterNode top in new[]
+                {
+                    headerExt,
+                    fileIdNode,
+                    creationTimeNode,
+                    creatorNode,
+                    globalSettings,
+                    documents,
+                    references,
+                    definitions,
+                    objRoot,
+                    connRoot,
+                    takes,
+                })
                 {
                     byte[] block = top.Serialize((int)ms.Position);
                     ms.Write(block, 0, block.Length);
                 }
                 ms.Write(new byte[13], 0, 13);
+                WriteFbxFooter(ms, 7400u);
                 finalBytes = ms.ToArray();
             }
             File.WriteAllBytes(outPath, finalBytes);
@@ -1475,103 +2188,85 @@ namespace ProSek.Viewer
             return outPath;
         }
 
-        private static bool AppendSampledFbxAnimation(
-            GameObject root,
-            ExtractedScene scene,
-            AnimationClip clip,
+        private static bool AppendPreSampledFbxAnimation(
+            string clipName,
+            int samples,
+            long stopTicks,
+            long[] kTimes,
+            Vector3[,] posSamples,
+            Vector3[,] eulerSamples,
+            bool[] nodePosMoved,
+            bool[] nodeRotMoved,
             long[] nodeIds,
             Func<long> allocId,
             List<FbxWriterNode> objects,
             List<FbxWriterNode> connections)
         {
-            const float step = 1f / 30f;
-            int samples = Mathf.Clamp(Mathf.CeilToInt(clip.length / step) + 1, 2, 1800);
-            float dt = clip.length / (samples - 1);
-            long[] kTimes = new long[samples];
-            for (int k = 0; k < samples; k++)
+            if (samples < 2 || kTimes == null || posSamples == null || eulerSamples == null)
             {
-                kTimes[k] = (long)Math.Round(k * dt * FbxTicksPerSecond);
+                return false;
             }
 
-            int nodeCount = scene.Transforms.Count;
-            var savedPos = new Vector3[nodeCount];
-            var savedRot = new Quaternion[nodeCount];
-            for (int n = 0; n < nodeCount; n++)
-            {
-                savedPos[n] = scene.Transforms[n].localPosition;
-                savedRot[n] = scene.Transforms[n].localRotation;
-            }
-
-            var posSamples = new Vector3[nodeCount, samples];
-            var eulerSamples = new Vector3[nodeCount, samples];
-            for (int k = 0; k < samples; k++)
-            {
-                clip.SampleAnimation(root, k * dt);
-                for (int n = 1; n < nodeCount; n++)
-                {
-                    posSamples[n, k] = scene.Transforms[n].localPosition;
-                    eulerSamples[n, k] = scene.Transforms[n].localEulerAngles;
-                }
-            }
-
-            for (int n = 0; n < nodeCount; n++)
-            {
-                scene.Transforms[n].localPosition = savedPos[n];
-                scene.Transforms[n].localRotation = savedRot[n];
-            }
+            int nodeCount = nodeIds.Length;
+            int[] keyAttrFlags = { (1 << 2) | (1 << 8) | (1 << 13) | (1 << 14) };
+            float[] keyAttrData = { 0f, 0f, 0f, 0f };
+            int[] keyAttrRefCount = { samples };
 
             long stackId = allocId();
             long layerId = allocId();
-            long stopTicks = (long)Math.Round(clip.length * FbxTicksPerSecond);
-            var stack = new FbxWriterNode("AnimationStack", FbxProp.I64(stackId), FbxProp.Str(clip.name + "\0\x01AnimStack"), FbxProp.Str(""));
+            var stack = new FbxWriterNode("AnimationStack", FbxProp.I64(stackId), FbxProp.Str(clipName + "\u0000\u0001AnimStack"), FbxProp.Str(""));
             var p70 = new FbxWriterNode("Properties70");
-            p70.Children.Add(new FbxWriterNode("P", FbxProp.Str("LocalStop"), FbxProp.Str("KTime"), FbxProp.Str("Time"), FbxProp.Str(""), FbxProp.I64(stopTicks)));
+            p70.Children.Add(FbxP70("LocalStart", "KTime", "Time", "", FbxProp.I64(0)));
+            p70.Children.Add(FbxP70("LocalStop", "KTime", "Time", "", FbxProp.I64(stopTicks)));
+            p70.Children.Add(FbxP70("ReferenceStart", "KTime", "Time", "", FbxProp.I64(0)));
+            p70.Children.Add(FbxP70("ReferenceStop", "KTime", "Time", "", FbxProp.I64(stopTicks)));
             stack.Children.Add(p70);
-            var layer = new FbxWriterNode("AnimationLayer", FbxProp.I64(layerId), FbxProp.Str(clip.name + "\0\x01AnimLayer"), FbxProp.Str(""));
-            objects.Add(stack);
-            objects.Add(layer);
-            connections.Add(new FbxWriterNode("C", FbxProp.Str("OO"), FbxProp.I64(layerId), FbxProp.I64(stackId)));
+            var layer = new FbxWriterNode("AnimationLayer", FbxProp.I64(layerId), FbxProp.Str(clipName + "_Layer\u0000\u0001AnimLayer"), FbxProp.Str(""));
 
             string[] axisLabels = { "d|X", "d|Y", "d|Z" };
+            var animObjects = new List<FbxWriterNode>();
+            var animConns = new List<FbxWriterNode>();
             int curveCount = 0;
             for (int n = 1; n < nodeCount; n++)
             {
-                bool posMoved = false;
-                bool rotMoved = false;
-                Vector3 p0 = posSamples[n, 0];
-                Vector3 e0 = eulerSamples[n, 0];
-                for (int k = 1; k < samples; k++)
+                if (nodePosMoved[n])
                 {
-                    if (!posMoved && (posSamples[n, k] - p0).sqrMagnitude > 1e-8f) posMoved = true;
-                    if (!rotMoved && (eulerSamples[n, k] - e0).sqrMagnitude > 1e-5f) rotMoved = true;
-                    if (posMoved && rotMoved) break;
-                }
-
-                if (posMoved)
-                {
-                    AddVec3CurveNode(nodeIds[n], "T", "Lcl Translation", k => posSamples[n, k]);
+                    int idx = n;
+                    AddVec3CurveNode(nodeIds[idx], "T", "Lcl Translation", k => posSamples[idx, k]);
                     curveCount++;
                 }
-                if (rotMoved)
+                if (nodeRotMoved[n])
                 {
-                    AddVec3CurveNode(nodeIds[n], "R", "Lcl Rotation", k => eulerSamples[n, k]);
+                    int idx = n;
+                    AddVec3CurveNode(nodeIds[idx], "R", "Lcl Rotation", k => eulerSamples[idx, k]);
                     curveCount++;
                 }
             }
+
+            if (curveCount == 0)
+            {
+                return false;
+            }
+
+            objects.Add(stack);
+            objects.Add(layer);
+            connections.Add(new FbxWriterNode("C", FbxProp.Str("OO"), FbxProp.I64(layerId), FbxProp.I64(stackId)));
+            objects.AddRange(animObjects);
+            connections.AddRange(animConns);
 
             void AddVec3CurveNode(long boneId, string shortTag, string propName, Func<int, Vector3> eval)
             {
                 long cnId = allocId();
                 Vector3 init = eval(0);
-                var cn = new FbxWriterNode("AnimationCurveNode", FbxProp.I64(cnId), FbxProp.Str(shortTag + "\0\x01AnimCurveNode"), FbxProp.Str(""));
+                var cn = new FbxWriterNode("AnimationCurveNode", FbxProp.I64(cnId), FbxProp.Str(shortTag + "\u0000\u0001AnimCurveNode"), FbxProp.Str(""));
                 var cnP70 = new FbxWriterNode("Properties70");
-                cnP70.Children.Add(new FbxWriterNode("P", FbxProp.Str("d|X"), FbxProp.Str("Number"), FbxProp.Str(""), FbxProp.Str("A"), FbxProp.F64(init.x)));
-                cnP70.Children.Add(new FbxWriterNode("P", FbxProp.Str("d|Y"), FbxProp.Str("Number"), FbxProp.Str(""), FbxProp.Str("A"), FbxProp.F64(init.y)));
-                cnP70.Children.Add(new FbxWriterNode("P", FbxProp.Str("d|Z"), FbxProp.Str("Number"), FbxProp.Str(""), FbxProp.Str("A"), FbxProp.F64(init.z)));
+                cnP70.Children.Add(FbxP70("d|X", "Number", "", "A", FbxProp.F64(init.x)));
+                cnP70.Children.Add(FbxP70("d|Y", "Number", "", "A", FbxProp.F64(init.y)));
+                cnP70.Children.Add(FbxP70("d|Z", "Number", "", "A", FbxProp.F64(init.z)));
                 cn.Children.Add(cnP70);
-                objects.Add(cn);
-                connections.Add(new FbxWriterNode("C", FbxProp.Str("OO"), FbxProp.I64(cnId), FbxProp.I64(layerId)));
-                connections.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cnId), FbxProp.I64(boneId), FbxProp.Str(propName)));
+                animObjects.Add(cn);
+                animConns.Add(new FbxWriterNode("C", FbxProp.Str("OO"), FbxProp.I64(cnId), FbxProp.I64(layerId)));
+                animConns.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cnId), FbxProp.I64(boneId), FbxProp.Str(propName)));
 
                 for (int axis = 0; axis < 3; axis++)
                 {
@@ -1582,17 +2277,20 @@ namespace ProSek.Viewer
                         Vector3 v = eval(k);
                         vals[k] = axis == 0 ? v.x : (axis == 1 ? v.y : v.z);
                     }
-                    var curve = new FbxWriterNode("AnimationCurve", FbxProp.I64(cId), FbxProp.Str("\0\x01AnimCurve"), FbxProp.Str(""));
+                    var curve = new FbxWriterNode("AnimationCurve", FbxProp.I64(cId), FbxProp.Str("\u0000\u0001AnimCurve"), FbxProp.Str(""));
                     curve.Children.Add(new FbxWriterNode("Default", FbxProp.F64(vals[0])));
                     curve.Children.Add(new FbxWriterNode("KeyVer", FbxProp.I32(4008)));
                     curve.Children.Add(new FbxWriterNode("KeyTime", FbxProp.ArrI64(kTimes)));
                     curve.Children.Add(new FbxWriterNode("KeyValueFloat", FbxProp.ArrF32(vals)));
-                    objects.Add(curve);
-                    connections.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cId), FbxProp.I64(cnId), FbxProp.Str(axisLabels[axis])));
+                    curve.Children.Add(new FbxWriterNode("KeyAttrFlags", FbxProp.ArrI32(keyAttrFlags)));
+                    curve.Children.Add(new FbxWriterNode("KeyAttrDataFloat", FbxProp.ArrF32(keyAttrData)));
+                    curve.Children.Add(new FbxWriterNode("KeyAttrRefCount", FbxProp.ArrI32(keyAttrRefCount)));
+                    animObjects.Add(curve);
+                    animConns.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cId), FbxProp.I64(cnId), FbxProp.Str(axisLabels[axis])));
                 }
             }
 
-            return curveCount > 0;
+            return true;
         }
 
         private static double[] MatrixToFbxColMajor(Matrix4x4 m)
@@ -1622,6 +2320,7 @@ namespace ProSek.Viewer
 
         private static class FbxProp
         {
+            public static byte[] Bool(bool v) { return new byte[] { (byte)'C', (byte)(v ? 1 : 0) }; }
             public static byte[] I32(int v) { var b = new byte[5]; b[0] = (byte)'I'; Buffer.BlockCopy(BitConverter.GetBytes(v), 0, b, 1, 4); return b; }
             public static byte[] I64(long v) { var b = new byte[9]; b[0] = (byte)'L'; Buffer.BlockCopy(BitConverter.GetBytes(v), 0, b, 1, 8); return b; }
             public static byte[] F64(double v) { var b = new byte[9]; b[0] = (byte)'D'; Buffer.BlockCopy(BitConverter.GetBytes(v), 0, b, 1, 8); return b; }
@@ -1705,7 +2404,9 @@ namespace ProSek.Viewer
                     childBlobs.Add(cb);
                     cur += cb.Length;
                 }
-                if (Children.Count > 0 || Props.Count == 0)
+                bool needsSentinel = Children.Count > 0 || Props.Count == 0
+                    || Name == "AnimationStack" || Name == "AnimationLayer";
+                if (needsSentinel)
                 {
                     childBlobs.Add(new byte[13]);
                     cur += 13;
