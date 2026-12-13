@@ -12,11 +12,14 @@ Shader "ProSek/StageTransparent"
         _EmissionColor ("Emission", Color) = (0,0,0,0)
         _EmissionTex ("Emission Map", 2D) = "white" {}
         _Intensity ("Emission Intensity", Float) = 1
+        _SelfLit ("Self-Illuminated (Brightness Shader)", Float) = 0
         _Unlit ("Unlit (Skip Stage Overlay)", Float) = 0
         _Cutoff ("Alpha Cutoff", Range(0,1)) = 0.001
         _Cull ("Cull Mode (0 Off, 1 Front, 2 Back)", Float) = 0
         _BlendSrc ("Blend Src", Float) = 5
         _BlendDst ("Blend Dst", Float) = 10
+        _BloomSrcBlend ("Bloom Alpha Src Blend", Float) = 0
+        _ZTest ("ZTest", Float) = 4
         _VertexColor ("Use Vertex Colour", Float) = 1
         _UseUv2 ("Mesh Has UV2 Channel", Float) = 0
     }
@@ -24,8 +27,9 @@ Shader "ProSek/StageTransparent"
     SubShader
     {
         Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
-        Blend [_BlendSrc] [_BlendDst], Zero OneMinusSrcAlpha
+        Blend [_BlendSrc] [_BlendDst], [_BloomSrcBlend] OneMinusSrcAlpha
         ZWrite Off
+        ZTest [_ZTest]
         Cull [_Cull]
 
         Pass
@@ -49,12 +53,14 @@ Shader "ProSek/StageTransparent"
             half _UseTint;
             fixed4 _EmissionColor;
             half _Intensity;
+            half _SelfLit;
             half _Unlit;
             half _Cutoff;
             half _VertexColor;
             half _UseUv2;
 
             half4 _SekaiAmbientColor;
+            half _SekaiGlowIntensity;
             half _SekaiAllLightIntensity;
 
             struct appdata
@@ -109,11 +115,21 @@ Shader "ProSek/StageTransparent"
                     albedo *= tex2D(_ColorTex, i.uvCol);
                 }
 
-                if (_Unlit < 0.5)
+                bool hasSekaiAmb = dot(_SekaiAmbientColor.rgb, half3(1,1,1)) > 0.001 || _SekaiAmbientColor.a > 0.001;
+                half allInt = _SekaiAllLightIntensity > 0.001 ? _SekaiAllLightIntensity : 1.0;
+                if (_SelfLit > 0.5)
                 {
-                    bool hasSekaiAmb = dot(_SekaiAmbientColor.rgb, half3(1,1,1)) > 0.001 || _SekaiAmbientColor.a > 0.001;
+                    if (_HasLightMap > 0.5)
+                    {
+                        albedo.rgb *= tex2D(_LightMapTex, i.uvLm).rgb;
+                    }
+                    half glowInt = hasSekaiAmb ? _SekaiGlowIntensity : 1.0;
+                    albedo.rgb *= glowInt * allInt;
+                }
+                else if (_Unlit < 0.5)
+                {
                     half3 ambCol = hasSekaiAmb ? _SekaiAmbientColor.rgb : half3(0.5, 0.5, 0.5);
-                    half ambInt = (hasSekaiAmb ? _SekaiAmbientColor.a : 1.0) * (_SekaiAllLightIntensity > 0.001 ? _SekaiAllLightIntensity : 1.0);
+                    half ambInt = (hasSekaiAmb ? _SekaiAmbientColor.a : 1.0) * allInt;
 
                     if (_HasLightMap > 0.5)
                     {

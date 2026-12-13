@@ -163,7 +163,7 @@ namespace ProSek.Viewer
             _player.AttachCameraToBinding();
 
             Camera cam = _player.ActiveCamera;
-            cam.fieldOfView = 60f;
+            cam.fieldOfView = 50f;
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = new Color(0.04f, 0.05f, 0.08f, 0f);
 
@@ -181,7 +181,7 @@ namespace ProSek.Viewer
 
             yield return null;
 
-            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.DefaultHDR);
+            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGBHalf);
             rt.Create();
             var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);
 
@@ -300,7 +300,7 @@ namespace ProSek.Viewer
                       $"{viewer.MaskedDrawableCount} masked, {viewer.TextureCount} textures, " +
                       $"moc v{viewer.MocVersion}, {viewer.ParameterCount} parameters");
 
-            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.DefaultHDR);
+            var rt = new RenderTexture(1280, 720, 24, RenderTextureFormat.ARGBHalf);
             rt.Create();
             cam.targetTexture = rt;
             var tex = new Texture2D(1280, 720, TextureFormat.RGB24, false);

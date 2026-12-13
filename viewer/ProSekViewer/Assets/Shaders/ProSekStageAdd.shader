@@ -19,13 +19,16 @@ Shader "ProSek/StageAdd"
         _AlphaFromLuma ("Alpha From Luma", Float) = 0
         _UseUv2 ("Mesh Has UV2 Channel", Float) = 0
         _BloomEmitScale ("Bloom Emit Scale", Float) = 0
+        _BloomDstBlend ("Bloom Alpha Dest Blend", Float) = 1
+        _ZTest ("ZTest", Float) = 4
     }
 
     SubShader
     {
         Tags { "Queue"="Transparent" "RenderType"="Transparent" "IgnoreProjector"="True" }
-        Blend One One, One One
+        Blend One One, One [_BloomDstBlend]
         ZWrite Off
+        ZTest [_ZTest]
         Cull Off
 
         Pass
@@ -109,7 +112,7 @@ Shader "ProSek/StageAdd"
                 half allInt = _SekaiAllLightIntensity > 0.001 ? _SekaiAllLightIntensity : 1.0;
                 tex.rgb *= _EmissionColor.rgb * glowInt * allInt;
                 half3 addRgb = tex.rgb * a;
-                half bloomLuma = dot(max(addRgb, 0.0), half3(0.299, 0.587, 0.114)) * max(0.0, _BloomEmitScale);
+                half bloomLuma = dot(max(addRgb, 0.0), half3(0.299, 0.587, 0.114)) * max(0.0, _Intensity) * max(0.0, _BloomEmitScale);
                 return half4(addRgb, bloomLuma);
             }
             ENDCG

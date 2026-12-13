@@ -173,7 +173,7 @@ Shader "ProSek/Stage"
                     : dot(max(emis, 0.0), half3(0.299, 0.587, 0.114));
 
                 UNITY_APPLY_FOG(i.fogCoord, albedo);
-                albedo.a = bloomLuma;
+                albedo.a = saturate(bloomLuma);
                 return albedo;
             }
             ENDCG

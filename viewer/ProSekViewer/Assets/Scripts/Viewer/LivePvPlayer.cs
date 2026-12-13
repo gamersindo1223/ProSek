@@ -35,6 +35,7 @@ namespace ProSek.Viewer
             public double ClipIn;
             public double TimeScale;
             public GameObject Instance;
+            public GameObject AnimTarget;
         }
 
         private sealed class TimedAnimClip
@@ -1094,7 +1095,7 @@ namespace ProSek.Viewer
                 {
                     if (clip.Instance == null)
                     {
-                        clip.Instance = SpawnEffect(clip.TrackName, clip.Asset);
+                        clip.Instance = SpawnEffect(clip.TrackName, clip.Asset, out clip.AnimTarget);
                         if (clip.Instance == null)
                         {
                             continue;
@@ -1114,7 +1115,8 @@ namespace ProSek.Viewer
                         float localT = (float)((time - clip.Start) * clip.TimeScale + clip.ClipIn);
                         float len = clip.Asset.template.clip.length;
                         if (len > 0f) localT = Mathf.Clamp(localT, 0f, len);
-                        clip.Asset.template.clip.SampleAnimation(clip.Instance, localT);
+                        GameObject animTarget = clip.AnimTarget != null ? clip.AnimTarget : clip.Instance;
+                        clip.Asset.template.clip.SampleAnimation(animTarget, localT);
                     }
 
                     if (!IsPlaying && clip.Instance != null)
@@ -1213,8 +1215,9 @@ namespace ProSek.Viewer
             return _effectsRoot.transform;
         }
 
-        private GameObject SpawnEffect(string trackName, LiveEffectClip asset)
+        private GameObject SpawnEffect(string trackName, LiveEffectClip asset, out GameObject animTarget)
         {
+            animTarget = null;
             Transform parent = FindEffectParent(trackName, asset.template.parentNodeName, out bool defer);
             if (defer || parent == null)
             {
@@ -1230,10 +1233,15 @@ namespace ProSek.Viewer
             instance.SetActive(true);
             if (asset.template.clip != null)
             {
-                Animator fxAnim = instance.GetComponent<Animator>() ?? instance.AddComponent<Animator>();
+                // Match LiveEffectBehaviour.OnPlayableCreate (VA 0x4AC3C34): bind to existing child
+                // Animator (e.g. `eff_0630_planes/root`) before falling back to outer instance root.
+                Animator fxAnim = instance.GetComponent<Animator>()
+                                  ?? instance.GetComponentInChildren<Animator>(true)
+                                  ?? instance.AddComponent<Animator>();
                 fxAnim.applyRootMotion = false;
                 fxAnim.keepAnimatorStateOnDisable = true;
                 fxAnim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+                animTarget = fxAnim.gameObject;
             }
             foreach (ParticleSystem ps in instance.GetComponentsInChildren<ParticleSystem>(true))
             {
@@ -1753,8 +1761,10 @@ namespace ProSek.Viewer
             {
                 useFaceLimiter = _charDirLight.useFaceShadowLimiter;
                 faceLimitRange = Mathf.Clamp01(_charDirLight.faceShadowLimitRange);
+                // Match CharacterModel.UpdateShadowParameters (VA 0x5419E20): when useShadowFade is false,
+                // _FadeMode stays at material default (0 = FadeOut) and _ShadowWidth is forced to 0.
                 float shadowWidth = _charDirLight.useShadowFade ? Mathf.Clamp01(_charDirLight.shadowWidth) : 0f;
-                float fadeMode = _charDirLight.fade;
+                float fadeMode = _charDirLight.useShadowFade ? _charDirLight.fade : 0f;
                 Shader.SetGlobalVector("_SekaiCharacterShadowParams", new Vector4(
                     1f,
                     Mathf.Clamp01(_charDirLight.shadowTexWeight),
@@ -1908,7 +1918,8 @@ namespace ProSek.Viewer
             GameObject cameraGo = new GameObject("ProSekCamera");
             cameraGo.transform.SetParent(_rigRoot.transform, false);
             _camera = cameraGo.AddComponent<Camera>();
-            _camera.nearClipPlane = 0.05f;
+            _camera.fieldOfView = 50f;
+            _camera.nearClipPlane = 0.10f;
             _camera.farClipPlane = 500f;
             _camera.depth = 0f;
             _camera.cullingMask = ~(1 << CameraPropLayer);
@@ -2025,6 +2036,14 @@ namespace ProSek.Viewer
                 {
                     Texture2D[] flareTextures = null;
                     string flareBundleName = PjskPaths.MeshFlareParaTextures(musicId);
+                    if (_loader != null && !_loader.Store.Exists(flareBundleName))
+                    {
+                        string defaultFlareBundle = PjskPaths.MeshFlareParaTextures(1);
+                        if (_loader.Store.Exists(defaultFlareBundle))
+                        {
+                            flareBundleName = defaultFlareBundle;
+                        }
+                    }
                     if (_loader != null && _loader.Store.Exists(flareBundleName))
                     {
                         try
@@ -2038,7 +2057,17 @@ namespace ProSek.Viewer
                             }
                             else
                             {
-                                flareTextures = flareBundle.LoadAllAssets<Texture2D>();
+                                Texture2D[] rawTex = flareBundle.LoadAllAssets<Texture2D>();
+                                Texture2D commonRgb = rawTex.FirstOrDefault(t => t != null && t.name.IndexOf("alpha", StringComparison.OrdinalIgnoreCase) < 0);
+                                Texture2D commonAlpha = rawTex.FirstOrDefault(t => t != null && t.name.IndexOf("alpha", StringComparison.OrdinalIgnoreCase) >= 0);
+                                if (commonRgb != null && commonAlpha != null)
+                                {
+                                    flareTextures = new[] { commonRgb, commonRgb, commonAlpha };
+                                }
+                                else
+                                {
+                                    flareTextures = rawTex;
+                                }
                             }
                         }
                         catch (Exception fe)
@@ -2158,18 +2187,7 @@ namespace ProSek.Viewer
                 {
                     _camera.fieldOfView = Mathf.Clamp(rawFov, 4f, 125f);
                 }
-                _camera.nearClipPlane = 0.05f;
-            }
-
-            AttachCameraDecorationToCamera();
-
-            if (_postProcess != null)
-            {
-                if (_camParam != null && _camParam.localScale.x > 0.05f)
-                {
-                    _postProcess.FocusDistance = _camParam.localScale.x;
-                }
-                _postProcess.Sample((float)CameraTime);
+                _camera.nearClipPlane = 0.10f;
             }
 
             float t = (float)CameraTime;
@@ -2181,6 +2199,16 @@ namespace ProSek.Viewer
             }
             ApplyCameraAdjustment();
             SampleLights(t);
+
+            if (_postProcess != null)
+            {
+                if (_camParam != null && _camParam.localScale.x > 0.05f)
+                {
+                    _postProcess.FocusDistance = _camParam.localScale.x;
+                }
+                _postProcess.Sample(t);
+            }
+
             AttachCameraDecorationToCamera();
         }
 

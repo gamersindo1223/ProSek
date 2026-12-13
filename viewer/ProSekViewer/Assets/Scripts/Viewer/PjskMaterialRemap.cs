@@ -794,12 +794,35 @@ namespace ProSek.Viewer
                     bool isBrightnessAdd =
                         ContainsAnyToken(sourceShader, PjskGeneratedConfig.BrightnessTokens) ||
                         ContainsAnyToken(source.name, PjskGeneratedConfig.BrightnessTokens);
-                    material.SetFloat("_BloomEmitScale", isBrightnessAdd ? Mathf.Max(0f, intensity) * 0.5f : 0f);
+                    material.SetFloat("_BloomEmitScale", isBrightnessAdd ? 0.5f : 0f);
+                    if (material.HasProperty("_BloomDstBlend"))
+                    {
+                        // In `shader/live`, `rtSeparateBlend = False`, so additive Brightness/* shaders
+                        // use `Blend One One` / `Blend SrcAlpha One` on SV_Target2 too (accumulating bloom).
+                        material.SetFloat("_BloomDstBlend", 1f);
+                    }
+                }
+                if (material.HasProperty("_ZTest"))
+                {
+                    float zTest = Mathf.Clamp(Mathf.Round(props.GetFloat("_ZTest", 4f)), 0f, 8f);
+                    material.SetFloat("_ZTest", zTest <= 0.5f ? 4f : zTest);
                 }
             }
             else if (transparent)
             {
-                bool unlitTrans = lightMap == null &&
+                bool selfLitTrans = isProgrammableBrightness ||
+                                    ContainsAnyToken(sourceShader, PjskGeneratedConfig.BrightnessTokens) ||
+                                    ContainsAnyToken(source.name, PjskGeneratedConfig.BrightnessTokens);
+                if (material.HasProperty("_SelfLit"))
+                {
+                    material.SetFloat("_SelfLit", selfLitTrans ? 1f : 0f);
+                }
+                if (material.HasProperty("_BloomSrcBlend"))
+                {
+                    material.SetFloat("_BloomSrcBlend", (selfLitTrans && intensity > 0.01f) ? 5f : 0f);
+                }
+                bool unlitTrans = !selfLitTrans &&
+                                  lightMap == null &&
                                   sourceShader.IndexOf("Stage/LightMap", StringComparison.OrdinalIgnoreCase) < 0;
                 if (material.HasProperty("_Unlit"))
                 {
@@ -809,6 +832,11 @@ namespace ProSek.Viewer
                 {
                     material.SetFloat("_BlendSrc", sekaiBlendSrc);
                     material.SetFloat("_BlendDst", sekaiBlendDst);
+                }
+                if (material.HasProperty("_ZTest"))
+                {
+                    float zTest = Mathf.Clamp(Mathf.Round(props.GetFloat("_ZTest", 4f)), 0f, 8f);
+                    material.SetFloat("_ZTest", zTest <= 0.5f ? 4f : zTest);
                 }
             }
             else

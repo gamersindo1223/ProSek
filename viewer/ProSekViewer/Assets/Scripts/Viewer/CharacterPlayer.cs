@@ -1336,19 +1336,30 @@ namespace ProSek.Viewer
         private static Transform FindHeadTransform(Transform root)
         {
             if (root == null) return null;
+            Transform fallbackHead = null;
             Transform fallbackNeck = null;
             foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
             {
+                bool insideFaceRig = false;
+                for (Transform p = t.parent; p != null && p != root; p = p.parent)
+                {
+                    if (string.Equals(p.name, "FaceRig", StringComparison.Ordinal))
+                    {
+                        insideFaceRig = true;
+                        break;
+                    }
+                }
                 if (string.Equals(t.name, "Head", StringComparison.OrdinalIgnoreCase))
                 {
-                    return t;
+                    if (!insideFaceRig) return t;
+                    if (fallbackHead == null) fallbackHead = t;
                 }
-                if (fallbackNeck == null && string.Equals(t.name, "Neck", StringComparison.OrdinalIgnoreCase))
+                if (!insideFaceRig && fallbackNeck == null && string.Equals(t.name, "Neck", StringComparison.OrdinalIgnoreCase))
                 {
                     fallbackNeck = t;
                 }
             }
-            return fallbackNeck ?? root;
+            return fallbackHead ?? fallbackNeck ?? root;
         }
 
         private static ActorPartKind ClassifyRendererPart(Renderer r)

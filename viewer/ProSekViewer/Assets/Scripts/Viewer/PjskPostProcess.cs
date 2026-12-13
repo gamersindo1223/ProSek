@@ -26,7 +26,7 @@ namespace ProSek.Viewer
         private const float FlarePosWeight = 0.01f;     // PARAMETER_POSITION_WEIGHT (0x5421DD8)
         private const float FlareScaleWeight = 0.10f;   // PARAMETER_SCALE_WEIGHT (0x5421DD8)
         private const int MaxFlareOrders = 4;
-        private const int BloomOctaves = 6;
+        private const int BloomOctaves = 7;
 
         private const int PassBloomExtract = 0;
         private const int PassBloomBlurH = 1;
@@ -218,10 +218,12 @@ namespace ProSek.Viewer
                 for (int x = 0; x < size; x++)
                 {
                     float dx = (x * inv) * 2f - 1f;
-                    float r = Mathf.Sqrt(dx * dx + dy * dy);
-                    float v = Mathf.Pow(Mathf.Clamp01(1f - r), 1.35f);
-                    byte b = (byte)Mathf.Clamp(Mathf.RoundToInt(v * 255f), 1, 255);
-                    byte ba = (byte)Mathf.Clamp(Mathf.RoundToInt(v * 255f), 0, 255);
+                    float r = Mathf.Clamp01(Mathf.Sqrt(dx * dx + dy * dy));
+                    float vRgb = 0.718f * Mathf.Pow(1f - r, 1.75f);
+                    float sAlpha = 1f - r;
+                    float vAlpha = sAlpha * sAlpha * (3f - 2f * sAlpha);
+                    byte b = (byte)Mathf.Clamp(Mathf.RoundToInt(vRgb * 255f), 0, 255);
+                    byte ba = (byte)Mathf.Clamp(Mathf.RoundToInt(vAlpha * 255f), 0, 255);
                     rgbPixels[y * size + x] = new Color32(b, b, b, 255);
                     alphaPixels[y * size + x] = new Color32(255, 255, 255, ba);
                 }
@@ -280,7 +282,7 @@ namespace ProSek.Viewer
                 }
                 Texture2D tex = _flareTextures[i] != null
                     ? _flareTextures[i]
-                    : (i == 1 ? _fallbackRadialAlpha : _fallbackRadialRgb);
+                    : (i == 2 ? _fallbackRadialAlpha : _fallbackRadialRgb);
                 _flareMaterials[i].mainTexture = tex;
 
                 if (_flareQuads[i] == null)
@@ -413,8 +415,8 @@ namespace ProSek.Viewer
             ReleaseRuntimeLuts();
             EnsureFallbackFlareTextures();
             _flareTextures[0] = _fallbackRadialRgb;
-            _flareTextures[1] = _fallbackRadialAlpha;
-            _flareTextures[2] = _fallbackRadialRgb;
+            _flareTextures[1] = _fallbackRadialRgb;
+            _flareTextures[2] = _fallbackRadialAlpha;
             _flareTextures[3] = _fallbackRadialRgb;
             HideFlareQuads();
             ResetSampledState();
@@ -752,8 +754,13 @@ namespace ProSek.Viewer
             }
 
             float tanHalfFov = Mathf.Tan(_camera.fieldOfView * 0.5f * Mathf.Deg2Rad);
-            // s14 = 2 * DISTANCE * tan(fov * 0.5 * Deg2Rad) (VA 0x54216E8..0x54216F0), while
-            // ScreenToWorldPoint (VA 0x5421814 + 0x5421A00: nearClipPlane + DISTANCE) places 2D flares at 0.05 + 0.10 = 0.15m!
+            // Exact MeshFlareParaController.UpdatePositionAndScale (VA 0x54215F4) + ScreenToWorldPoint (VA 0x54219B0):
+            // 1. SetupMeshTransform (VA 0x54207C4) initializes each quad to 0.2f * DISTANCE * tanHalfFov, while
+            //    UpdatePositionAndScale (VA 0x54216E8..0x54216F0 + 0x5421930..0x5421940) sets localScale =
+            //    (2 * DISTANCE * tanHalfFov) * scaleXY * 0.01f.
+            // 2. ScreenToWorldPoint (VA 0x54219C8..0x5421AA8) computes s0 = nearClipPlane + DISTANCE (0.10 + 0.10 = 0.20m)
+            //    and passes s0 as zNear to BOTH Matrix4x4.Perspective (0x5421A58) AND ViewportMatrix (0x5421AA0),
+            //    mapping window z = nearClipPlane + DISTANCE to z_ndc = -1.0 -> exact eye-space depth z_eye = nearClipPlane + DISTANCE!
             float refFrustumHeight = 2f * FlarePlaneDistance * tanHalfFov;
             float screenPlaneDist = _camera.nearClipPlane + FlarePlaneDistance;
             Quaternion camRot = _camera.transform.rotation;
@@ -810,7 +817,7 @@ namespace ProSek.Viewer
 
                 Texture2D tex = _flareTextures[slot] != null
                     ? _flareTextures[slot]
-                    : (slot == 1 ? _fallbackRadialAlpha : _fallbackRadialRgb);
+                    : (slot == 2 ? _fallbackRadialAlpha : _fallbackRadialRgb);
                 mat.mainTexture = tex;
                 mat.mainTextureScale = tiling;
                 mat.SetColor("_FlareColor", col);
@@ -838,15 +845,17 @@ namespace ProSek.Viewer
 
         private float ComputeDofCocScale()
         {
-            if (_dofFocalLength <= 0.5f || _dofAperture >= 31.95f)
+            // Exact PostEffectV2.ApplySekaiDoF (VA 0x542DED0..0x542E078):
+            //   f = focalLength / 1000.0f
+            //   _CoCParams.x = focusDistance
+            //   _CoCParams.y = (f * (focalLength / aperture)) / (focusDistance - f)
+            if (_dofFocalLength <= 0.01f || _dofAperture <= 0.001f)
             {
                 return 0f;
             }
             float f = _dofFocalLength * 0.001f; // mm -> meters
             float focusDist = Mathf.Max(f + 0.05f, FocusDistance);
-            // 35mm sensorHeight = 0.024m, max bokeh radius ~0.014 in UV space
-            float maxCoC = (f * f) / Mathf.Max(1e-5f, _dofAperture * (focusDist - f) * 0.024f * 2f);
-            return Mathf.Clamp(maxCoC / 0.014f, 0f, 4f);
+            return (f * (_dofFocalLength / _dofAperture)) / (focusDist - f);
         }
 
         private void OnRenderImage(RenderTexture src, RenderTexture dest)
@@ -858,35 +867,49 @@ namespace ProSek.Viewer
                 return;
             }
 
-            RenderTextureFormat hdrFmt = RenderTextureFormat.DefaultHDR;
+            // Must be ARGBHalf (16-bit RGBA), NOT DefaultHDR (R11G11B10Float on D3D11, which has 0 alpha bits and destroys CoC/bloom alpha!).
+            RenderTextureFormat hdrFmt = RenderTextureFormat.ARGBHalf;
 
-            // 1. Multi-octave SV_Target2 Emissive Bloom (`BloomExtension.DrawBloomTexture` VA 0xAB689D4):
-            //    6 octaves (1/2 .. 1/64) blurred with 6-tap BloomLegacy Gaussian and normalized pow(scatter, k) weights.
-            var mips = new RenderTexture[BloomOctaves];
+            // 1. Multi-octave SV_Target2 Emissive Bloom (`BloomExtension.DrawBloomSheet` VA 0xAB68708 + `DrawBlur` VA 0xAB6890C + `DrawBloomTexture` VA 0xAB689D4):
+            //    7 unblurred mip octaves (1/2 .. 1/128) matching hardware textureLod(k), each blurred ONCE by 6-tap BloomLegacy Gaussian
+            //    with a 7-texel black border (_BloomBorderZero = 1) and combined with (_BloomIntensity * 200.0f) / sumPow into R8G8B8A8_UNorm.
+            var rawMips = new RenderTexture[BloomOctaves];
             int mw = Mathf.Max(16, src.width / 2);
             int mh = Mathf.Max(9, src.height / 2);
             for (int k = 0; k < BloomOctaves; k++)
             {
-                int w = Mathf.Max(8, mw >> k);
-                int h = Mathf.Max(8, mh >> k);
-                RenderTexture rtMip = RenderTexture.GetTemporary(w, h, 0, hdrFmt);
-                RenderTexture rtTmp = RenderTexture.GetTemporary(w, h, 0, hdrFmt);
-                rtMip.filterMode = FilterMode.Bilinear;
-                rtTmp.filterMode = FilterMode.Bilinear;
-
+                int w = Mathf.Max(2, mw >> k);
+                int h = Mathf.Max(2, mh >> k);
+                RenderTexture rtRaw = RenderTexture.GetTemporary(w, h, 0, hdrFmt);
+                rtRaw.filterMode = FilterMode.Bilinear;
                 if (k == 0)
                 {
-                    Graphics.Blit(src, rtMip, mat, PassBloomExtract);
+                    Graphics.Blit(src, rtRaw, mat, PassBloomExtract);
                 }
                 else
                 {
-                    Graphics.Blit(mips[k - 1], rtMip);
+                    Graphics.Blit(rawMips[k - 1], rtRaw);
                 }
-                Graphics.Blit(rtMip, rtTmp, mat, PassBloomBlurH);
-                Graphics.Blit(rtTmp, rtMip, mat, PassBloomBlurV);
-                RenderTexture.ReleaseTemporary(rtTmp);
-                mips[k] = rtMip;
+                rawMips[k] = rtRaw;
             }
+
+            mat.SetFloat("_BloomBorderZero", 1f);
+            var mips = new RenderTexture[BloomOctaves];
+            for (int k = 0; k < BloomOctaves; k++)
+            {
+                int w = rawMips[k].width;
+                int h = rawMips[k].height;
+                RenderTexture rtTmp = RenderTexture.GetTemporary(w, h, 0, hdrFmt);
+                RenderTexture rtBlur = RenderTexture.GetTemporary(w, h, 0, hdrFmt);
+                rtTmp.filterMode = FilterMode.Bilinear;
+                rtBlur.filterMode = FilterMode.Bilinear;
+                Graphics.Blit(rawMips[k], rtTmp, mat, PassBloomBlurH);
+                Graphics.Blit(rtTmp, rtBlur, mat, PassBloomBlurV);
+                RenderTexture.ReleaseTemporary(rtTmp);
+                RenderTexture.ReleaseTemporary(rawMips[k]);
+                mips[k] = rtBlur;
+            }
+            mat.SetFloat("_BloomBorderZero", 0f);
 
             float sumPow = 0f;
             var rawPow = new float[BloomOctaves];
@@ -895,14 +918,15 @@ namespace ProSek.Viewer
                 rawPow[k] = Mathf.Pow(Mathf.Max(0.1f, _bloomScatter), k);
                 sumPow += rawPow[k];
             }
-            // BloomExtension s9 = 0.01f * RGBM 0.1 * PROG 4 (2.0x) => total normalized pyramid gain = intensity * 20.0f
-            float totalBloomGain = (_bloomIntensity * 20.0f) / Mathf.Max(1e-4f, sumPow);
+            // Exact BloomExtension._BloomScatterWeight (100.0f / sumPow, VA 0xAB68A84..0xAB68B60) * _BloomIntensity * 2.0f (BloomLegacy PROG 4 line 425)
+            float totalBloomGain = (_bloomIntensity * 200.0f) / Mathf.Max(1e-4f, sumPow);
             mat.SetTexture("_BloomMip0", mips[0]);
             mat.SetTexture("_BloomMip1", mips[1]);
             mat.SetTexture("_BloomMip2", mips[2]);
             mat.SetTexture("_BloomMip3", mips[3]);
             mat.SetTexture("_BloomMip4", mips[4]);
             mat.SetTexture("_BloomMip5", mips[5]);
+            mat.SetTexture("_BloomMip6", mips[6]);
             mat.SetVector("_BloomWeights0", new Vector4(
                 rawPow[0] * totalBloomGain,
                 rawPow[1] * totalBloomGain,
@@ -911,10 +935,11 @@ namespace ProSek.Viewer
             mat.SetVector("_BloomWeights1", new Vector4(
                 rawPow[4] * totalBloomGain,
                 rawPow[5] * totalBloomGain,
-                0f,
+                rawPow[6] * totalBloomGain,
                 0f));
 
-            RenderTexture rtBloom = RenderTexture.GetTemporary(mw, mh, 0, hdrFmt);
+            // AllocBloomHandle (VA 0xAB7ABAC: GraphicsFormat.R8G8B8A8_UNorm = 8) clamps _BloomTex to [0..1]
+            RenderTexture rtBloom = RenderTexture.GetTemporary(mw, mh, 0, RenderTextureFormat.ARGB32);
             rtBloom.filterMode = FilterMode.Bilinear;
             Graphics.Blit(mips[0], rtBloom, mat, PassBloomCombine);
             for (int k = 0; k < BloomOctaves; k++)
@@ -939,16 +964,16 @@ namespace ProSek.Viewer
                     0f));
                 Graphics.Blit(src, rtCoc, mat, PassDofCocPack);
 
-                int dw = Mathf.Max(32, src.width / 4);
-                int dh = Mathf.Max(18, src.height / 4);
+                int dw = Mathf.Max(32, src.width / 2);
+                int dh = Mathf.Max(18, src.height / 2);
                 RenderTexture rtBgA = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
                 RenderTexture rtBgB = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
                 rtBgA.filterMode = FilterMode.Bilinear;
                 rtBgB.filterMode = FilterMode.Bilinear;
 
-                mat.SetVector("_DofBlurOffset", new Vector4(1.25f / dw, 0f, 0f, 0f));
+                mat.SetVector("_DofBlurOffset", new Vector4(1.75f / dw, 0f, 0f, 0f));
                 Graphics.Blit(rtCoc, rtBgA, mat, PassDofBlurBg);
-                mat.SetVector("_DofBlurOffset", new Vector4(0f, 1.25f / dh, 0f, 0f));
+                mat.SetVector("_DofBlurOffset", new Vector4(0f, 1.75f / dh, 0f, 0f));
                 Graphics.Blit(rtBgA, rtBgB, mat, PassDofBlurBg);
                 mat.SetTexture("_DofBgTex", rtBgB);
 
@@ -959,9 +984,9 @@ namespace ProSek.Viewer
                     rtFgB = RenderTexture.GetTemporary(dw, dh, 0, hdrFmt);
                     rtFgA.filterMode = FilterMode.Bilinear;
                     rtFgB.filterMode = FilterMode.Bilinear;
-                    mat.SetVector("_DofBlurOffset", new Vector4(1.25f / dw, 0f, 0f, 0f));
+                    mat.SetVector("_DofBlurOffset", new Vector4(1.75f / dw, 0f, 0f, 0f));
                     Graphics.Blit(rtCoc, rtFgA, mat, PassDofBlurFg);
-                    mat.SetVector("_DofBlurOffset", new Vector4(0f, 1.25f / dh, 0f, 0f));
+                    mat.SetVector("_DofBlurOffset", new Vector4(0f, 1.75f / dh, 0f, 0f));
                     Graphics.Blit(rtFgA, rtFgB, mat, PassDofBlurFg);
                     RenderTexture.ReleaseTemporary(rtFgA);
                     mat.SetTexture("_DofFgTex", rtFgB);

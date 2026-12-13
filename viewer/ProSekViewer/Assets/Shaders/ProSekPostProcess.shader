@@ -3,13 +3,13 @@ Shader "ProSek/PostProcess"
     // Exact Gamma-space camera post-processing shader matching decompiled
     // `Hidden/Sekai/V2/SekaiDepthOfField`, `BloomExtension` (`Hidden/SekaiRP/PostEffect/BloomLegacy`),
     // and `Hidden/Sekai/V2/UberPost`:
-    //   1. Multi-octave SV_Target2 Emissive Bloom (6-octave 6-tap Gaussian pyramid, add or screen blend)
+    //   1. Multi-octave SV_Target2 Emissive Bloom (7-octave 6-tap Gaussian pyramid, add or screen blend)
     //   2. SekaiDepthOfField (CamParam.localScale.x focusDistance + aperture/focalLength/disableForeBokeh)
     //   3. LightOverlay (aspect-scaled -1..+1 directional Photoshop Overlay, 0.5 = identity)
     //   4. SaturationBlur (V1 square-screen max diffusion / V2 lerp from blurred _SatTex) + Rec.601 Saturation
     //   5. 16x16x16 3D LUT (_FrontLut, whole or directional split, AFTER LightOverlay & Saturation)
     //   6. FadeOutBeforeProp / FadeOutBeforePropLerp (-1 = black, 0 = neutral, +1 = white)
-    //   7. URP Vignette (exponent = 1 / (smoothness * 5))
+    //   7. URP Vignette (UberPost lines 23425-23439)
     //   8. Post-CameraDecoration FadeOut / FadeOutLerp
     Properties
     {
@@ -33,8 +33,10 @@ Shader "ProSek/PostProcess"
     sampler2D _BloomMip3;
     sampler2D _BloomMip4;
     sampler2D _BloomMip5;
+    sampler2D _BloomMip6;
     float4 _BloomWeights0; // octaves 0, 1, 2, 3
-    float4 _BloomWeights1; // octaves 4, 5
+    float4 _BloomWeights1; // octaves 4, 5, 6
+    half _BloomBorderZero; // 1 = 7-texel black border on BloomExtension sheet, 0 = screen edge clamp
 
     // Bloom: x = unused, y = intensity, z = scatter, w = screenBlend (0 add, 1 screen)
     float4 _BloomParams;
@@ -98,13 +100,15 @@ Shader "ProSek/PostProcess"
 
     half3 ExtractBloomSample(float2 uv)
     {
+        // SekaiBuffer..ctor (VA 0xAB72268) allocates both SV_Target0 and SV_Target2 as R8G8B8A8_UNorm ([0..1]).
         half4 s = tex2D(_MainTex, uv);
-        half3 rgb = max(s.rgb, 0.0);
-        half bloomLuma = max(0.0, s.a);
+        half3 rgb = saturate(s.rgb);
+        half bloomLuma = saturate(s.a);
         half rgbLuma = dot(rgb, half3(0.299, 0.587, 0.114));
-        return (rgbLuma > 0.005)
+        half3 emit = (rgbLuma > 0.005)
             ? (rgb * (bloomLuma / max(0.02, rgbLuma)))
             : half3(bloomLuma, bloomLuma, bloomLuma);
+        return saturate(emit);
     }
 
     // Pass 0: Extract SV_Target2 colored emissive bloom encoded in src.a (thin-rim-preserving 1/2 downsample)
@@ -116,17 +120,25 @@ Shader "ProSek/PostProcess"
         half3 c2 = ExtractBloomSample(i.uv + float2(-d.x,  d.y));
         half3 c3 = ExtractBloomSample(i.uv + float2( d.x,  d.y));
         half3 cAvg = (c0 + c1 + c2 + c3) * 0.25;
-        half3 cMax = max(max(c0, c1), max(c2, c3));
-        return half4(lerp(cAvg, cMax, 0.5), 0.0);
+        return half4(cAvg, 0.0);
+    }
+
+    half3 SampleBloomTap(float2 uvTap)
+    {
+        if (_BloomBorderZero > 0.5 && (uvTap.x < 0.0 || uvTap.x > 1.0 || uvTap.y < 0.0 || uvTap.y > 1.0))
+        {
+            return half3(0.0, 0.0, 0.0);
+        }
+        return tex2D(_MainTex, uvTap).rgb;
     }
 
     // Exact 6-tap Gaussian from Hidden/SekaiRP/PostEffect/BloomLegacy lines 149-165:
     // offsets = (0.65, 2.43, 4.37), weights = (0.204, 0.198, 0.098)
     half3 BloomBlur6(float2 uv, float2 axisStep)
     {
-        half3 sum = (tex2D(_MainTex, uv + axisStep * 0.65).rgb + tex2D(_MainTex, uv - axisStep * 0.65).rgb) * 0.204;
-        sum += (tex2D(_MainTex, uv + axisStep * 2.43).rgb + tex2D(_MainTex, uv - axisStep * 2.43).rgb) * 0.198;
-        sum += (tex2D(_MainTex, uv + axisStep * 4.37).rgb + tex2D(_MainTex, uv - axisStep * 4.37).rgb) * 0.098;
+        half3 sum = (SampleBloomTap(uv + axisStep * 0.65) + SampleBloomTap(uv - axisStep * 0.65)) * 0.204;
+        sum += (SampleBloomTap(uv + axisStep * 2.43) + SampleBloomTap(uv - axisStep * 2.43)) * 0.198;
+        sum += (SampleBloomTap(uv + axisStep * 4.37) + SampleBloomTap(uv - axisStep * 4.37)) * 0.098;
         return sum;
     }
 
@@ -142,7 +154,7 @@ Shader "ProSek/PostProcess"
         return half4(BloomBlur6(i.uv, float2(0.0, _MainTex_TexelSize.y)), 1.0);
     }
 
-    // Pass 3: Combine 6 Bloom octaves weighted by normalized pow(scatter, k) * intensity * 20
+    // Pass 3: Combine 7 Bloom octaves weighted by normalized pow(scatter, k) * intensity * 200 (BloomExtension + PROG 4)
     half4 frag_bloom_combine(v2f_pp i) : SV_Target
     {
         half3 b = tex2D(_BloomMip0, i.uv).rgb * _BloomWeights0.x;
@@ -151,7 +163,8 @@ Shader "ProSek/PostProcess"
         b += tex2D(_BloomMip3, i.uv).rgb * _BloomWeights0.w;
         b += tex2D(_BloomMip4, i.uv).rgb * _BloomWeights1.x;
         b += tex2D(_BloomMip5, i.uv).rgb * _BloomWeights1.y;
-        return half4(max(b, 0.0), 1.0);
+        b += tex2D(_BloomMip6, i.uv).rgb * _BloomWeights1.z;
+        return half4(saturate(b), 1.0);
     }
 
     // Pass 4: SekaiDepthOfField PROG 0 + Toon-v3 CoC packing (rgb = scene color, a = 0.5 + 0.5 * coc)
@@ -266,8 +279,8 @@ Shader "ProSek/PostProcess"
         }
         col = saturate(col);
 
-        // Aspect-scaled screen position matching UberPost lines 39-41:
-        // y in [-1..+1], x in [-aspect..+aspect]
+        // Aspect-scaled screen position matching UberPost vertex lines 23260-23265:
+        // y in [-1..+1] bottom-to-top (i.uv.y * 2.0 - 1.0); x in [-aspect..+aspect].
         float2 screenPos = float2((i.uv.x * 2.0 - 1.0) * aspect, i.uv.y * 2.0 - 1.0);
 
         // 2. LightOverlay (UberPost lines 216-233: Photoshop Overlay BEFORE SaturationBlur, Saturation & LUT!)
@@ -282,11 +295,11 @@ Shader "ProSek/PostProcess"
             col = Overlay3(saturate(col), saturate(ov));
         }
 
-        // 3. SaturationBlur soft diffusion (V1 PROG 8 square-screen max; V2 PROG 4 lerp) + Rec.601 Saturation
+        // 3. SaturationBlur soft diffusion (V1 PROG 4..7 lerp; V2 PROG 8..11 square-screen max) + Rec.601 Saturation
         if (_SatAlpha > 0.001)
         {
             half3 satTex = saturate(tex2D(_SatTex, i.uv).rgb);
-            if (_SatBlurMode > 0.5)
+            if (_SatBlurMode < 0.5)
             {
                 col = lerp(col, satTex, _SatAlpha);
             }
@@ -332,14 +345,13 @@ Shader "ProSek/PostProcess"
             col = col * saturate(1.0 + _FadeOutLerp);
         }
 
-        // 6. URP Vignette (UberPost lines 301-315)
+        // 6. URP Vignette (UberPost lines 23425-23439)
         if (_VignetteParams.z > 0.001)
         {
-            float2 d = abs(i.uv - _VignetteParams.xy) * _VignetteParams.z;
-            d.x *= lerp(1.0, aspect, _VignetteRoundness);
-            float expPow = 1.0 / max(0.05, _VignetteParams.w * 5.0);
-            float vfactor = pow(saturate(1.0 - dot(d, d)), expPow);
-            col *= lerp(_VignetteColor.rgb, half3(1,1,1), vfactor);
+            float2 d = abs(i.uv - _VignetteParams.xy) * (_VignetteParams.z * 2.0);
+            d.x *= _VignetteRoundness;
+            float vfactor = pow(saturate(1.0 - dot(d, d)), max(0.0001, _VignetteParams.w));
+            col *= lerp(_VignetteColor.rgb, half3(1.0, 1.0, 1.0), vfactor);
         }
 
         return fixed4(saturate(col), 1.0);

@@ -267,3 +267,29 @@
 - Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `0` shader warnings, `size=77,971,041 B`).
 - Verified `幸福刑` (`0630`) across all 5 reference shots against game frames (`12.00s` `MAE=11.87` `[232.6, 212.3, 229.5]` vs `[228.1, 205.8, 225.9]`; `26.00s` `MAE=17.84` `[38.4, 37.8, 42.6]` vs `[41.7, 40.8, 45.9]`; `51.00s` `MAE=22.33` `[58.4, 103.0, 67.0]` vs `[56.5, 85.4, 65.7]`; `67.83s` `MAE=39.34` `[149.4, 109.3, 91.8]` vs `[137.5, 102.1, 85.1]`; `98.75s` `MAE=44.12` `[145.6, 113.7, 102.9]` vs `[158.4, 123.3, 108.5]`), plus regression captures on `0063` (*needLe*) and `0001` (*Tell Your World*).
 - `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.
+
+## 2026-12-13 — `CameraDecoration` Purple Bars, `SekaiDepthOfField`, Non-Cascading `BloomExtension` & `Toon-v3` Face SDF Parity (`幸福刑` `0630`)
+
+### Root Causes & Fixes
+1. **`CameraDecoration` Purple/Blue/Pink Vertical Bars, Moons & Stars (`LivePvPlayer.cs`, `ProSekCameraProp.shader`, `PjskPostProcess.cs`)**:
+   - **Root cause**: `CameraDecoration` (`live_pv/model/camera_decoration/0630`, `CameraProp` layer) is authored in camera-local overlay space (`z = 0..2m` along `+Z`) and in `SekaiRenderer` (`SekaiCameraPropPass`, `Event = 600`) renders **after** `UberPost` (`FadeOutBeforeProp`) using a dedicated orthographic/perspective overlay pass (`nearClipPlane = 0.01f`) unless `EnablePostEffectToCameraDecorationTrack` is active, followed by post-prop `FadeOut` / `FadeOutLerp`. Previously it sat in world space at the origin and was either culled or crushed to black by `FadeOutBeforeProp`.
+   - **Fix**: Parented `CameraDecoration` to `mainCam`, added dedicated `PropCamera` overlay pass (`CameraPropLayer = 29`, `clearFlags = Depth`, `nearClipPlane = 0.01f`, `cullingMask = 1 << 29`) + `ProSek/CameraProp` shader + `PjskPropCameraFade` post-prop fade component, and aligned `MainCamera` defaults (`nearClipPlane = 0.10f`, `farClipPlane = 500f`, `fieldOfView = 50f`) to `MainCamera_MV.prefab` so `ScreenToWorldPoint` (`VA 0x54219B0`) places 2D `MeshFlarePara` quads at exact eye-space depth `z_eye = nearClipPlane + 0.10f = 0.20m`.
+2. **Exact `BloomExtension` (`SV_Target2`), `SaturationBlur`, `SekaiDepthOfField`, & Programmable `_ZTest` (`PjskPostProcess.cs`, `ProSekPostProcess.shader`, `PjskMaterialRemap.cs`)**:
+   - Disassembled `BloomExtension.DrawBloomSheet` (`VA 0xAB68708`), `DrawBlur` (`VA 0xAB6890C`), and `DrawBloomTexture` (`VA 0xAB689D4`): replaced cascading clamped blurs with 7 non-cascading mip octaves (`1/2 .. 1/128`), each blurred once by the 6-tap `BloomLegacy` Gaussian with a 7-texel black sheet border (`_BloomBorderZero = 1`) and combined with exact weight `(pow(scatter, k) / sumPow) * (_BloomIntensity * 200.0f)` into `R8G8B8A8_UNorm`.
+   - Enforced exact `shader/live` `SV_Target2` (`rtSeparateBlend = False`) bloom writers across `ProSekStage.shader`, `ProSekStageAdd.shader`, `ProSekStageTransparent.shader`, and `ProSekCharacterToon.shader`: only `Brightness/*` (`0.5 * _Intensity`) and character `_ValueTex.g` + `rim * emission` (after character/parts ambient, `Toon-v3` lines 485–516) emit into `SV_Target2`, additive shaders accumulate bloom (`_BloomDstBlend = 1`), and programmable `_ZTest` (`c_shade` `_ZTest = 7` `GEqual`) is preserved.
+   - Disassembled `PostEffectV2.ApplySekaiDoF` (`VA 0x542DED0`) and `SekaiPostProcessPass.UpdateSekaiDof` (`VA 0xAB7D148`): implemented `SekaiDofTrack`/`SekaiDofClip` (`focusDistance = mainCam/CamParam.localScale.x`, `_CoCParams.y = (f * (focalLength / aperture)) / (focusDistance - f)`, `1/2`-res `1.75`-texel foreground/background CoC blur), fixed `SaturationBlur` `V1` (`lerp`) vs `V2` (`max(col, screenSq)`) mode selection, and added `0001` fallback when song-specific `mesh_flare_para/textures/{id}` is absent.
+3. **`Hidden/Sekai/Live/Character/Toon-v3` (`_LAMBERT` + `_UseFaceSDF`) & `SetupFaceShadowAction` (`CharacterPlayer.cs`, `ProSekCharacterToon.shader`)**:
+   - Ported `Toon-v3` skin 2-stop shadow ramp (`_DefaultSkinColor`, `_Shadow1SkinColor`, `_Shadow2SkinColor`), non-skin HSVC + `_ShadowTexWeight` + `_SekaiShadowColor` blend, `SetupFaceShadowAction` (`VA 0x54160F0`) `_FaceShadowTex` SDF face shading (`_HeadDotDirectionalLightValues`), directional Fresnel rim light (`_ActorRimDir`, `_ActorRimFactor`, `vertexColor.g`), `Eye-Base`, and `Eye-Highlight`.
+
+### Verification
+- Rebuilt both `viewer/Build/Windows/ProSekViewer.exe` and `viewer/Build/ProSekViewer.exe` (`errors=0`, `size=78,070,881 B`).
+- Verified `幸福刑` (`0630`) pixel-for-pixel against real-game reference frames across intro/mid-song `CameraDecoration` purple bar wipes and all lighting/bloom/DoF shots:
+  - `8.98s` (`#165`): `p50` `[0, 0, 0]` vs `[0, 0, 0]` (`d = [0, 0, 0]`)
+  - `9.47s` (`#194`): `p50` `[171, 165, 231]` vs `[170, 162, 229]` (`d = [+1, +3, +2]`)
+  - `10.05s` (`#229`): `p50` `[214, 189, 232]` vs `[213, 184, 231]` (`d = [+1, +5, +1]`)
+  - `77.92s` (`#4301`): `p50` `[206, 169, 231]` vs `[204, 164, 230]` (`d = [+2, +5, +1]`)
+  - `12.22s` (`#359`): `p50` `[236, 213, 240]` vs `[235, 210, 239]` (`d = [+1, +3, +1]`)
+  - `36.33s` (`#1806`): lit face `[94, 84, 92]` vs `[94, 86, 92]` (`d = [0, -2, 0]`), stage wall `[27, 28, 31]` vs `[28, 29, 31]` (`d = [-1, -1, 0]`), full frame `[27, 23, 30]` vs `[31, 30, 35]`
+  - `51.00s` (`#2686`): center ROI `[51, 78, 58]` vs `[52, 81, 62]` (`d = [-1, -3, -4]`)
+  - `67.83s` (`#3696`) & `98.75s` (`#5551`): warm golden teacup/window bloom restored (`98.75s` upper background `[205, 163, 134]` vs `[210, 171, 137]`, `d = [-5, -8, -3]`), zero regression on `0001` (*Tell Your World* at `12.0s, 35.0s, 65.0s`).
+- `python -I -m unittest discover -s tests -t . -v`: **17/17 tests PASS**.

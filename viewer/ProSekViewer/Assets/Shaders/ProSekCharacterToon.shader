@@ -384,13 +384,13 @@ Shader "ProSek/CharacterToon"
                     col += _ActorSpecularColor.rgb * (spec * valRaw.a);
                 }
 
-                // Exact SV_Target2 emissive bloom contribution (Toon-v3 lines 1615-1616: BEFORE ambient darkening!)
-                half emissiveMask = _HasValueTex > 0.5 ? valRaw.g : 0.0;
-                half3 bloomVec = max(col, 0.0) * emissiveMask + max(rimContrib, 0.0) * rimEmission;
-                half bloomLuma = dot(bloomVec, half3(0.299, 0.587, 0.114));
-
                 // 8. Character Ambient Overlay * Intensity * AllLightIntensity + PartsAmbientColor
                 col = ApplyActorAndPartsAmbient(col, ambRgb, ambInt, allInt);
+
+                // Exact SV_Target2 emissive bloom contribution (Toon-v3 lines 485-516: AFTER character & parts ambient)
+                half emissiveMask = _HasValueTex > 0.5 ? valRaw.g : 0.0;
+                half3 bloomVec = max(col, 0.0) * emissiveMask + max(rimContrib, 0.0) * rimEmission;
+                half bloomLuma = saturate(dot(bloomVec, half3(0.299, 0.587, 0.114)));
 
                 half4 outCol = half4(col, bloomLuma);
                 UNITY_APPLY_FOG(i.fogCoord, outCol);
