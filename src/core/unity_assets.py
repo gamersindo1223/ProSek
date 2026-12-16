@@ -156,6 +156,31 @@ class ParsedMaterial:
     alpha_mode: str  # OPAQUE, MASK, BLEND
     alpha_cutoff: float
     is_additive: bool
+    shadow_texture: str | None = None
+    value_texture: str | None = None
+    face_shadow_texture: str | None = None
+    eyelash_mask_texture: str | None = None
+    use_face_sdf: bool = False
+    is_eye: bool = False
+    is_eye_highlight: bool = False
+    default_skin_color: tuple[float, float, float] = (0.992, 0.961, 0.922)
+    shadow1_skin_color: tuple[float, float, float] = (0.953, 0.808, 0.776)
+    shadow2_skin_color: tuple[float, float, float] = (0.894, 0.678, 0.659)
+
+
+@dataclass
+class ParsedBlendShape:
+    name: str
+    full_weight: float
+    indices: np.ndarray          # (K,) int32 sparse vertex indices
+    delta_positions: np.ndarray  # (K, 3) float32 Unity LH local deltas
+    delta_normals: np.ndarray    # (K, 3) float32 Unity LH normal deltas
+
+
+@dataclass
+class SubMeshPart:
+    indices: np.ndarray          # (I,) uint32
+    material_name: str | None = None
 
 
 @dataclass
@@ -171,6 +196,9 @@ class ParsedSubMesh:
     bone_node_indices: list[int] = field(default_factory=list)
     material_name: str | None = None
     node_index: int | None = None
+    uv1: np.ndarray | None = None  # (V, 2) float32 (Face SDF UV channel)
+    blendshapes: list[ParsedBlendShape] = field(default_factory=list)
+    submeshes: list[SubMeshPart] = field(default_factory=list)
 
 
 @dataclass
@@ -367,13 +395,27 @@ class UnityAssetParser:
             floats = dict(props.get("m_Floats") or [])
             colors = dict(props.get("m_Colors") or [])
 
-            albedo_name: str | None = None
-            for tprop in sh_cfg["albedo_properties"]:
-                tinfo = tex_envs.get(tprop)
-                if tinfo and tinfo.get("m_Texture", {}).get("m_PathID"):
-                    albedo_name = tex_by_pid.get(int(tinfo["m_Texture"]["m_PathID"]))
-                    if albedo_name:
-                        break
+            def _find_tex(prop_names: list[str] | tuple[str, ...]) -> str | None:
+                for tprop in prop_names:
+                    tinfo = tex_envs.get(tprop)
+                    if tinfo and tinfo.get("m_Texture", {}).get("m_PathID"):
+                        tname = tex_by_pid.get(int(tinfo["m_Texture"]["m_PathID"]))
+                        if tname:
+                            return tname
+                return None
+
+            albedo_name = _find_tex(sh_cfg["albedo_properties"])
+            shadow_name = _find_tex(sh_cfg.get("shadow_properties", ["_ShadowTex", "_1st_ShadeMap"]))
+            value_name = _find_tex(sh_cfg.get("value_properties", ["_ValueTex", "_MaskTex"]))
+            face_sdf_name = _find_tex(["_FaceShadowTex"])
+            eyelash_mask_name = _find_tex(["_EyelashMaskTex"])
+
+            def _color3(key: str, default: tuple[float, float, float]) -> tuple[float, float, float]:
+                cd = colors.get(key)
+                if cd:
+                    return (float(cd.get("r", default[0])), float(cd.get("g", default[1])), float(cd.get("b", default[2])))
+                return default
+
             cdict = colors.get("_Color") or {"r": 1.0, "g": 1.0, "b": 1.0, "a": 1.0}
             bcol = (float(cdict["r"]), float(cdict["g"]), float(cdict["b"]), float(cdict["a"]))
             src_blend = float(floats.get("_SrcBlend", 1.0))
@@ -390,6 +432,7 @@ class UnityAssetParser:
             if not is_add and not is_trans and not is_character and zwrite < 0.5 and 0.5 < src_blend < 1.5 and 9.5 < dst_blend < 10.5:
                 is_add = True
             is_eye_hl = is_character and "_ehl_" in mname.lower()
+            is_eye = is_character and (not is_eye_hl) and "_eye_" in mname.lower()
             if is_eye_hl and albedo_name and albedo_name in textures:
                 ptex = textures[albedo_name]
                 rgba = np.frombuffer(ptex.rgba_bytes, dtype=np.uint8).reshape(-1, 4).copy()
@@ -416,6 +459,16 @@ class UnityAssetParser:
                 alpha_mode=alpha_mode,
                 alpha_cutoff=alpha_cutoff,
                 is_additive=is_add,
+                shadow_texture=shadow_name,
+                value_texture=value_name,
+                face_shadow_texture=face_sdf_name,
+                eyelash_mask_texture=eyelash_mask_name,
+                use_face_sdf=bool(face_sdf_name),
+                is_eye=is_eye,
+                is_eye_highlight=is_eye_hl,
+                default_skin_color=_color3("_DefaultSkinColor", (0.992, 0.961, 0.922)),
+                shadow1_skin_color=_color3("_Shadow1SkinColor", (0.953, 0.808, 0.776)),
+                shadow2_skin_color=_color3("_Shadow2SkinColor", (0.894, 0.678, 0.659)),
             )
 
         # Parse Transform / GameObject hierarchy
@@ -431,6 +484,13 @@ class UnityAssetParser:
                 tr_trees[obj.path_id] = obj.read_typetree()
 
         roots = sorted(pid for pid, tt in tr_trees.items() if int((tt.get("m_Father") or {}).get("m_PathID", 0)) == 0)
+        if is_character and len(roots) > 1:
+            preferred = [
+                pid for pid in roots
+                if not go_names.get(int((tr_trees[pid].get("m_GameObject") or {}).get("m_PathID", 0)), "").lower().startswith(("mdl_", "sit_"))
+            ]
+            if preferred:
+                roots = preferred
         nodes: list[TransformNode] = []
         tr_pid_to_idx: dict[int, int] = {}
         go_pid_to_tr_idx: dict[int, int] = {}
@@ -482,6 +542,8 @@ class UnityAssetParser:
                 continue
             rtt = obj.read_typetree()
             go_pid = int((rtt.get("m_GameObject") or {}).get("m_PathID", 0))
+            if is_character and go_pid not in go_pid_to_tr_idx:
+                continue
             rname = go_names.get(go_pid, f"renderer_{obj.path_id}")
             if "lookat_axis" in rname.lower():
                 continue
@@ -506,8 +568,67 @@ class UnityAssetParser:
             vcount = positions.shape[0]
             normals = ch_arrays.get(1, np.zeros((vcount, 3), dtype=np.float32)).astype(np.float32)
             uv0 = ch_arrays.get(4, np.zeros((vcount, 2), dtype=np.float32))[:, :2].astype(np.float32)
+            uv1_raw = ch_arrays.get(5)
+            uv1 = uv1_raw[:, :2].astype(np.float32) if uv1_raw is not None else None
             weights = ch_arrays.get(12)
             joints = ch_arrays.get(13)
+
+            # Unpack m_Shapes blendshapes (e.g. 59 facial expressions on Sekai Face mesh)
+            blendshapes: list[ParsedBlendShape] = []
+            m_shapes = mtt.get("m_Shapes") or {}
+            sh_channels = m_shapes.get("channels") or []
+            sh_frames = m_shapes.get("shapes") or []
+            sh_verts = m_shapes.get("vertices") or []
+            sh_full_weights = m_shapes.get("fullWeights") or []
+            for ch_idx, ch in enumerate(sh_channels):
+                ch_name = str(ch.get("name") or f"Shape_{ch_idx}")
+                f_idx = int(ch.get("frameIndex", ch_idx))
+                f_cnt = int(ch.get("frameCount", 1))
+                last_f = f_idx + max(0, f_cnt - 1)
+                full_w = float(sh_full_weights[last_f]) if last_f < len(sh_full_weights) else 100.0
+                if full_w <= 0.0:
+                    full_w = 100.0
+                if last_f < len(sh_frames):
+                    fr = sh_frames[last_f]
+                    fv = int(fr.get("firstVertex", 0))
+                    vc = int(fr.get("vertexCount", 0))
+                    has_nrm = bool(fr.get("hasNormals", True))
+                    sl = sh_verts[fv : fv + vc]
+                    if sl:
+                        s_idx = np.empty(len(sl), dtype=np.int32)
+                        s_dp = np.empty((len(sl), 3), dtype=np.float32)
+                        s_dn = np.zeros((len(sl), 3), dtype=np.float32)
+                        for k, sv in enumerate(sl):
+                            s_idx[k] = int(sv["index"])
+                            vv = sv["vertex"]
+                            s_dp[k, 0] = float(vv["x"])
+                            s_dp[k, 1] = float(vv["y"])
+                            s_dp[k, 2] = float(vv["z"])
+                            if has_nrm and "normal" in sv:
+                                nn = sv["normal"]
+                                s_dn[k, 0] = float(nn["x"])
+                                s_dn[k, 1] = float(nn["y"])
+                                s_dn[k, 2] = float(nn["z"])
+                        valid = (s_idx >= 0) & (s_idx < vcount)
+                        blendshapes.append(
+                            ParsedBlendShape(
+                                name=ch_name,
+                                full_weight=full_w,
+                                indices=s_idx[valid],
+                                delta_positions=s_dp[valid],
+                                delta_normals=s_dn[valid],
+                            )
+                        )
+                        continue
+                blendshapes.append(
+                    ParsedBlendShape(
+                        name=ch_name,
+                        full_weight=full_w,
+                        indices=np.zeros(0, dtype=np.int32),
+                        delta_positions=np.zeros((0, 3), dtype=np.float32),
+                        delta_normals=np.zeros((0, 3), dtype=np.float32),
+                    )
+                )
 
             bone_node_indices: list[int] = []
             bindposes: np.ndarray | None = None
@@ -547,6 +668,44 @@ class UnityAssetParser:
 
             mat_list = rtt.get("m_Materials") or []
             submeshes = mtt.get("m_SubMeshes") or []
+            if blendshapes:
+                parts: list[SubMeshPart] = []
+                for sm_i, sm in enumerate(submeshes):
+                    if int(sm.get("topology", 0)) != 0:
+                        continue
+                    first_idx = int(sm["firstByte"]) // idx_width
+                    icount = int(sm["indexCount"])
+                    if icount <= 0:
+                        continue
+                    base_vertex = int(sm.get("baseVertex", 0))
+                    tri_idx = (full_indices[first_idx : first_idx + icount] + base_vertex).astype(np.uint32)
+                    mat_name = None
+                    if sm_i < len(mat_list):
+                        mpid = int(mat_list[sm_i].get("m_PathID", 0))
+                        mat_name = mat_by_pid.get(mpid)
+                    parts.append(SubMeshPart(indices=tri_idx, material_name=mat_name))
+                if parts:
+                    all_tris = np.concatenate([p.indices for p in parts])
+                    parsed_meshes.append(
+                        ParsedSubMesh(
+                            name=rname,
+                            positions=positions,
+                            normals=normals,
+                            uv0=uv0,
+                            uv1=uv1,
+                            indices=all_tris,
+                            joints=joints,
+                            weights=weights,
+                            bindposes=bindposes,
+                            bone_node_indices=list(bone_node_indices),
+                            material_name=parts[0].material_name,
+                            node_index=go_pid_to_tr_idx.get(go_pid),
+                            blendshapes=blendshapes,
+                            submeshes=parts,
+                        )
+                    )
+                continue
+
             for sm_i, sm in enumerate(submeshes):
                 if int(sm.get("topology", 0)) != 0:
                     continue
@@ -566,6 +725,7 @@ class UnityAssetParser:
                         positions=positions,
                         normals=normals,
                         uv0=uv0,
+                        uv1=uv1,
                         indices=tri_idx,
                         joints=joints,
                         weights=weights,
@@ -712,6 +872,8 @@ class UnityAssetParser:
                     t_neg[:3, 3] = -delta
                     new_bindposes.append((fm.bindposes[b_i].astype(np.float64) @ t_neg).astype(np.float32))
             fm.bone_node_indices = remapped_bones
+            if fm.node_index is not None:
+                fm.node_index = face_idx_to_merged.get(fm.node_index)
             if new_bindposes:
                 fm.bindposes = np.stack(new_bindposes, axis=0)
             body_model.meshes.append(fm)

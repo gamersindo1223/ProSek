@@ -97,6 +97,7 @@ namespace ProSek.Viewer
         private bool _showExportPanel;
         private Vector2 _exportScroll;
         private bool _exportIncludeAnim = true;
+        private bool _exportShadowOff;
         private string _lastExportSummary = string.Empty;
         private bool _stopVideoRequested;
         private bool _audioOnlyMode;
@@ -1796,6 +1797,7 @@ namespace ProSek.Viewer
             GUILayout.EndHorizontal();
 
             _exportIncludeAnim = GUILayout.Toggle(_exportIncludeAnim, "Include active animation clip (when loaded)");
+            _exportShadowOff = GUILayout.Toggle(_exportShadowOff, "Shadow-Off materials (imports only, unlit)");
             GUILayout.Space(4f);
 
             var stageRoots = new List<GameObject>();
@@ -1927,18 +1929,21 @@ namespace ProSek.Viewer
                 PjskExporter.ExportReport rep;
                 if (glb)
                 {
-                    PjskExporter.ExportGlb(roots, safeName, outPath, clip, preserveRootTransforms, out rep);
+                    PjskExporter.ExportGlb(roots, safeName, outPath, clip, preserveRootTransforms, _exportShadowOff, out rep);
                 }
                 else
                 {
-                    PjskExporter.ExportFbx(roots, safeName, outPath, clip, preserveRootTransforms, out rep);
+                    PjskExporter.ExportFbx(roots, safeName, outPath, clip, preserveRootTransforms, _exportShadowOff, out rep);
                 }
                 double mb = rep.ByteLength / (1024.0 * 1024.0);
                 _lastExportSummary =
                     $"Saved {Path.GetFileName(rep.Path)} ({mb:F2} MB): {rep.MeshCount} meshes, " +
                     $"{rep.VertexCount:N0} verts, {rep.TriangleCount:N0} tris, {rep.TextureCount} tex" +
+                    (rep.LightmapCount > 0 ? $" ({rep.LightmapCount} lightmaps)" : string.Empty) +
+                    (rep.BlendShapeCount > 0 ? $", {rep.BlendShapeCount} blendshapes" : string.Empty) +
                     (rep.SkinCount > 0 ? $", {rep.SkinCount} skin(s)" : string.Empty) +
-                    (rep.HasAnimation ? ", +anim" : string.Empty);
+                    (rep.HasAnimation ? ", +anim" : string.Empty) +
+                    (rep.ShadowOff ? ", shadow-off" : string.Empty);
                 _status = _lastExportSummary;
             }
             catch (Exception e)

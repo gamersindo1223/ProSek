@@ -299,8 +299,9 @@ def export_fbx(
     out_path: Path,
     *,
     animations: list[ParsedAnimation] | None = None,
+    shadow_off: bool = False,
 ) -> dict[str, Any]:
-    """Export `ParsedModel` (meshes, skeleton, skin weights, materials, textures) + `animations` to Binary FBX 7400."""
+    """Export `ParsedModel` (meshes, skeleton, skin weights, blendshapes, materials, textures) + `animations` to Binary FBX 7400."""
     next_id = 100000
 
     def alloc_id() -> int:
@@ -535,6 +536,75 @@ def export_fbx(
         mat_fbx_ids[mname] = mid
         r, g, b, a = (float(c) for c in pmat.base_color)
         transp = max(0.0, min(1.0, 1.0 - a))
+        mat_p70_children: list[_FbxNode] = [
+            _prop70_entry("ShadingModel", "KString", "", "", _prop_str("phong")),
+            _prop70_entry("DiffuseColor", "Color", "", "A", _prop_f64(r), _prop_f64(g), _prop_f64(b)),
+            _prop70_entry("DiffuseFactor", "Number", "", "A", _prop_f64(0.0 if shadow_off else 1.0)),
+            _prop70_entry("AmbientColor", "Color", "", "A", _prop_f64(0.0), _prop_f64(0.0), _prop_f64(0.0)),
+            _prop70_entry("AmbientFactor", "Number", "", "A", _prop_f64(0.0)),
+            _prop70_entry("SpecularColor", "Color", "", "A", _prop_f64(0.0), _prop_f64(0.0), _prop_f64(0.0)),
+            _prop70_entry("SpecularFactor", "Number", "", "A", _prop_f64(0.0)),
+            _prop70_entry("Shininess", "Number", "", "A", _prop_f64(2.0)),
+            _prop70_entry("ShininessExponent", "Number", "", "A", _prop_f64(2.0)),
+            _prop70_entry(
+                "EmissiveColor",
+                "Color",
+                "",
+                "A",
+                _prop_f64(r if shadow_off else 0.0),
+                _prop_f64(g if shadow_off else 0.0),
+                _prop_f64(b if shadow_off else 0.0),
+            ),
+            _prop70_entry("EmissiveFactor", "Number", "", "A", _prop_f64(1.0 if shadow_off else 0.0)),
+            _prop70_entry("TransparentColor", "Color", "", "A", _prop_f64(transp), _prop_f64(transp), _prop_f64(transp)),
+            _prop70_entry("TransparencyFactor", "Number", "", "A", _prop_f64(transp)),
+            _prop70_entry("Opacity", "Number", "", "A", _prop_f64(a)),
+        ]
+        if pmat.shadow_texture and pmat.shadow_texture in tex_fbx_ids:
+            mat_p70_children.append(_prop70_entry("SekaiShadowTex", "KString", "", "", _prop_str(f"{pmat.shadow_texture}.png")))
+        if pmat.value_texture and pmat.value_texture in tex_fbx_ids:
+            mat_p70_children.append(_prop70_entry("SekaiValueTex", "KString", "", "", _prop_str(f"{pmat.value_texture}.png")))
+        if pmat.face_shadow_texture and pmat.face_shadow_texture in tex_fbx_ids:
+            mat_p70_children.append(_prop70_entry("SekaiFaceShadowTex", "KString", "", "", _prop_str(f"{pmat.face_shadow_texture}.png")))
+        if pmat.eyelash_mask_texture and pmat.eyelash_mask_texture in tex_fbx_ids:
+            mat_p70_children.append(_prop70_entry("SekaiEyelashMaskTex", "KString", "", "", _prop_str(f"{pmat.eyelash_mask_texture}.png")))
+        mat_p70_children.extend(
+            [
+                _prop70_entry("SekaiUseFaceSDF", "bool", "", "", _prop_i32(1 if pmat.use_face_sdf else 0)),
+                _prop70_entry("SekaiIsEye", "bool", "", "", _prop_i32(1 if pmat.is_eye else 0)),
+                _prop70_entry("SekaiIsEyeHighlight", "bool", "", "", _prop_i32(1 if pmat.is_eye_highlight else 0)),
+                _prop70_entry("SekaiAlphaMode", "KString", "", "", _prop_str(pmat.alpha_mode)),
+                _prop70_entry("SekaiAlphaCutoff", "Number", "", "", _prop_f64(pmat.alpha_cutoff)),
+                _prop70_entry("SekaiShadowOff", "bool", "", "", _prop_i32(1 if shadow_off else 0)),
+                _prop70_entry(
+                    "SekaiDefaultSkinColor",
+                    "Color",
+                    "",
+                    "",
+                    _prop_f64(pmat.default_skin_color[0]),
+                    _prop_f64(pmat.default_skin_color[1]),
+                    _prop_f64(pmat.default_skin_color[2]),
+                ),
+                _prop70_entry(
+                    "SekaiShadow1SkinColor",
+                    "Color",
+                    "",
+                    "",
+                    _prop_f64(pmat.shadow1_skin_color[0]),
+                    _prop_f64(pmat.shadow1_skin_color[1]),
+                    _prop_f64(pmat.shadow1_skin_color[2]),
+                ),
+                _prop70_entry(
+                    "SekaiShadow2SkinColor",
+                    "Color",
+                    "",
+                    "",
+                    _prop_f64(pmat.shadow2_skin_color[0]),
+                    _prop_f64(pmat.shadow2_skin_color[1]),
+                    _prop_f64(pmat.shadow2_skin_color[2]),
+                ),
+            ]
+        )
         mat_node = _FbxNode(
             "Material",
             [_prop_i64(mid), _prop_str(f"{mname}\x00\x01Material"), _prop_str("")],
@@ -542,35 +612,28 @@ def export_fbx(
                 _FbxNode("Version", [_prop_i32(102)]),
                 _FbxNode("ShadingModel", [_prop_str("phong")]),
                 _FbxNode("MultiLayer", [_prop_i32(0)]),
-                _FbxNode(
-                    "Properties70",
-                    children=[
-                        _prop70_entry("ShadingModel", "KString", "", "", _prop_str("phong")),
-                        _prop70_entry("DiffuseColor", "Color", "", "A", _prop_f64(r), _prop_f64(g), _prop_f64(b)),
-                        _prop70_entry("DiffuseFactor", "Number", "", "A", _prop_f64(1.0)),
-                        _prop70_entry("AmbientColor", "Color", "", "A", _prop_f64(0.0), _prop_f64(0.0), _prop_f64(0.0)),
-                        _prop70_entry("AmbientFactor", "Number", "", "A", _prop_f64(0.0)),
-                        _prop70_entry("SpecularColor", "Color", "", "A", _prop_f64(0.0), _prop_f64(0.0), _prop_f64(0.0)),
-                        _prop70_entry("SpecularFactor", "Number", "", "A", _prop_f64(0.0)),
-                        _prop70_entry("Shininess", "Number", "", "A", _prop_f64(2.0)),
-                        _prop70_entry("ShininessExponent", "Number", "", "A", _prop_f64(2.0)),
-                        _prop70_entry("EmissiveColor", "Color", "", "A", _prop_f64(0.0), _prop_f64(0.0), _prop_f64(0.0)),
-                        _prop70_entry("EmissiveFactor", "Number", "", "A", _prop_f64(0.0)),
-                        _prop70_entry("TransparentColor", "Color", "", "A", _prop_f64(transp), _prop_f64(transp), _prop_f64(transp)),
-                        _prop70_entry("TransparencyFactor", "Number", "", "A", _prop_f64(transp)),
-                        _prop70_entry("Opacity", "Number", "", "A", _prop_f64(a)),
-                    ],
-                ),
+                _FbxNode("Properties70", children=mat_p70_children),
             ],
         )
         objects_children.append(mat_node)
         if pmat.albedo_texture and pmat.albedo_texture in tex_fbx_ids:
             connect_op(tex_fbx_ids[pmat.albedo_texture], mid, "DiffuseColor")
-            if "_ehl_" in mname.lower():
+            if shadow_off:
+                connect_op(tex_fbx_ids[pmat.albedo_texture], mid, "EmissiveColor")
+            if pmat.is_eye_highlight or "_ehl_" in mname.lower():
                 connect_op(tex_fbx_ids[pmat.albedo_texture], mid, "TransparencyFactor")
+        if pmat.shadow_texture and pmat.shadow_texture in tex_fbx_ids:
+            connect_op(tex_fbx_ids[pmat.shadow_texture], mid, "SekaiShadowTex")
+        if pmat.value_texture and pmat.value_texture in tex_fbx_ids:
+            connect_op(tex_fbx_ids[pmat.value_texture], mid, "SekaiValueTex")
+        if pmat.face_shadow_texture and pmat.face_shadow_texture in tex_fbx_ids:
+            connect_op(tex_fbx_ids[pmat.face_shadow_texture], mid, "SekaiFaceShadowTex")
+        if pmat.eyelash_mask_texture and pmat.eyelash_mask_texture in tex_fbx_ids:
+            connect_op(tex_fbx_ids[pmat.eyelash_mask_texture], mid, "SekaiEyelashMaskTex")
 
-    # 3. Meshes + Skin Deformers + Clusters (converted to right-handed Y-up CCW)
+    # 3. Meshes + Skin Deformers + Clusters + BlendShapes (converted to right-handed Y-up CCW)
     bindpose_nodes: dict[int, np.ndarray] = {}
+    total_blendshapes = 0
     for sm_i, sm in enumerate(model.meshes):
         geom_id = alloc_id()
         mesh_model_id = alloc_id()
@@ -581,6 +644,8 @@ def export_fbx(
         norms_rh = sm.normals.astype(np.float64).copy()
         norms_rh[:, 0] = -norms_rh[:, 0]
 
+        align_m: np.ndarray | None = None
+        nrm_m: np.ndarray | None = None
         if is_skinned and sm_i in mesh_align_map:
             align_m = mesh_align_map[sm_i]
             verts_rh = verts_rh @ align_m[:3, :3].T + align_m[:3, 3]
@@ -592,13 +657,30 @@ def export_fbx(
         verts_f64 = verts_rh.reshape(-1)
         normals_f64 = norms_rh.reshape(-1)
 
-        # Reverse winding (t0, t2, t1) for right-handed CCW front faces; FBX negates (~idx) end-of-polygon index
-        tris = sm.indices.astype(np.int32).reshape(-1, 3)[:, [0, 2, 1]].copy()
+        # Build triangle indices & per-polygon material slot mapping
+        use_multi_mat = len(sm.submeshes) > 1
+        if use_multi_mat:
+            tri_chunks = []
+            mat_chunks = []
+            mat_names_ordered: list[str | None] = []
+            for sp_i, sp in enumerate(sm.submeshes):
+                t_arr = sp.indices.astype(np.int32).reshape(-1, 3)[:, [0, 2, 1]].copy()
+                tri_chunks.append(t_arr)
+                mat_chunks.append(np.full(len(t_arr), sp_i, dtype=np.int32))
+                mat_names_ordered.append(sp.material_name)
+            tris = np.concatenate(tri_chunks, axis=0)
+            mat_indices_arr = np.concatenate(mat_chunks, axis=0)
+        else:
+            tris = sm.indices.astype(np.int32).reshape(-1, 3)[:, [0, 2, 1]].copy()
+            mat_indices_arr = None
+            mat_names_ordered = [sm.submeshes[0].material_name if sm.submeshes else sm.material_name]
+
         uv_idx = tris.reshape(-1).copy()
         tris[:, 2] = ~tris[:, 2]
         poly_idx = tris.reshape(-1)
 
         uv_f64 = sm.uv0.astype(np.float64).reshape(-1)
+        has_uv1 = sm.uv1 is not None and len(sm.uv1) == len(sm.positions)
 
         geom_children: list[_FbxNode] = [
             _FbxNode("GeometryVersion", [_prop_i32(124)]),
@@ -627,17 +709,52 @@ def export_fbx(
                     _FbxNode("UVIndex", [_prop_array(b"i", uv_idx)]),
                 ],
             ),
-            _FbxNode(
-                "LayerElementMaterial",
-                [_prop_i32(0)],
-                [
-                    _FbxNode("Version", [_prop_i32(101)]),
-                    _FbxNode("Name", [_prop_str("")]),
-                    _FbxNode("MappingInformationType", [_prop_str("AllSame")]),
-                    _FbxNode("ReferenceInformationType", [_prop_str("IndexToDirect")]),
-                    _FbxNode("Materials", [_prop_array(b"i", np.array([0], dtype=np.int32), compress=False)]),
-                ],
-            ),
+        ]
+        if has_uv1:
+            uv1_f64 = sm.uv1.astype(np.float64).reshape(-1)
+            geom_children.append(
+                _FbxNode(
+                    "LayerElementUV",
+                    [_prop_i32(1)],
+                    [
+                        _FbxNode("Version", [_prop_i32(101)]),
+                        _FbxNode("Name", [_prop_str("UVMap_SDF")]),
+                        _FbxNode("MappingInformationType", [_prop_str("ByPolygonVertex")]),
+                        _FbxNode("ReferenceInformationType", [_prop_str("IndexToDirect")]),
+                        _FbxNode("UV", [_prop_array(b"d", uv1_f64)]),
+                        _FbxNode("UVIndex", [_prop_array(b"i", uv_idx)]),
+                    ],
+                )
+            )
+        if mat_indices_arr is not None:
+            geom_children.append(
+                _FbxNode(
+                    "LayerElementMaterial",
+                    [_prop_i32(0)],
+                    [
+                        _FbxNode("Version", [_prop_i32(101)]),
+                        _FbxNode("Name", [_prop_str("")]),
+                        _FbxNode("MappingInformationType", [_prop_str("ByPolygon")]),
+                        _FbxNode("ReferenceInformationType", [_prop_str("IndexToDirect")]),
+                        _FbxNode("Materials", [_prop_array(b"i", mat_indices_arr)]),
+                    ],
+                )
+            )
+        else:
+            geom_children.append(
+                _FbxNode(
+                    "LayerElementMaterial",
+                    [_prop_i32(0)],
+                    [
+                        _FbxNode("Version", [_prop_i32(101)]),
+                        _FbxNode("Name", [_prop_str("")]),
+                        _FbxNode("MappingInformationType", [_prop_str("AllSame")]),
+                        _FbxNode("ReferenceInformationType", [_prop_str("IndexToDirect")]),
+                        _FbxNode("Materials", [_prop_array(b"i", np.array([0], dtype=np.int32), compress=False)]),
+                    ],
+                )
+            )
+        geom_children.append(
             _FbxNode(
                 "Layer",
                 [_prop_i32(0)],
@@ -647,8 +764,19 @@ def export_fbx(
                     _FbxNode("LayerElement", children=[_FbxNode("Type", [_prop_str("LayerElementUV")]), _FbxNode("TypedIndex", [_prop_i32(0)])]),
                     _FbxNode("LayerElement", children=[_FbxNode("Type", [_prop_str("LayerElementMaterial")]), _FbxNode("TypedIndex", [_prop_i32(0)])]),
                 ],
-            ),
-        ]
+            )
+        )
+        if has_uv1:
+            geom_children.append(
+                _FbxNode(
+                    "Layer",
+                    [_prop_i32(1)],
+                    [
+                        _FbxNode("Version", [_prop_i32(100)]),
+                        _FbxNode("LayerElement", children=[_FbxNode("Type", [_prop_str("LayerElementUV")]), _FbxNode("TypedIndex", [_prop_i32(1)])]),
+                    ],
+                )
+            )
 
         geom_node = _FbxNode(
             "Geometry",
@@ -692,8 +820,62 @@ def export_fbx(
         )
         connect_oo(mesh_model_id, parent_mesh_fbx)
         connect_oo(geom_id, mesh_model_id)
-        if sm.material_name and sm.material_name in mat_fbx_ids:
-            connect_oo(mat_fbx_ids[sm.material_name], mesh_model_id)
+        for mname_slot in mat_names_ordered:
+            if mname_slot and mname_slot in mat_fbx_ids:
+                connect_oo(mat_fbx_ids[mname_slot], mesh_model_id)
+
+        if sm.blendshapes:
+            bs_id = alloc_id()
+            bs_node = _FbxNode(
+                "Deformer",
+                [_prop_i64(bs_id), _prop_str(f"{sm.name}_BlendShape\x00\x01Deformer"), _prop_str("BlendShape")],
+                [_FbxNode("Version", [_prop_i32(100)])],
+            )
+            objects_children.append(bs_node)
+            connect_oo(bs_id, geom_id)
+
+            for bs in sm.blendshapes:
+                total_blendshapes += 1
+                chan_id = alloc_id()
+                shape_geom_id = alloc_id()
+                full_w = float(bs.full_weight) if bs.full_weight > 0.0 else 100.0
+                chan_node = _FbxNode(
+                    "Deformer",
+                    [_prop_i64(chan_id), _prop_str(f"{bs.name}\x00\x01SubDeformer"), _prop_str("BlendShapeChannel")],
+                    [
+                        _FbxNode("Version", [_prop_i32(100)]),
+                        _FbxNode("DeformPercent", [_prop_f64(0.0)]),
+                        _FbxNode("FullWeights", [_prop_array(b"d", np.array([full_w], dtype=np.float64), compress=False)]),
+                        _FbxNode(
+                            "Properties70",
+                            children=[_prop70_entry("DeformPercent", "Number", "", "A", _prop_f64(0.0))],
+                        ),
+                    ],
+                )
+
+                dp_rh = bs.delta_positions.astype(np.float64).copy()
+                dn_rh = bs.delta_normals.astype(np.float64).copy()
+                if len(dp_rh) > 0:
+                    dp_rh[:, 0] = -dp_rh[:, 0]
+                    dn_rh[:, 0] = -dn_rh[:, 0]
+                    if align_m is not None:
+                        dp_rh = dp_rh @ align_m[:3, :3].T
+                    if nrm_m is not None:
+                        dn_rh = dn_rh @ nrm_m.T
+
+                shape_geom_node = _FbxNode(
+                    "Geometry",
+                    [_prop_i64(shape_geom_id), _prop_str(f"{bs.name}\x00\x01Geometry"), _prop_str("Shape")],
+                    [
+                        _FbxNode("Version", [_prop_i32(100)]),
+                        _FbxNode("Indexes", [_prop_array(b"i", bs.indices.astype(np.int32))]),
+                        _FbxNode("Vertices", [_prop_array(b"d", dp_rh.reshape(-1))]),
+                        _FbxNode("Normals", [_prop_array(b"d", dn_rh.reshape(-1))]),
+                    ],
+                )
+                objects_children.extend([chan_node, shape_geom_node])
+                connect_oo(chan_id, bs_id)
+                connect_oo(shape_geom_id, chan_id)
 
         if is_skinned:
             bindpose_nodes[mesh_model_id] = np.eye(4, dtype=np.float64)
@@ -1028,7 +1210,9 @@ def export_fbx(
         "triangle_count": model.total_triangles,
         "bone_count": len(model.nodes),
         "texture_count": len(model.textures),
+        "blendshape_count": total_blendshapes,
         "animation_count": exported_anims,
+        "shadow_off": shadow_off,
     }
 
 
@@ -1117,6 +1301,9 @@ def read_fbx_summary(fbx_path: Path) -> dict[str, Any]:
     total_tris = 0
     limb_count = 0
     cluster_count = 0
+    blendshape_names: list[str] = []
+    shape_geom_count = 0
+    max_uv_layers = 0
     texture_count = 0
     texture_with_filename_count = 0
     geom_with_layer_count = 0
@@ -1129,19 +1316,28 @@ def read_fbx_summary(fbx_path: Path) -> dict[str, Any]:
         if name == "Geometry" and len(props) >= 3 and props[2] == "Mesh":
             geom_count += 1
             has_layer = False
+            uv_layers = 0
             for cname, cprops, _ in children:
                 if cname == "Vertices" and cprops:
                     total_verts += int(len(cprops[0]) // 3)
                 elif cname == "PolygonVertexIndex" and cprops:
                     total_tris += int(np.sum(cprops[0] < 0))
+                elif cname == "LayerElementUV":
+                    uv_layers += 1
                 elif cname == "Layer":
                     has_layer = True
+            max_uv_layers = max(max_uv_layers, uv_layers)
             if has_layer:
                 geom_with_layer_count += 1
+        elif name == "Geometry" and len(props) >= 3 and props[2] == "Shape":
+            shape_geom_count += 1
         elif name == "Model" and len(props) >= 3 and props[2] in ("LimbNode", "Null"):
             limb_count += 1
         elif name == "Deformer" and len(props) >= 3 and props[2] == "Cluster":
             cluster_count += 1
+        elif name == "Deformer" and len(props) >= 3 and props[2] == "BlendShapeChannel":
+            bs_name = str(props[1]).split("\x00", 1)[0] if len(props) >= 2 else ""
+            blendshape_names.append(bs_name)
         elif name == "Video":
             texture_count += 1
         elif name == "Texture":
@@ -1163,6 +1359,15 @@ def read_fbx_summary(fbx_path: Path) -> dict[str, Any]:
                             stop_sec = float(pprops[4]) / FBX_TICKS_PER_SECOND
             animations.append({"name": stack_name, "duration": round(stop_sec, 4)})
 
+    lightmap_link_count = 0
+    conn_node = next((n for n in top if n[0] == "Connections"), None)
+    if conn_node is not None:
+        for cname, cprops, _ in conn_node[2]:
+            if cname == "C" and len(cprops) >= 4 and cprops[0] == "OP":
+                rel = str(cprops[3])
+                if rel in ("SekaiShadowTex", "SekaiValueTex", "SekaiFaceShadowTex", "SekaiEyelashMaskTex"):
+                    lightmap_link_count += 1
+
     if animations and max_curve_time_sec > 0.0:
         for a in animations:
             if a["duration"] == 0.0:
@@ -1173,6 +1378,11 @@ def read_fbx_summary(fbx_path: Path) -> dict[str, Any]:
         "triangle_count": total_tris,
         "bone_count": limb_count,
         "cluster_count": cluster_count,
+        "blendshape_count": len(blendshape_names),
+        "blendshape_names": blendshape_names,
+        "shape_geom_count": shape_geom_count,
+        "max_uv_layers": max_uv_layers,
+        "lightmap_link_count": lightmap_link_count,
         "texture_count": texture_count,
         "texture_with_filename_count": texture_with_filename_count,
         "geom_count": geom_count,

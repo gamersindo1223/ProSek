@@ -284,6 +284,7 @@ namespace ProSek.Viewer
                 yield return null;
 
                 string expDir = GetArgValue("--export-dir", PjskExporter.DefaultExportDirectory());
+                bool exportShadowOff = HasFlag("--export-shadow-off");
                 Directory.CreateDirectory(expDir);
 
                 var stageRoots = new System.Collections.Generic.List<GameObject>();
@@ -297,8 +298,8 @@ namespace ProSek.Viewer
                 {
                     string stGlb = Path.Combine(expDir, $"stage_{musicId:0000}.glb");
                     string stFbx = Path.Combine(expDir, $"stage_{musicId:0000}.fbx");
-                    PjskExporter.ExportGlb(stageRoots, $"stage_{musicId:0000}", stGlb, null, true, out PjskExporter.ExportReport repStGlb);
-                    PjskExporter.ExportFbx(stageRoots, $"stage_{musicId:0000}", stFbx, null, true, out PjskExporter.ExportReport repStFbx);
+                    PjskExporter.ExportGlb(stageRoots, $"stage_{musicId:0000}", stGlb, null, true, exportShadowOff, out PjskExporter.ExportReport repStGlb);
+                    PjskExporter.ExportFbx(stageRoots, $"stage_{musicId:0000}", stFbx, null, true, exportShadowOff, out PjskExporter.ExportReport repStFbx);
                     Debug.Log($"[ProSek] exported stage GLB: {repStGlb.Path} meshes={repStGlb.MeshCount} verts={repStGlb.VertexCount} tris={repStGlb.TriangleCount} nodes={repStGlb.NodeCount} tex={repStGlb.TextureCount} bytes={repStGlb.ByteLength}");
                     Debug.Log($"[ProSek] exported stage FBX: {repStFbx.Path} meshes={repStFbx.MeshCount} verts={repStFbx.VertexCount} tris={repStFbx.TriangleCount} nodes={repStFbx.NodeCount} tex={repStFbx.TextureCount} bytes={repStFbx.ByteLength}");
                 }
@@ -326,10 +327,10 @@ namespace ProSek.Viewer
                     AnimationClip danceClip = dancers.ActiveClip;
                     string chGlb = Path.Combine(expDir, $"dancer_{musicId:0000}.glb");
                     string chFbx = Path.Combine(expDir, $"dancer_{musicId:0000}.fbx");
-                    PjskExporter.ExportGlb(new[] { activeDancer }, activeDancer.name, chGlb, danceClip, false, out PjskExporter.ExportReport repChGlb);
-                    PjskExporter.ExportFbx(new[] { activeDancer }, activeDancer.name, chFbx, danceClip, false, out PjskExporter.ExportReport repChFbx);
-                    Debug.Log($"[ProSek] exported dancer GLB: {repChGlb.Path} meshes={repChGlb.MeshCount} verts={repChGlb.VertexCount} tris={repChGlb.TriangleCount} nodes={repChGlb.NodeCount} skins={repChGlb.SkinCount} tex={repChGlb.TextureCount} anim={repChGlb.HasAnimation} bytes={repChGlb.ByteLength}");
-                    Debug.Log($"[ProSek] exported dancer FBX: {repChFbx.Path} meshes={repChFbx.MeshCount} verts={repChFbx.VertexCount} tris={repChFbx.TriangleCount} nodes={repChFbx.NodeCount} skins={repChFbx.SkinCount} tex={repChFbx.TextureCount} anim={repChFbx.HasAnimation} bytes={repChFbx.ByteLength}");
+                    PjskExporter.ExportGlb(new[] { activeDancer }, activeDancer.name, chGlb, danceClip, false, exportShadowOff, out PjskExporter.ExportReport repChGlb);
+                    PjskExporter.ExportFbx(new[] { activeDancer }, activeDancer.name, chFbx, danceClip, false, exportShadowOff, out PjskExporter.ExportReport repChFbx);
+                    Debug.Log($"[ProSek] exported dancer GLB: {repChGlb.Path} meshes={repChGlb.MeshCount} verts={repChGlb.VertexCount} tris={repChGlb.TriangleCount} nodes={repChGlb.NodeCount} skins={repChGlb.SkinCount} shapes={repChGlb.BlendShapeCount} lightmaps={repChGlb.LightmapCount} tex={repChGlb.TextureCount} anim={repChGlb.HasAnimation} bytes={repChGlb.ByteLength}");
+                    Debug.Log($"[ProSek] exported dancer FBX: {repChFbx.Path} meshes={repChFbx.MeshCount} verts={repChFbx.VertexCount} tris={repChFbx.TriangleCount} nodes={repChFbx.NodeCount} skins={repChFbx.SkinCount} shapes={repChFbx.BlendShapeCount} lightmaps={repChFbx.LightmapCount} tex={repChFbx.TextureCount} anim={repChFbx.HasAnimation} bytes={repChFbx.ByteLength}");
                 }
 
                 var ensembleRoots = new System.Collections.Generic.List<GameObject>(stageRoots);

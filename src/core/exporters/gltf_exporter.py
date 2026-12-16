@@ -45,8 +45,9 @@ def export_glb(
     out_path: Path,
     *,
     animations: list[ParsedAnimation] | None = None,
+    shadow_off: bool = False,
 ) -> dict[str, Any]:
-    """Export `ParsedModel` (meshes, skeleton, skin weights, materials, textures) + `animations` to `.glb`."""
+    """Export `ParsedModel` (meshes, skeleton, skin weights, blendshapes, materials, textures) + `animations` to `.glb`."""
     bin_blob = bytearray()
     buffer_views: list[dict[str, Any]] = []
     accessors: list[dict[str, Any]] = []
@@ -137,33 +138,60 @@ def export_glb(
         }
         if pmat.albedo_texture and pmat.albedo_texture in tex_index_by_name:
             pbr["baseColorTexture"] = {"index": tex_index_by_name[pmat.albedo_texture]}
+        sekai_maps: dict[str, int] = {}
+        if pmat.shadow_texture and pmat.shadow_texture in tex_index_by_name:
+            sekai_maps["shadowTex"] = tex_index_by_name[pmat.shadow_texture]
+        if pmat.value_texture and pmat.value_texture in tex_index_by_name:
+            sekai_maps["valueTex"] = tex_index_by_name[pmat.value_texture]
+        if pmat.face_shadow_texture and pmat.face_shadow_texture in tex_index_by_name:
+            sekai_maps["faceShadowTex"] = tex_index_by_name[pmat.face_shadow_texture]
+        if pmat.eyelash_mask_texture and pmat.eyelash_mask_texture in tex_index_by_name:
+            sekai_maps["eyelashMaskTex"] = tex_index_by_name[pmat.eyelash_mask_texture]
         m_entry: dict[str, Any] = {
             "name": mname,
             "pbrMetallicRoughness": pbr,
             "alphaMode": pmat.alpha_mode,
             "doubleSided": True,
+            "extras": {
+                "sekaiMaps": sekai_maps,
+                "useFaceSdf": bool(pmat.use_face_sdf),
+                "isEye": bool(pmat.is_eye),
+                "isEyeHighlight": bool(pmat.is_eye_highlight),
+                "shadowOff": bool(shadow_off),
+                "skinColors": {
+                    "default": list(pmat.default_skin_color),
+                    "shadow1": list(pmat.shadow1_skin_color),
+                    "shadow2": list(pmat.shadow2_skin_color),
+                },
+            },
         }
         if pmat.alpha_mode == "MASK":
             m_entry["alphaCutoff"] = float(pmat.alpha_cutoff)
+        if shadow_off:
+            m_entry["extensions"] = {"KHR_materials_unlit": {}}
         mat_idx = len(materials_json)
         materials_json.append(m_entry)
         mat_index_by_name[mname] = mat_idx
 
-    # 3. Build meshes & skins
+    # 3. Build meshes, morph targets & skins
     meshes_json: list[dict[str, Any]] = []
     skins_json: list[dict[str, Any]] = []
+    total_blendshapes = 0
     for sm in model.meshes:
+        vcount = int(sm.positions.shape[0])
         pos_arr = sm.positions.astype(np.float32)
         nrm_arr = sm.normals.astype(np.float32)
         # Flip V from Unity bottom-left to glTF top-left
         uv_arr = np.column_stack([sm.uv0[:, 0], 1.0 - sm.uv0[:, 1]]).astype(np.float32)
-        idx_arr = sm.indices.astype(np.uint32)
 
         attrs: dict[str, int] = {
             "POSITION": add_accessor(pos_arr, COMPONENT_FLOAT, "VEC3", target=TARGET_ARRAY_BUFFER, with_minmax=True),
             "NORMAL": add_accessor(nrm_arr, COMPONENT_FLOAT, "VEC3", target=TARGET_ARRAY_BUFFER),
             "TEXCOORD_0": add_accessor(uv_arr, COMPONENT_FLOAT, "VEC2", target=TARGET_ARRAY_BUFFER),
         }
+        if sm.uv1 is not None and len(sm.uv1) == vcount:
+            uv1_arr = np.column_stack([sm.uv1[:, 0], 1.0 - sm.uv1[:, 1]]).astype(np.float32)
+            attrs["TEXCOORD_1"] = add_accessor(uv1_arr, COMPONENT_FLOAT, "VEC2", target=TARGET_ARRAY_BUFFER)
 
         skin_idx: int | None = None
         if sm.joints is not None and sm.weights is not None and sm.bone_node_indices:
@@ -189,15 +217,52 @@ def export_glb(
                 }
             )
 
-        prim: dict[str, Any] = {
-            "attributes": attrs,
-            "indices": add_accessor(idx_arr, COMPONENT_UNSIGNED_INT, "SCALAR", target=TARGET_ELEMENT_ARRAY_BUFFER),
-        }
-        if sm.material_name and sm.material_name in mat_index_by_name:
-            prim["material"] = mat_index_by_name[sm.material_name]
+        targets_list: list[dict[str, int]] = []
+        target_names: list[str] = []
+        if sm.blendshapes:
+            for bs in sm.blendshapes:
+                total_blendshapes += 1
+                dp_dense = np.zeros((vcount, 3), dtype=np.float32)
+                dn_dense = np.zeros((vcount, 3), dtype=np.float32)
+                if len(bs.indices) > 0:
+                    dp_dense[bs.indices] = bs.delta_positions.astype(np.float32)
+                    dn_dense[bs.indices] = bs.delta_normals.astype(np.float32)
+                dp_acc = add_accessor(dp_dense, COMPONENT_FLOAT, "VEC3", target=TARGET_ARRAY_BUFFER, with_minmax=True)
+                dn_acc = add_accessor(dn_dense, COMPONENT_FLOAT, "VEC3", target=TARGET_ARRAY_BUFFER)
+                targets_list.append({"POSITION": dp_acc, "NORMAL": dn_acc})
+                target_names.append(bs.name)
+
+        sub_parts = sm.submeshes if sm.submeshes else []
+        prims: list[dict[str, Any]] = []
+        if sub_parts:
+            for sp in sub_parts:
+                prim: dict[str, Any] = {
+                    "attributes": dict(attrs),
+                    "indices": add_accessor(sp.indices.astype(np.uint32), COMPONENT_UNSIGNED_INT, "SCALAR", target=TARGET_ELEMENT_ARRAY_BUFFER),
+                }
+                if sp.material_name and sp.material_name in mat_index_by_name:
+                    prim["material"] = mat_index_by_name[sp.material_name]
+                if targets_list:
+                    prim["targets"] = targets_list
+                prims.append(prim)
+        else:
+            prim = {
+                "attributes": attrs,
+                "indices": add_accessor(sm.indices.astype(np.uint32), COMPONENT_UNSIGNED_INT, "SCALAR", target=TARGET_ELEMENT_ARRAY_BUFFER),
+            }
+            if sm.material_name and sm.material_name in mat_index_by_name:
+                prim["material"] = mat_index_by_name[sm.material_name]
+            if targets_list:
+                prim["targets"] = targets_list
+            prims.append(prim)
+
+        mesh_entry: dict[str, Any] = {"name": sm.name, "primitives": prims}
+        if targets_list:
+            mesh_entry["weights"] = [0.0] * len(targets_list)
+            mesh_entry["extras"] = {"targetNames": target_names}
 
         mesh_idx = len(meshes_json)
-        meshes_json.append({"name": sm.name, "primitives": [prim]})
+        meshes_json.append(mesh_entry)
 
         mesh_node_idx = len(nodes_json)
         mesh_node: dict[str, Any] = {"name": f"{sm.name}_node", "mesh": mesh_idx}
@@ -254,7 +319,7 @@ def export_glb(
         bin_blob.append(0)
 
     gltf_doc: dict[str, Any] = {
-        "asset": {"version": "2.0", "generator": "ProSekExporter/1.0"},
+        "asset": {"version": "2.0", "generator": "ProSekExporter/1.1"},
         "scene": 0,
         "scenes": [{"name": model.name, "nodes": root_node_indices}],
         "nodes": nodes_json,
@@ -263,6 +328,8 @@ def export_glb(
         "bufferViews": buffer_views,
         "accessors": accessors,
     }
+    if shadow_off:
+        gltf_doc["extensionsUsed"] = ["KHR_materials_unlit"]
     if skins_json:
         gltf_doc["skins"] = skins_json
     if materials_json:
@@ -294,7 +361,9 @@ def export_glb(
         "triangle_count": model.total_triangles,
         "skeleton_node_count": len(model.nodes),
         "texture_count": len(images_json),
+        "blendshape_count": total_blendshapes,
         "animation_count": len(animations_json),
+        "shadow_off": shadow_off,
     }
 
 
@@ -336,12 +405,26 @@ def read_glb_summary(glb_path: Path) -> dict[str, Any]:
 
     total_verts = 0
     total_tris = 0
+    blendshape_names: list[str] = []
+    has_uv1 = False
     for mesh in doc.get("meshes") or []:
-        for prim in mesh.get("primitives") or []:
-            pos_acc = accs[int(prim["attributes"]["POSITION"])]
+        seen_pos_accs: set[int] = set()
+        prims = mesh.get("primitives") or []
+        t_names = list((mesh.get("extras") or {}).get("targetNames") or [])
+        if t_names:
+            blendshape_names.extend(str(n) for n in t_names)
+        elif prims and prims[0].get("targets"):
+            blendshape_names.extend(f"target_{i}" for i in range(len(prims[0]["targets"])))
+        for prim in prims:
+            pos_idx = int(prim["attributes"]["POSITION"])
+            pos_acc = accs[pos_idx]
             idx_acc = accs[int(prim["indices"])]
-            total_verts += int(pos_acc["count"])
+            if pos_idx not in seen_pos_accs:
+                seen_pos_accs.add(pos_idx)
+                total_verts += int(pos_acc["count"])
             total_tris += int(idx_acc["count"]) // 3
+            if "TEXCOORD_1" in prim["attributes"]:
+                has_uv1 = True
             if "WEIGHTS_0" in prim["attributes"]:
                 w_acc = accs[int(prim["attributes"]["WEIGHTS_0"])]
                 w_bv = bvs[int(w_acc["bufferView"])]
@@ -381,5 +464,8 @@ def read_glb_summary(glb_path: Path) -> dict[str, Any]:
         "unique_joint_count": len(unique_skin_joints),
         "material_count": len(doc.get("materials") or []),
         "texture_count": len(doc.get("images") or []),
+        "blendshape_count": len(blendshape_names),
+        "blendshape_names": blendshape_names,
+        "has_uv1": has_uv1,
         "animations": anim_summaries,
     }

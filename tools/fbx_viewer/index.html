@@ -1,0 +1,1477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ProSek FBX / GLB Parity Inspector</title>
+<style>
+  :root {
+    --bg: #0c0f16;
+    --panel: rgba(16, 21, 32, 0.92);
+    --panel-border: rgba(110, 145, 205, 0.22);
+    --text: #e7eefc;
+    --muted: #8ea0bf;
+    --accent: #38d9c0;
+    --accent2: #7b8cff;
+    --ok: #42e09b;
+    --warn: #f4b740;
+    --err: #ff667d;
+    --btn: rgba(255, 255, 255, 0.06);
+    --btn-hover: rgba(56, 217, 192, 0.18);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  #viewport { position: fixed; inset: 0; }
+  #dropOverlay {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(12, 18, 30, 0.82); z-index: 40;
+    border: 3px dashed var(--accent); font-size: 20px; font-weight: 600; color: var(--accent);
+    pointer-events: none;
+  }
+  .panel {
+    position: fixed; top: 12px; bottom: 12px; width: 320px;
+    background: var(--panel); border: 1px solid var(--panel-border);
+    border-radius: 10px; backdrop-filter: blur(10px);
+    display: flex; flex-direction: column; overflow: hidden; z-index: 10;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  }
+  #leftPanel { left: 12px; }
+  #rightPanel { right: 12px; width: 340px; }
+  .panel-header {
+    padding: 10px 12px; border-bottom: 1px solid var(--panel-border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .panel-header h1, .panel-header h2 {
+    margin: 0; font-size: 13px; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase;
+  }
+  .panel-body {
+    flex: 1; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .card {
+    background: rgba(255, 255, 255, 0.03); border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .card-title {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+    color: var(--muted); display: flex; align-items: center; justify-content: space-between;
+  }
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  select, input[type="text"] {
+    width: 100%; background: rgba(0, 0, 0, 0.35); color: var(--text);
+    border: 1px solid var(--panel-border); border-radius: 6px; padding: 6px 8px;
+    font: inherit; outline: none;
+  }
+  select:focus, input[type="text"]:focus { border-color: var(--accent); }
+  button {
+    background: var(--btn); color: var(--text); border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 6px; padding: 5px 8px; font: 12px/1.2 inherit; cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover { background: var(--btn-hover); border-color: var(--accent); }
+  button.active { background: rgba(56, 217, 192, 0.25); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary { background: rgba(56, 217, 192, 0.22); border-color: var(--accent); }
+  .badge {
+    display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; background: rgba(255, 255, 255, 0.08);
+  }
+  .badge.ok { background: rgba(66, 224, 155, 0.18); color: var(--ok); border: 1px solid rgba(66, 224, 155, 0.4); }
+  .badge.warn { background: rgba(244, 183, 64, 0.18); color: var(--warn); border: 1px solid rgba(244, 183, 64, 0.4); }
+  .badge.err { background: rgba(255, 102, 125, 0.18); color: var(--err); border: 1px solid rgba(255, 102, 125, 0.4); }
+  label.toggle {
+    display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none;
+    padding: 5px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  label.toggle.highlight { border-color: rgba(56, 217, 192, 0.45); background: rgba(56, 217, 192, 0.09); }
+  input[type="range"] { width: 100%; accent-color: var(--accent); }
+  .slider-row { display: flex; flex-direction: column; gap: 2px; }
+  .slider-head { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); }
+  .slider-head b { color: var(--text); font-weight: 600; }
+  .stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+  .stat-box {
+    background: rgba(0, 0, 0, 0.25); border-radius: 6px; padding: 5px 7px;
+    border: 1px solid rgba(255, 255, 255, 0.05);
+  }
+  .stat-label { font-size: 10px; text-transform: uppercase; color: var(--muted); }
+  .stat-val { font-size: 13px; font-weight: 700; }
+  .mesh-item {
+    font-size: 11.5px; padding: 4px 6px; border-radius: 5px;
+    background: rgba(0, 0, 0, 0.22); border: 1px solid rgba(255, 255, 255, 0.05);
+    display: flex; justify-content: space-between; gap: 6px;
+  }
+  .mesh-item span { color: var(--muted); font-size: 11px; }
+  .tex-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .tex-card {
+    background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 6px; padding: 4px; display: flex; flex-direction: column; gap: 3px;
+    text-decoration: none; color: inherit;
+  }
+  .tex-card:hover { border-color: var(--accent); }
+  .tex-card img {
+    width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 4px;
+    background: repeating-conic-gradient(#1f2634 0% 25%, #161b26 0% 50%) 50% / 10px 10px;
+  }
+  .tex-name { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tex-tag { font-size: 9px; font-weight: 700; color: var(--accent); }
+  #shapeList {
+    display: flex; flex-direction: column; gap: 5px; overflow-y: auto; flex: 1; min-height: 180px;
+    padding-right: 2px;
+  }
+  .shape-row {
+    background: rgba(0, 0, 0, 0.24); border: 1px solid rgba(255, 255, 255, 0.05);
+    border-radius: 6px; padding: 5px 7px; display: flex; flex-direction: column; gap: 2px;
+  }
+  .shape-row.nonzero { border-color: rgba(56, 217, 192, 0.55); background: rgba(56, 217, 192, 0.08); }
+  .shape-top { display: flex; justify-content: space-between; font-size: 11.5px; }
+  .shape-top code { font-family: ui-monospace, Consolas, monospace; color: var(--text); }
+  .shape-top span { color: var(--accent); font-weight: 700; font-size: 11px; }
+  #statusBar {
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    background: var(--panel); border: 1px solid var(--panel-border); border-radius: 999px;
+    padding: 6px 14px; font-size: 12px; color: var(--text); z-index: 15;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4); pointer-events: none;
+  }
+  .checklist { display: flex; flex-wrap: wrap; gap: 4px; }
+  .pill { font-size: 10.5px; padding: 2px 6px; border-radius: 4px; background: rgba(255,255,255,0.06); color: var(--muted); }
+  .pill.hit { background: rgba(66, 224, 155, 0.18); color: var(--ok); }
+  .pill.miss { background: rgba(255, 102, 125, 0.16); color: var(--err); }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "/vendor/three/build/three.module.js",
+    "three/addons/": "/vendor/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="viewport"></div>
+<div id="dropOverlay">Drop .fbx or .glb file to inspect</div>
+<div id="statusBar">Loading ProSek Parity Inspector…</div>
+
+<aside id="leftPanel" class="panel">
+  <div class="panel-header">
+    <h1>ProSek FBX / GLB Viewer</h1>
+    <span id="formatBadge" class="badge">—</span>
+  </div>
+  <div class="panel-body">
+    <div class="card">
+      <div class="card-title">
+        <span>Model File</span>
+        <button id="btnReloadList" title="Refresh decoded/exports list">Refresh</button>
+      </div>
+      <select id="exportSelect"></select>
+      <div class="row">
+        <button id="btnOpenLocal" class="primary" style="flex:1">Open Local .fbx/.glb…</button>
+        <button id="btnSwapPair" title="Switch between matching .fbx and .glb" disabled>FBX ↔ GLB</button>
+      </div>
+      <input id="fileInput" type="file" accept=".fbx,.glb" hidden>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Shading &amp; Face Lightmaps</span>
+        <span id="lightmapBadge" class="badge">0 maps</span>
+      </div>
+      <div class="row" id="shadingButtons">
+        <button data-mode="sekai" class="active" style="flex:1">Sekai Toon</button>
+        <button data-mode="shadow_off" style="flex:1">Shadow-Off</button>
+        <button data-mode="standard" style="flex:1">Standard</button>
+      </div>
+      <label class="toggle highlight">
+        <input id="chkShadowOff" type="checkbox">
+        <span><b>Shadow-Off (Imports Only)</b> — flat unlit albedo</span>
+      </label>
+      <label class="toggle">
+        <input id="chkFaceSdf" type="checkbox" checked>
+        <span>Use supplied <code>faceSdf</code> (UV1) + <code>_ShadowTex</code></span>
+      </label>
+      <label class="toggle">
+        <input id="chkWireframe" type="checkbox">
+        <span>Wireframe overlay</span>
+      </label>
+      <div class="slider-row">
+        <div class="slider-head"><span>Light Azimuth (test Face SDF)</span><b id="valAzimuth">25°</b></div>
+        <input id="rngAzimuth" type="range" min="-180" max="180" value="25" step="1">
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>Light Elevation</span><b id="valElevation">18°</b></div>
+        <input id="rngElevation" type="range" min="-45" max="80" value="18" step="1">
+      </div>
+      <div class="slider-row">
+        <div class="slider-head"><span>Shadow Strength</span><b id="valShadowStr">100%</b></div>
+        <input id="rngShadowStr" type="range" min="0" max="100" value="100" step="1">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Camera &amp; Animation</span></div>
+      <div class="row">
+        <button id="btnCamFace" class="primary">Face Close-Up</button>
+        <button id="btnCamUpper">Upper Body</button>
+        <button id="btnCamFull">Full Body</button>
+      </div>
+      <div class="row">
+        <button id="btnAnimToggle" disabled>Play Clip</button>
+        <button id="btnAnimRest" disabled>Rest Pose</button>
+        <span id="animInfo" style="color:var(--muted);font-size:11px;margin-left:auto">No clip</span>
+      </div>
+      <input id="rngAnimTime" type="range" min="0" max="1" step="0.01" value="0" disabled>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Parity Summary</span><span id="uvBadge" class="badge">UV0</span></div>
+      <div class="stat-grid">
+        <div class="stat-box"><div class="stat-label">Meshes</div><div id="stMeshes" class="stat-val">—</div></div>
+        <div class="stat-box"><div class="stat-label">Vertices</div><div id="stVerts" class="stat-val">—</div></div>
+        <div class="stat-box"><div class="stat-label">Triangles</div><div id="stTris" class="stat-val">—</div></div>
+        <div class="stat-box"><div class="stat-label">Bones / Skins</div><div id="stBones" class="stat-val">—</div></div>
+      </div>
+      <div id="meshList" style="display:flex;flex-direction:column;gap:4px"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Embedded Textures &amp; Lightmaps</span><span id="texCountBadge" class="badge">0</span></div>
+      <div id="texGrid" class="tex-grid"></div>
+    </div>
+  </div>
+</aside>
+
+<aside id="rightPanel" class="panel">
+  <div class="panel-header">
+    <h2>Face Blendshapes</h2>
+    <span id="bsBadge" class="badge">0 shapes</span>
+  </div>
+  <div class="panel-body">
+    <div class="card">
+      <div class="card-title"><span>Sekai Expression Parity Check</span></div>
+      <div id="parityChecks" class="checklist"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>Quick Expression Tests</span>
+        <button id="btnResetShapes">Reset All</button>
+      </div>
+      <div class="row" id="presetButtons">
+        <button data-preset="vowel_a">Vowel A</button>
+        <button data-preset="vowel_i">Vowel I</button>
+        <button data-preset="vowel_u">Vowel U</button>
+        <button data-preset="vowel_e">Vowel E</button>
+        <button data-preset="vowel_o">Vowel O</button>
+        <button data-preset="blink">Blink</button>
+        <button data-preset="wink_l">Wink L</button>
+        <button data-preset="wink_r">Wink R</button>
+        <button data-preset="happy">Smile + Wink</button>
+        <button data-preset="sing">Sing (A+Happy)</button>
+        <button data-preset="sad">Sad</button>
+        <button data-preset="surprise">Surprise</button>
+      </div>
+    </div>
+
+    <div class="row" id="catTabs">
+      <button data-cat="all" class="active">All</button>
+      <button data-cat="mouth">Mouth</button>
+      <button data-cat="eye">Eye</button>
+      <button data-cat="eyeblow">Eyebrow</button>
+      <button data-cat="look">Look</button>
+    </div>
+    <input id="shapeSearch" type="text" placeholder="Filter blendshapes (e.g. mouth_a, wink, close)…">
+    <div id="shapeList"></div>
+  </div>
+</aside>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { unzlibSync } from 'three/addons/libs/fflate.module.js';
+
+// ---------- Lightweight Binary FBX 7400/7500 Auxiliary Extractor ----------
+// Extracts ALL embedded PNG Video clips + Material custom Sekai properties & OP lightmap links
+// directly from the .fbx ArrayBuffer without modifying Three.js FBXLoader.
+function parseFbxSekaiMeta(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const view = new DataView(buffer);
+  const magic = 'Kaydara FBX Binary  \x00\x1a\x00';
+  if (bytes.length < 27) return null;
+  for (let i = 0; i < magic.length; i++) {
+    if (bytes[i] !== magic.charCodeAt(i)) return null;
+  }
+  const version = view.getUint32(23, true);
+  const is64 = version >= 7500;
+  const headerSize = is64 ? 25 : 13;
+  const td = new TextDecoder('utf-8');
+
+  function readProps(pos, count) {
+    const out = [];
+    for (let i = 0; i < count; i++) {
+      const tc = String.fromCharCode(bytes[pos++]);
+      if (tc === 'I') { out.push(view.getInt32(pos, true)); pos += 4; }
+      else if (tc === 'L') { out.push(Number(view.getBigInt64(pos, true))); pos += 8; }
+      else if (tc === 'F') { out.push(view.getFloat32(pos, true)); pos += 4; }
+      else if (tc === 'D') { out.push(view.getFloat64(pos, true)); pos += 8; }
+      else if (tc === 'Y') { out.push(view.getInt16(pos, true)); pos += 2; }
+      else if (tc === 'C' || tc === 'B') { out.push(bytes[pos++]); }
+      else if (tc === 'S' || tc === 'R') {
+        const len = view.getUint32(pos, true); pos += 4;
+        const sl = bytes.subarray(pos, pos + len); pos += len;
+        out.push(tc === 'S' ? td.decode(sl) : sl);
+      } else if ('fdlib'.includes(tc)) {
+        const arrLen = view.getUint32(pos, true);
+        const enc = view.getUint32(pos + 4, true);
+        const compLen = view.getUint32(pos + 8, true);
+        pos += 12;
+        const sl = bytes.subarray(pos, pos + compLen);
+        pos += compLen;
+        out.push({ arrLen, enc, raw: enc === 1 ? unzlibSync(sl) : sl, tc });
+      } else {
+        throw new Error('Unsupported FBX prop type: ' + tc);
+      }
+    }
+    return { props: out, next: pos };
+  }
+
+  function parseNodes(start, limit, depth = 0) {
+    const nodes = [];
+    let pos = start;
+    while (pos + headerSize <= limit) {
+      let endOff, numProps, propLen, nameLen;
+      if (is64) {
+        endOff = Number(view.getBigUint64(pos, true));
+        numProps = Number(view.getBigUint64(pos + 8, true));
+        propLen = Number(view.getBigUint64(pos + 16, true));
+        nameLen = bytes[pos + 24];
+      } else {
+        endOff = view.getUint32(pos, true);
+        numProps = view.getUint32(pos + 4, true);
+        propLen = view.getUint32(pos + 8, true);
+        nameLen = bytes[pos + 12];
+      }
+      if (endOff === 0 && numProps === 0 && propLen === 0 && nameLen === 0) break;
+      if (endOff <= pos || endOff > limit) break;
+      const name = td.decode(bytes.subarray(pos + headerSize, pos + headerSize + nameLen));
+      const pStart = pos + headerSize + nameLen;
+      const pEnd = pStart + propLen;
+      // Only descend into sections we care about for lightmaps/materials/shapes
+      const wantProps = depth === 0 || name === 'Video' || name === 'Texture' || name === 'Material'
+        || name === 'Content' || name === 'RelativeFilename' || name === 'FileName'
+        || name === 'Properties70' || name === 'P' || name === 'C' || name === 'Deformer';
+      const wantChildren = (depth === 0 && (name === 'Objects' || name === 'Connections'))
+        || (depth === 1 && (name === 'Video' || name === 'Texture' || name === 'Material'))
+        || (depth === 2 && name === 'Properties70');
+      const props = wantProps ? readProps(pStart, numProps).props : [];
+      const children = (wantChildren && pEnd < endOff) ? parseNodes(pEnd, endOff, depth + 1) : [];
+      nodes.push({ name, props, children });
+      pos = endOff;
+    }
+    return nodes;
+  }
+
+  const top = parseNodes(27, bytes.length, 0);
+  const objects = top.find(n => n.name === 'Objects');
+  const conns = top.find(n => n.name === 'Connections');
+  if (!objects) return null;
+
+  const videosById = new Map();
+  const texturesById = new Map();
+  const materialsById = new Map();
+  const blendshapeNames = [];
+
+  for (const n of objects.children) {
+    if (n.name === 'Video') {
+      const id = n.props[0];
+      const rawName = String(n.props[1] || '').split('\x00')[0];
+      let rel = rawName + '.png';
+      let content = null;
+      for (const ch of n.children) {
+        if (ch.name === 'RelativeFilename' && ch.props[0]) rel = String(ch.props[0]);
+        else if (ch.name === 'Content' && ch.props[0] instanceof Uint8Array) content = ch.props[0];
+      }
+      if (content && content.length > 0) {
+        const blob = new Blob([content], { type: 'image/png' });
+        const url = URL.createObjectURL(blob);
+        videosById.set(id, { id, name: rawName, filename: rel, url, bytes: content.length });
+      }
+    } else if (n.name === 'Texture') {
+      const id = n.props[0];
+      const rawName = String(n.props[1] || '').split('\x00')[0];
+      let rel = '';
+      for (const ch of n.children) {
+        if (ch.name === 'RelativeFilename' && ch.props[0]) rel = String(ch.props[0]);
+      }
+      texturesById.set(id, { id, name: rawName, filename: rel, videoId: null });
+    } else if (n.name === 'Material') {
+      const id = n.props[0];
+      const rawName = String(n.props[1] || '').split('\x00')[0];
+      const meta = { id, name: rawName, props: {}, links: {} };
+      for (const ch of n.children) {
+        if (ch.name === 'Properties70') {
+          for (const p of ch.children) {
+            if (p.name === 'P' && p.props.length >= 5) {
+              const pn = String(p.props[0]);
+              if (pn.startsWith('Sekai')) {
+                meta.props[pn] = p.props.length > 5 ? p.props.slice(4) : p.props[4];
+              }
+            }
+          }
+        }
+      }
+      materialsById.set(id, meta);
+    } else if (n.name === 'Deformer' && n.props[2] === 'BlendShapeChannel') {
+      blendshapeNames.push(String(n.props[1] || '').split('\x00')[0]);
+    }
+  }
+
+  if (conns) {
+    for (const c of conns.children) {
+      if (c.name !== 'C' || c.props.length < 3) continue;
+      const kind = String(c.props[0]);
+      const childId = c.props[1];
+      const parentId = c.props[2];
+      if (kind === 'OO' && videosById.has(childId) && texturesById.has(parentId)) {
+        texturesById.get(parentId).videoId = childId;
+      } else if (kind === 'OP' && c.props.length >= 4 && texturesById.has(childId) && materialsById.has(parentId)) {
+        const rel = String(c.props[3]);
+        materialsById.get(parentId).links[rel] = childId;
+      }
+    }
+  }
+
+  const materialsByName = new Map();
+  for (const m of materialsById.values()) {
+    const resolveLink = (rel) => {
+      const tid = m.links[rel];
+      if (!tid) return null;
+      const t = texturesById.get(tid);
+      return (t && t.videoId && videosById.has(t.videoId)) ? videosById.get(t.videoId) : null;
+    };
+    m.resolved = {
+      diffuse: resolveLink('DiffuseColor'),
+      shadow: resolveLink('SekaiShadowTex'),
+      value: resolveLink('SekaiValueTex'),
+      faceShadow: resolveLink('SekaiFaceShadowTex'),
+      eyelashMask: resolveLink('SekaiEyelashMaskTex'),
+    };
+    materialsByName.set(m.name, m);
+  }
+
+  return {
+    videos: Array.from(videosById.values()),
+    materialsByName,
+    blendshapeNames,
+  };
+}
+
+// ---------- Scene Setup ----------
+const viewport = document.getElementById('viewport');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+viewport.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x141925);
+
+const camera = new THREE.PerspectiveCamera(34, window.innerWidth / window.innerHeight, 0.02, 100);
+camera.position.set(0, 1.42, 1.15);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.target.set(0, 1.38, 0);
+controls.update();
+
+const grid = new THREE.GridHelper(6, 24, 0x2c3852, 0x1e2638);
+scene.add(grid);
+
+const hemiLight = new THREE.HemisphereLight(0xdce6ff, 0x2b3040, 1.0);
+scene.add(hemiLight);
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.4);
+dirLight.position.set(1.5, 2.2, 2.5);
+scene.add(dirLight);
+
+// ---------- Viewer State ----------
+const state = {
+  root: null,
+  currentName: '',
+  currentExt: '',
+  exportsList: [],
+  mixer: null,
+  action: null,
+  animPlaying: false,
+  animClip: null,
+  shadingMode: 'sekai', // 'sekai' | 'shadow_off' | 'standard'
+  shadowOff: false,
+  useFaceSdf: true,
+  wireframe: false,
+  azimuthDeg: 25,
+  elevationDeg: 18,
+  shadowStrength: 1.0,
+  faceMeshes: [],
+  allMeshes: [],
+  headBone: null,
+  sekaiUniformSets: [],
+  materialBackups: [],
+  objectUrls: [],
+  shapeEntries: [], // [{ name, category, targets: [{mesh, idx}], value, el, valEl, sliderEl }]
+  activeCat: 'all',
+  searchText: '',
+};
+
+const statusEl = document.getElementById('statusBar');
+const setStatus = (msg) => { statusEl.textContent = msg; };
+
+function makeTexFromUrl(url, isSrgb, flipY) {
+  const tex = new THREE.TextureLoader().load(url);
+  tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.flipY = flipY;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function getLightDirection() {
+  const az = THREE.MathUtils.degToRad(state.azimuthDeg);
+  const el = THREE.MathUtils.degToRad(state.elevationDeg);
+  const cosEl = Math.cos(el);
+  return new THREE.Vector3(Math.sin(az) * cosEl, Math.sin(el), Math.cos(az) * cosEl).normalize();
+}
+
+function updateLightingUniforms() {
+  const L = getLightDirection();
+  dirLight.position.copy(L).multiplyScalar(4.0);
+
+  // Compute head-space horizontal light projection matching ProSekCharacterToon.shader
+  const headFwd = new THREE.Vector3(0, 0, 1);
+  const headRight = new THREE.Vector3(1, 0, 0);
+  if (state.headBone) {
+    state.headBone.updateWorldMatrix(true, false);
+    const rotM = new THREE.Matrix3().setFromMatrix4(state.headBone.matrixWorld);
+    // Character models face +Z in FBX/glTF after -X reflection
+    headFwd.set(0, 0, 1).applyMatrix3(rotM).setY(0);
+    if (headFwd.lengthSq() > 1e-6) headFwd.normalize(); else headFwd.set(0, 0, 1);
+    headRight.set(1, 0, 0).applyMatrix3(rotM).setY(0);
+    if (headRight.lengthSq() > 1e-6) headRight.normalize(); else headRight.set(1, 0, 0);
+  }
+  const lHoriz = new THREE.Vector3(L.x, 0, L.z);
+  if (lHoriz.lengthSq() > 1e-6) lHoriz.normalize(); else lHoriz.set(0, 0, 1);
+  const dotR = lHoriz.dot(headRight);
+  const dotF = lHoriz.dot(headFwd);
+  const headAngle = Math.max(0, Math.min(1, 1.0 - (dotF * 0.5 + 0.5)));
+
+  for (const u of state.sekaiUniformSets) {
+    u.uLightDir.value.copy(L);
+    u.uHeadDotLight.value.set(dotR, headAngle, 0.0, 1.0);
+    u.uShadowOff.value = (state.shadowOff || state.shadingMode === 'shadow_off') ? 1.0 : 0.0;
+    u.uUseFaceSdf.value = (state.useFaceSdf && u._matHasFaceSdf) ? 1.0 : 0.0;
+    u.uShadowStrength.value = state.shadowStrength;
+  }
+}
+
+function createSekaiMaterial(baseMat, sekaiInfo, hasUv1, isGlb) {
+  const mat = new THREE.MeshLambertMaterial({
+    name: baseMat.name,
+    color: baseMat.color ? baseMat.color.clone() : new THREE.Color(0xffffff),
+    map: baseMat.map || null,
+    side: THREE.DoubleSide,
+    transparent: Boolean(baseMat.transparent),
+    opacity: baseMat.opacity !== undefined ? baseMat.opacity : 1.0,
+    wireframe: state.wireframe,
+  });
+
+  const nameLower = (baseMat.name || '').toLowerCase();
+  const isEyeHl = Boolean(sekaiInfo?.isEyeHighlight) || nameLower.includes('_ehl_');
+  const isEye = Boolean(sekaiInfo?.isEye) || (!isEyeHl && nameLower.includes('_eye_'));
+  if (isEyeHl) {
+    mat.alphaTest = sekaiInfo?.alphaCutoff || 0.45;
+    mat.transparent = false;
+  } else if (sekaiInfo?.alphaMode === 'MASK') {
+    mat.alphaTest = sekaiInfo?.alphaCutoff || 0.45;
+    mat.transparent = false;
+  }
+
+  const shadowTex = sekaiInfo?.shadowTex || null;
+  const valueTex = sekaiInfo?.valueTex || null;
+  const faceShadowTex = sekaiInfo?.faceShadowTex || null;
+  const hasFaceSdf = Boolean(faceShadowTex && hasUv1);
+
+  const defSkin = new THREE.Color().fromArray(sekaiInfo?.defaultSkinColor || [0.992, 0.961, 0.922]).convertSRGBToLinear();
+  const sh1Skin = new THREE.Color().fromArray(sekaiInfo?.shadow1SkinColor || [0.953, 0.808, 0.776]).convertSRGBToLinear();
+  const sh2Skin = new THREE.Color().fromArray(sekaiInfo?.shadow2SkinColor || [0.894, 0.678, 0.659]).convertSRGBToLinear();
+  const dummyTex = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+  dummyTex.needsUpdate = true;
+
+  const uniforms = {
+    uLightDir: { value: getLightDirection() },
+    uHeadDotLight: { value: new THREE.Vector4(0.3, 0.15, 0, 1) },
+    uShadowOff: { value: (state.shadowOff || state.shadingMode === 'shadow_off') ? 1.0 : 0.0 },
+    uUseFaceSdf: { value: (state.useFaceSdf && hasFaceSdf) ? 1.0 : 0.0 },
+    uShadowStrength: { value: state.shadowStrength },
+    uIsEye: { value: isEye ? 1.0 : 0.0 },
+    uIsEyeHighlight: { value: isEyeHl ? 1.0 : 0.0 },
+    uHasShadowTex: { value: shadowTex ? 1.0 : 0.0 },
+    uHasValueTex: { value: valueTex ? 1.0 : 0.0 },
+    uShadowTex: { value: shadowTex || dummyTex },
+    uValueTex: { value: valueTex || dummyTex },
+    uFaceShadowTex: { value: faceShadowTex || dummyTex },
+    uDefaultSkinColor: { value: defSkin },
+    uShadow1SkinColor: { value: sh1Skin },
+    uShadow2SkinColor: { value: sh2Skin },
+    uShadowTint: { value: new THREE.Color(0.92, 0.88, 0.95).convertSRGBToLinear() },
+    _matHasFaceSdf: hasFaceSdf,
+  };
+  state.sekaiUniformSets.push(uniforms);
+
+  if (hasUv1) {
+    mat.defines = Object.assign({}, mat.defines, { USE_SEKAI_UV1: 1 });
+  }
+  mat.customProgramCacheKey = () => `sekai_toon_uv1_${hasUv1 ? 1 : 0}_glb_${isGlb ? 1 : 0}`;
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `
+#include <common>
+varying vec2 vSekaiUv0;
+varying vec3 vSekaiWorldNormal;
+#ifdef USE_SEKAI_UV1
+  #ifndef USE_UV1
+    attribute vec2 uv1;
+  #endif
+  varying vec2 vSekaiUv1;
+#endif
+`)
+      .replace('#include <begin_vertex>', `
+#include <begin_vertex>
+vSekaiUv0 = uv;
+#ifdef USE_SEKAI_UV1
+  vSekaiUv1 = uv1;
+#endif
+vSekaiWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+`);
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `
+#include <common>
+varying vec2 vSekaiUv0;
+varying vec3 vSekaiWorldNormal;
+#ifdef USE_SEKAI_UV1
+  varying vec2 vSekaiUv1;
+#endif
+uniform vec3 uLightDir;
+uniform vec4 uHeadDotLight;
+uniform float uShadowOff;
+uniform float uUseFaceSdf;
+uniform float uShadowStrength;
+uniform float uIsEye;
+uniform float uIsEyeHighlight;
+uniform float uHasShadowTex;
+uniform float uHasValueTex;
+uniform sampler2D uShadowTex;
+uniform sampler2D uValueTex;
+uniform sampler2D uFaceShadowTex;
+uniform vec3 uDefaultSkinColor;
+uniform vec3 uShadow1SkinColor;
+uniform vec3 uShadow2SkinColor;
+uniform vec3 uShadowTint;
+`)
+      .replace('#include <opaque_fragment>', `
+vec4 valRaw = uHasValueTex > 0.5 ? texture2D(uValueTex, vSekaiUv0) : vec4(0.0, 0.0, 0.5, 0.0);
+if (uIsEye > 0.5 || uIsEyeHighlight > 0.5) {
+  outgoingLight = diffuseColor.rgb;
+} else if (uShadowOff > 0.5) {
+  if (uHasValueTex > 0.5 && valRaw.r >= 0.5) {
+    float s = pow(clamp(diffuseColor.r, 0.0, 1.0), 1.0 / 2.2);
+    vec3 hiSkin = mix(uShadow1SkinColor, uDefaultSkinColor, clamp(s * 2.0 - 1.0, 0.0, 1.0));
+    outgoingLight = mix(uShadow2SkinColor, hiSkin, clamp(s * 2.0, 0.0, 1.0));
+  } else {
+    outgoingLight = diffuseColor.rgb;
+  }
+} else {
+  float shadowBias = valRaw.b * 2.0 - 1.0;
+  float halfLambert = dot(normalize(uLightDir), normalize(vSekaiWorldNormal)) * 0.5 + 0.5;
+  float litVal = clamp(halfLambert + shadowBias, 0.0, 1.0);
+  float shadowFactor = 1.0 - smoothstep(0.45, 0.55, litVal);
+
+  #ifdef USE_SEKAI_UV1
+  if (uUseFaceSdf > 0.5) {
+    vec2 uvSdf = vec2(fract(vSekaiUv1.x), vSekaiUv1.y);
+    float sdfR = texture2D(uFaceShadowTex, uvSdf).r;
+    float sdfFlip = texture2D(uFaceShadowTex, vec2(1.0 - uvSdf.x, uvSdf.y)).r;
+    float sdf = (uHeadDotLight.x <= 0.0) ? sdfFlip : sdfR;
+    float headAngle = uHeadDotLight.y;
+    float hi = max(sdf, mix(sdf, 1.0, 0.08));
+    float faceShadow = smoothstep(sdf, max(sdf + 0.001, hi), headAngle);
+    shadowFactor = max(shadowFactor, faceShadow);
+  }
+  #endif
+
+  shadowFactor *= uShadowStrength;
+  vec3 rawShadow = uHasShadowTex > 0.5
+    ? texture2D(uShadowTex, vSekaiUv0).rgb
+    : (diffuseColor.rgb * vec3(0.72, 0.68, 0.78));
+
+  if (uHasValueTex > 0.5 && valRaw.r >= 0.5) {
+    float mG = pow(clamp(diffuseColor.r, 0.0, 1.0), 1.0 / 2.2);
+    float sG = pow(clamp(rawShadow.r, 0.0, 1.0), 1.0 / 2.2);
+    float s = mix(mG, sG, shadowFactor);
+    vec3 c1 = uShadow1SkinColor * uShadowTint;
+    vec3 c2 = uShadow2SkinColor * uShadowTint;
+    vec3 hiSkin = mix(c1, uDefaultSkinColor, clamp(s * 2.0 - 1.0, 0.0, 1.0));
+    outgoingLight = mix(c2, hiSkin, clamp(s * 2.0, 0.0, 1.0));
+  } else {
+    outgoingLight = mix(diffuseColor.rgb, rawShadow * uShadowTint, shadowFactor);
+  }
+}
+#include <opaque_fragment>
+`);
+  };
+  return mat;
+}
+
+function applyShadingMode() {
+  for (const entry of state.materialBackups) {
+    if (state.shadingMode === 'standard' && !state.shadowOff) {
+      entry.mesh.material = entry.standardMaterials.length === 1 ? entry.standardMaterials[0] : entry.standardMaterials;
+      entry.standardMaterials.forEach(m => { m.wireframe = state.wireframe; m.side = THREE.DoubleSide; });
+    } else {
+      entry.mesh.material = entry.sekaiMaterials.length === 1 ? entry.sekaiMaterials[0] : entry.sekaiMaterials;
+      entry.sekaiMaterials.forEach(m => { m.wireframe = state.wireframe; });
+    }
+  }
+  updateLightingUniforms();
+
+  document.querySelectorAll('#shadingButtons button').forEach(btn => {
+    const mode = btn.dataset.mode;
+    const active = state.shadowOff ? (mode === 'shadow_off') : (mode === state.shadingMode);
+    btn.classList.toggle('active', active);
+  });
+}
+
+function clearCurrentModel() {
+  if (state.root) {
+    scene.remove(state.root);
+    state.root.traverse(obj => {
+      if (obj.geometry) obj.geometry.dispose();
+    });
+    state.root = null;
+  }
+  for (const u of state.objectUrls) URL.revokeObjectURL(u);
+  state.objectUrls = [];
+  state.sekaiUniformSets = [];
+  state.materialBackups = [];
+  state.faceMeshes = [];
+  state.allMeshes = [];
+  state.headBone = null;
+  state.mixer = null;
+  state.action = null;
+  state.animClip = null;
+  state.animPlaying = false;
+  state.shapeEntries = [];
+}
+
+function restoreRestPose() {
+  if (state.mixer) {
+    state.mixer.stopAllAction();
+  }
+  state.animPlaying = false;
+  if (state.root) {
+    state.root.traverse(obj => {
+      if (obj.isSkinnedMesh && obj.skeleton) {
+        obj.skeleton.pose();
+      }
+    });
+    state.root.updateMatrixWorld(true);
+  }
+  const btn = document.getElementById('btnAnimToggle');
+  if (btn) btn.textContent = 'Play Clip';
+  const rng = document.getElementById('rngAnimTime');
+  if (rng) rng.value = '0';
+}
+
+function frameCamera(preset) {
+  if (!state.root) return;
+  state.root.updateMatrixWorld(true);
+  const fullBox = new THREE.Box3().setFromObject(state.root);
+  if (fullBox.isEmpty()) return;
+  const size = fullBox.getSize(new THREE.Vector3());
+  const center = fullBox.getCenter(new THREE.Vector3());
+
+  // Determine character front direction from Head bone (defaults to +Z at rest)
+  const frontDir = new THREE.Vector3(0, 0, 1);
+  if (state.headBone) {
+    const rotM = new THREE.Matrix3().setFromMatrix4(state.headBone.matrixWorld);
+    frontDir.set(0, 0, 1).applyMatrix3(rotM).setY(0);
+    if (frontDir.lengthSq() > 1e-6) frontDir.normalize(); else frontDir.set(0, 0, 1);
+  }
+
+  if (preset === 'face') {
+    let targetBox = null;
+    if (state.faceMeshes.length > 0) {
+      targetBox = new THREE.Box3();
+      state.faceMeshes.forEach(m => targetBox.expandByObject(m));
+    }
+    if (targetBox && !targetBox.isEmpty()) {
+      const fc = targetBox.getCenter(new THREE.Vector3());
+      const fs = targetBox.getSize(new THREE.Vector3());
+      const dist = Math.max(fs.y, fs.x, 0.18) * 2.45;
+      controls.target.copy(fc);
+      camera.position.copy(fc).addScaledVector(frontDir, dist);
+      camera.position.y += fs.y * 0.04;
+      controls.update();
+      return;
+    }
+    const y = fullBox.min.y + size.y * 0.87;
+    controls.target.set(center.x, y, center.z);
+    camera.position.set(center.x, y + 0.02, center.z).addScaledVector(frontDir, size.y * 0.36);
+    controls.update();
+    return;
+  }
+
+  if (preset === 'upper') {
+    const y = fullBox.min.y + size.y * 0.72;
+    controls.target.set(center.x, y, center.z);
+    camera.position.set(center.x, y + size.y * 0.04, center.z).addScaledVector(frontDir, size.y * 0.72);
+    controls.update();
+    return;
+  }
+
+  // Full body
+  const maxDim = Math.max(size.x, size.y, size.z, 0.5);
+  controls.target.copy(center);
+  camera.position.copy(center).addScaledVector(frontDir, maxDim * 1.95);
+  camera.position.y += size.y * 0.06;
+  controls.update();
+}
+
+function classifyShape(name) {
+  const n = name.toLowerCase();
+  if (n.includes('mouth')) return 'mouth';
+  if (n.includes('eyeblow') || n.includes('eyebrow') || n.includes('brow')) return 'eyeblow';
+  if (n.includes('eye') || n.includes('wink') || n.includes('blink')) return 'eye';
+  if (n.includes('look')) return 'look';
+  return 'other';
+}
+
+function setShapeWeight(entry, value) {
+  const v = Math.max(0, Math.min(1, value));
+  entry.value = v;
+  for (const t of entry.targets) {
+    t.mesh.morphTargetInfluences[t.idx] = v;
+  }
+  if (entry.sliderEl) entry.sliderEl.value = String(Math.round(v * 100));
+  if (entry.valEl) entry.valEl.textContent = `${Math.round(v * 100)}%`;
+  if (entry.el) entry.el.classList.toggle('nonzero', v > 0.001);
+}
+
+function resetAllShapes() {
+  for (const entry of state.shapeEntries) setShapeWeight(entry, 0);
+}
+
+function applyPreset(presetId) {
+  resetAllShapes();
+  const findAndSet = (patterns, weight = 1.0) => {
+    for (const pat of patterns) {
+      const hit = state.shapeEntries.find(e => e.name.toLowerCase().endsWith(pat) || e.name.toLowerCase() === pat);
+      if (hit) { setShapeWeight(hit, weight); return; }
+    }
+  };
+  const map = {
+    vowel_a: () => findAndSet(['mouth_a', '.mouth_a']),
+    vowel_i: () => findAndSet(['mouth_i', '.mouth_i']),
+    vowel_u: () => findAndSet(['mouth_u', '.mouth_u']),
+    vowel_e: () => findAndSet(['mouth_e', '.mouth_e']),
+    vowel_o: () => findAndSet(['mouth_o', '.mouth_o']),
+    blink: () => findAndSet(['eye_close', '.eye_close']),
+    wink_l: () => findAndSet(['eye_wink_l', '.eye_wink_l']),
+    wink_r: () => findAndSet(['eye_wink_r', '.eye_wink_r']),
+    happy: () => { findAndSet(['eye_wink_l']); findAndSet(['mouth_happy', 'mouth_niko']); findAndSet(['eyeblow_happy', 'eyeblow_smile'], 0.7); },
+    sing: () => { findAndSet(['mouth_a']); findAndSet(['eye_happy'], 0.85); findAndSet(['eyeblow_happy'], 0.6); },
+    sad: () => { findAndSet(['eye_sad']); findAndSet(['mouth_sad']); findAndSet(['eyeblow_sad', 'eyeblow_komari']); },
+    surprise: () => { findAndSet(['eye_bikkuri']); findAndSet(['mouth_odoroki', 'mouth_o']); findAndSet(['eyeblow_up']); },
+  };
+  if (map[presetId]) map[presetId]();
+  frameCamera('face');
+}
+
+function renderShapeList() {
+  const container = document.getElementById('shapeList');
+  container.innerHTML = '';
+  const q = state.searchText.trim().toLowerCase();
+  for (const entry of state.shapeEntries) {
+    if (state.activeCat !== 'all' && entry.category !== state.activeCat) continue;
+    if (q && !entry.name.toLowerCase().includes(q)) continue;
+
+    const row = document.createElement('div');
+    row.className = 'shape-row' + (entry.value > 0.001 ? ' nonzero' : '');
+    const top = document.createElement('div');
+    top.className = 'shape-top';
+    const code = document.createElement('code');
+    code.textContent = entry.name;
+    const valSpan = document.createElement('span');
+    valSpan.textContent = `${Math.round(entry.value * 100)}%`;
+    top.append(code, valSpan);
+
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '100';
+    slider.step = '1';
+    slider.value = String(Math.round(entry.value * 100));
+    slider.addEventListener('input', () => setShapeWeight(entry, Number(slider.value) / 100));
+
+    entry.el = row;
+    entry.valEl = valSpan;
+    entry.sliderEl = slider;
+    row.append(top, slider);
+    container.appendChild(row);
+  }
+  if (state.shapeEntries.length === 0) {
+    container.innerHTML = '<div style="color:var(--err);padding:8px">No blendshapes found in this file!</div>';
+  }
+}
+
+function updateParityBadges(hasUv1, lightmapCount) {
+  const namesLower = new Set(state.shapeEntries.map(e => e.name.toLowerCase()));
+  const hasAny = (suffix) => Array.from(namesLower).some(n => n.endsWith(suffix));
+  const checks = [
+    ['59 Shapes', state.shapeEntries.length >= 59],
+    ['Vowel A', hasAny('mouth_a')],
+    ['Vowel I', hasAny('mouth_i')],
+    ['Vowel U', hasAny('mouth_u')],
+    ['Vowel E', hasAny('mouth_e')],
+    ['Vowel O', hasAny('mouth_o')],
+    ['Blink', hasAny('eye_close')],
+    ['Wink L', hasAny('eye_wink_l')],
+    ['Wink R', hasAny('eye_wink_r')],
+    ['UV1 SDF', hasUv1],
+    ['Face Lightmaps', lightmapCount > 0],
+  ];
+  const el = document.getElementById('parityChecks');
+  el.innerHTML = '';
+  for (const [label, ok] of checks) {
+    const span = document.createElement('span');
+    span.className = 'pill ' + (ok ? 'hit' : 'miss');
+    span.textContent = (ok ? '✓ ' : '✗ ') + label;
+    el.appendChild(span);
+  }
+
+  const bsBadge = document.getElementById('bsBadge');
+  bsBadge.textContent = `${state.shapeEntries.length} shapes`;
+  bsBadge.className = 'badge ' + (state.shapeEntries.length >= 59 ? 'ok' : (state.shapeEntries.length > 0 ? 'warn' : 'err'));
+
+  const lmBadge = document.getElementById('lightmapBadge');
+  lmBadge.textContent = `${lightmapCount} lightmaps`;
+  lmBadge.className = 'badge ' + (lightmapCount > 0 ? 'ok' : 'warn');
+
+  const uvBadge = document.getElementById('uvBadge');
+  uvBadge.textContent = hasUv1 ? 'UV0 + UV1' : 'UV0 only';
+  uvBadge.className = 'badge ' + (hasUv1 ? 'ok' : 'warn');
+}
+
+function populateTextureGallery(texCards) {
+  const gridEl = document.getElementById('texGrid');
+  gridEl.innerHTML = '';
+  document.getElementById('texCountBadge').textContent = String(texCards.length);
+  for (const item of texCards) {
+    const a = document.createElement('a');
+    a.className = 'tex-card';
+    a.href = item.url;
+    a.download = item.filename || (item.name + '.png');
+    a.title = `${item.name} (${item.tag}) — click to download PNG`;
+    const img = document.createElement('img');
+    img.src = item.url;
+    const tag = document.createElement('div');
+    tag.className = 'tex-tag';
+    tag.textContent = item.tag;
+    const nm = document.createElement('div');
+    nm.className = 'tex-name';
+    nm.textContent = item.name;
+    a.append(img, tag, nm);
+    gridEl.appendChild(a);
+  }
+}
+
+async function loadModelBuffer(arrayBuffer, filename) {
+  clearCurrentModel();
+  const ext = filename.toLowerCase().endsWith('.glb') ? 'glb' : 'fbx';
+  state.currentName = filename;
+  state.currentExt = ext;
+  document.getElementById('formatBadge').textContent = ext.toUpperCase();
+  setStatus(`Parsing ${filename} (${(arrayBuffer.byteLength / 1048576).toFixed(2)} MB)…`);
+
+  let loadedRoot = null;
+  let animations = [];
+  let fbxMeta = null;
+  let glbTextures = [];
+  const texCards = [];
+  const seenCardNames = new Set();
+
+  if (ext === 'fbx') {
+    fbxMeta = parseFbxSekaiMeta(arrayBuffer);
+    const loader = new FBXLoader();
+    loadedRoot = loader.parse(arrayBuffer, '');
+    animations = loadedRoot.animations || [];
+    if (fbxMeta) {
+      for (const v of fbxMeta.videos) {
+        state.objectUrls.push(v.url);
+        const ln = v.name.toLowerCase();
+        const tag = ln.includes('facesdf') ? 'FACE SDF'
+          : ln.endsWith('_s') ? 'SHADOW'
+          : ln.endsWith('_h') ? 'VALUE'
+          : ln.includes('_ehl_') ? 'EYE HL'
+          : ln.includes('_eye_') ? 'EYE'
+          : 'ALBEDO';
+        if (!seenCardNames.has(v.name)) {
+          seenCardNames.add(v.name);
+          texCards.push({ name: v.name, filename: v.filename, url: v.url, tag });
+        }
+      }
+    }
+  } else {
+    const loader = new GLTFLoader();
+    const gltf = await new Promise((resolve, reject) => loader.parse(arrayBuffer, '', resolve, reject));
+    loadedRoot = gltf.scene;
+    animations = gltf.animations || [];
+    const gltfJson = gltf.parser?.json;
+    if (gltfJson?.textures) {
+      for (let i = 0; i < gltfJson.textures.length; i++) {
+        const tex = await gltf.parser.getDependency('texture', i);
+        glbTextures[i] = tex;
+        const img = tex.image;
+        const tname = gltfJson.textures[i].name || `tex_${i}`;
+        if (img && !seenCardNames.has(tname)) {
+          seenCardNames.add(tname);
+          const c = document.createElement('canvas');
+          c.width = img.width || 128;
+          c.height = img.height || 128;
+          c.getContext('2d').drawImage(img, 0, 0);
+          const url = c.toDataURL('image/png');
+          const ln = tname.toLowerCase();
+          const tag = ln.includes('facesdf') ? 'FACE SDF'
+            : ln.endsWith('_s') ? 'SHADOW'
+            : ln.endsWith('_h') ? 'VALUE'
+            : ln.includes('_ehl_') ? 'EYE HL'
+            : ln.includes('_eye_') ? 'EYE'
+            : 'ALBEDO';
+          texCards.push({ name: tname, filename: tname + '.png', url, tag });
+        }
+      }
+    }
+  }
+
+  state.root = loadedRoot;
+  scene.add(loadedRoot);
+
+  // Build fallback filename lookup for lightmaps (even on externally re-exported FBX!)
+  const videoByLower = new Map();
+  if (fbxMeta) {
+    for (const v of fbxMeta.videos) {
+      videoByLower.set(v.name.toLowerCase(), v);
+    }
+  }
+  const fbxTexCache = new Map();
+  function getFbxVideoTex(video, isSrgb) {
+    if (!video) return null;
+    const key = video.id + '_' + (isSrgb ? 's' : 'l');
+    if (fbxTexCache.has(key)) return fbxTexCache.get(key);
+    const t = makeTexFromUrl(video.url, isSrgb, true);
+    fbxTexCache.set(key, t);
+    return t;
+  }
+
+  let totalVerts = 0;
+  let totalTris = 0;
+  let boneCount = 0;
+  let skinCount = 0;
+  let hasAnyUv1 = false;
+  let lightmapCount = 0;
+  const seenLightmapKeys = new Set();
+  const shapeMap = new Map(); // shapeName -> entry
+  const meshItems = [];
+  let modelDefaultShadowOff = false;
+
+  loadedRoot.traverse(obj => {
+    if (obj.isBone) {
+      boneCount++;
+      if (!state.headBone && obj.name.toLowerCase() === 'head') {
+        state.headBone = obj;
+      }
+    }
+    if (!obj.isMesh) return;
+
+    state.allMeshes.push(obj);
+    if (obj.isSkinnedMesh) skinCount++;
+    const geo = obj.geometry;
+    const posAttr = geo.attributes.position;
+    const vCount = posAttr ? posAttr.count : 0;
+    const tCount = geo.index ? (geo.index.count / 3) : (vCount / 3);
+    totalVerts += vCount;
+    totalTris += Math.floor(tCount);
+
+    const hasUv1 = Boolean(geo.attributes.uv1);
+    if (hasUv1) hasAnyUv1 = true;
+
+    const origMats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    const sekaiMats = [];
+    for (const bm of origMats) {
+      let sekaiInfo = null;
+      if (ext === 'fbx' && fbxMeta) {
+        const mm = fbxMeta.materialsByName.get(bm.name);
+        if (mm) {
+          const shadowVid = mm.resolved.shadow || null;
+          const valueVid = mm.resolved.value || null;
+          const sdfVid = mm.resolved.faceShadow || null;
+          if (shadowVid) seenLightmapKeys.add(shadowVid.name);
+          if (valueVid) seenLightmapKeys.add(valueVid.name);
+          if (sdfVid) seenLightmapKeys.add(sdfVid.name);
+          if (mm.props.SekaiShadowOff) modelDefaultShadowOff = true;
+          sekaiInfo = {
+            shadowTex: getFbxVideoTex(shadowVid, true),
+            valueTex: getFbxVideoTex(valueVid, false),
+            faceShadowTex: getFbxVideoTex(sdfVid, false),
+            isEye: Boolean(mm.props.SekaiIsEye),
+            isEyeHighlight: Boolean(mm.props.SekaiIsEyeHighlight),
+            alphaMode: mm.props.SekaiAlphaMode || 'OPAQUE',
+            alphaCutoff: Number(mm.props.SekaiAlphaCutoff || 0.45),
+            defaultSkinColor: Array.isArray(mm.props.SekaiDefaultSkinColor) ? mm.props.SekaiDefaultSkinColor : null,
+            shadow1SkinColor: Array.isArray(mm.props.SekaiShadow1SkinColor) ? mm.props.SekaiShadow1SkinColor : null,
+            shadow2SkinColor: Array.isArray(mm.props.SekaiShadow2SkinColor) ? mm.props.SekaiShadow2SkinColor : null,
+          };
+        } else {
+          // Fallback: infer lightmaps by naming convention for externally re-exported FBX
+          const sdfVid = videoByLower.get('facesdf');
+          if (sdfVid && hasUv1) seenLightmapKeys.add(sdfVid.name);
+          sekaiInfo = {
+            faceShadowTex: hasUv1 ? getFbxVideoTex(sdfVid, false) : null,
+          };
+        }
+      } else if (ext === 'glb' && bm.userData?.sekaiMaps) {
+        const sm = bm.userData.sekaiMaps;
+        const getGlbTex = (idx, isSrgb) => {
+          if (idx === undefined || idx === null || !glbTextures[idx]) return null;
+          const t = glbTextures[idx].clone();
+          t.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+          t.needsUpdate = true;
+          seenLightmapKeys.add('glb_' + idx);
+          return t;
+        };
+        if (bm.userData.shadowOff) modelDefaultShadowOff = true;
+        sekaiInfo = {
+          shadowTex: getGlbTex(sm.shadowTex, true),
+          valueTex: getGlbTex(sm.valueTex, false),
+          faceShadowTex: getGlbTex(sm.faceShadowTex, false),
+          isEye: Boolean(bm.userData.isEye),
+          isEyeHighlight: Boolean(bm.userData.isEyeHighlight),
+          alphaMode: bm.alphaTest > 0 ? 'MASK' : 'OPAQUE',
+          alphaCutoff: bm.alphaTest || 0.45,
+          defaultSkinColor: bm.userData.skinColors?.default || null,
+          shadow1SkinColor: bm.userData.skinColors?.shadow1 || null,
+          shadow2SkinColor: bm.userData.skinColors?.shadow2 || null,
+        };
+      }
+      sekaiMats.push(createSekaiMaterial(bm, sekaiInfo, hasUv1, ext === 'glb'));
+    }
+
+    state.materialBackups.push({ mesh: obj, standardMaterials: origMats, sekaiMaterials: sekaiMats });
+
+    // Collect morph targets (blendshapes)
+    let meshShapeCount = 0;
+    if (obj.morphTargetDictionary && obj.morphTargetInfluences) {
+      const pairs = Object.entries(obj.morphTargetDictionary).sort((a, b) => a[1] - b[1]);
+      meshShapeCount = pairs.length;
+      if (meshShapeCount > 0) state.faceMeshes.push(obj);
+      for (const [sname, idx] of pairs) {
+        let entry = shapeMap.get(sname);
+        if (!entry) {
+          entry = { name: sname, category: classifyShape(sname), targets: [], value: 0 };
+          shapeMap.set(sname, entry);
+          state.shapeEntries.push(entry);
+        }
+        entry.targets.push({ mesh: obj, idx });
+      }
+    }
+    if (obj.name.toLowerCase().includes('face') && !state.faceMeshes.includes(obj)) {
+      state.faceMeshes.push(obj);
+    }
+
+    meshItems.push({
+      name: obj.name || 'Mesh',
+      verts: vCount,
+      mats: origMats.length,
+      uv1: hasUv1,
+      shapes: meshShapeCount,
+    });
+  });
+
+  lightmapCount = seenLightmapKeys.size;
+  if (modelDefaultShadowOff) {
+    state.shadowOff = true;
+    document.getElementById('chkShadowOff').checked = true;
+  }
+  applyShadingMode();
+
+  // Animation setup (starts in clean Rest Pose so blendshape inspection stays centered)
+  const btnAnimToggle = document.getElementById('btnAnimToggle');
+  const btnAnimRest = document.getElementById('btnAnimRest');
+  const rngAnim = document.getElementById('rngAnimTime');
+  const animInfo = document.getElementById('animInfo');
+  if (animations.length > 0 && animations[0].duration > 0) {
+    state.animClip = animations[0];
+    state.mixer = new THREE.AnimationMixer(loadedRoot);
+    state.action = state.mixer.clipAction(state.animClip);
+    state.animPlaying = false;
+    btnAnimToggle.disabled = false;
+    btnAnimToggle.textContent = 'Play Clip';
+    btnAnimRest.disabled = false;
+    rngAnim.disabled = false;
+    rngAnim.max = String(state.animClip.duration);
+    rngAnim.value = '0';
+    animInfo.textContent = `${state.animClip.name} (${state.animClip.duration.toFixed(1)}s)`;
+  } else {
+    btnAnimToggle.disabled = true;
+    btnAnimRest.disabled = true;
+    rngAnim.disabled = true;
+    animInfo.textContent = 'No clip';
+  }
+
+  // Update stats UI
+  document.getElementById('stMeshes').textContent = String(state.allMeshes.length);
+  document.getElementById('stVerts').textContent = totalVerts.toLocaleString();
+  document.getElementById('stTris').textContent = totalTris.toLocaleString();
+  document.getElementById('stBones').textContent = `${boneCount} / ${skinCount}`;
+
+  const meshListEl = document.getElementById('meshList');
+  meshListEl.innerHTML = '';
+  for (const mi of meshItems) {
+    const div = document.createElement('div');
+    div.className = 'mesh-item';
+    div.innerHTML = `<b>${mi.name}</b><span>${mi.mats} mat · ${mi.uv1 ? 'UV0+1' : 'UV0'} · ${mi.shapes} BS</span>`;
+    meshListEl.appendChild(div);
+  }
+
+  populateTextureGallery(texCards);
+  updateParityBadges(hasAnyUv1, lightmapCount);
+  renderShapeList();
+  updateSwapButton();
+  frameCamera(state.shapeEntries.length > 0 ? 'upper' : 'full');
+
+  setStatus(`Loaded ${filename} — ${state.allMeshes.length} meshes, ${state.shapeEntries.length} blendshapes, ${lightmapCount} lightmaps`);
+}
+
+function updateSwapButton() {
+  const btn = document.getElementById('btnSwapPair');
+  if (!state.currentName) { btn.disabled = true; return; }
+  const stem = state.currentName.replace(/\.(fbx|glb)$/i, '');
+  const other = stem + (state.currentExt === 'fbx' ? '.glb' : '.fbx');
+  const hasOther = state.exportsList.some(e => e.name.toLowerCase() === other.toLowerCase());
+  btn.disabled = !hasOther;
+  btn.dataset.target = hasOther ? other : '';
+}
+
+async function loadExportByName(name) {
+  setStatus(`Fetching /exports/${name}…`);
+  const resp = await fetch('/exports/' + encodeURIComponent(name));
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} loading ${name}`);
+  const buf = await resp.arrayBuffer();
+  await loadModelBuffer(buf, name);
+}
+
+async function refreshExportsList(autoLoadFile = null) {
+  const sel = document.getElementById('exportSelect');
+  try {
+    const resp = await fetch('/api/exports');
+    const data = await resp.json();
+    state.exportsList = data.exports || [];
+    sel.innerHTML = '';
+    for (const item of state.exportsList) {
+      const opt = document.createElement('option');
+      opt.value = item.name;
+      opt.textContent = `${item.name} (${(item.bytes / 1048576).toFixed(2)} MB)`;
+      sel.appendChild(opt);
+    }
+    if (state.exportsList.length === 0) {
+      const opt = document.createElement('option');
+      opt.textContent = '(No files in decoded/exports — drag & drop a file)';
+      sel.appendChild(opt);
+      setStatus('Drag and drop any .fbx or .glb file to inspect');
+      return;
+    }
+    const target = autoLoadFile && state.exportsList.some(e => e.name === autoLoadFile)
+      ? autoLoadFile
+      : state.exportsList[0].name;
+    sel.value = target;
+    await loadExportByName(target);
+  } catch (err) {
+    setStatus('Error: ' + err.message);
+  }
+}
+
+// ---------- Wire Controls ----------
+document.getElementById('exportSelect').addEventListener('change', (e) => {
+  if (e.target.value) loadExportByName(e.target.value).catch(err => setStatus('Load error: ' + err.message));
+});
+document.getElementById('btnReloadList').addEventListener('click', () => refreshExportsList(state.currentName));
+document.getElementById('btnSwapPair').addEventListener('click', (e) => {
+  const target = e.currentTarget.dataset.target;
+  if (target) {
+    document.getElementById('exportSelect').value = target;
+    loadExportByName(target).catch(err => setStatus('Load error: ' + err.message));
+  }
+});
+
+const fileInput = document.getElementById('fileInput');
+document.getElementById('btnOpenLocal').addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', async () => {
+  const f = fileInput.files?.[0];
+  if (f) await loadModelBuffer(await f.arrayBuffer(), f.name);
+});
+
+const dropOverlay = document.getElementById('dropOverlay');
+window.addEventListener('dragover', (e) => { e.preventDefault(); dropOverlay.style.display = 'flex'; });
+window.addEventListener('dragleave', (e) => { if (e.relatedTarget === null) dropOverlay.style.display = 'none'; });
+window.addEventListener('drop', async (e) => {
+  e.preventDefault();
+  dropOverlay.style.display = 'none';
+  const f = e.dataTransfer?.files?.[0];
+  if (f) await loadModelBuffer(await f.arrayBuffer(), f.name);
+});
+
+document.querySelectorAll('#shadingButtons button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.mode;
+    state.shadingMode = mode;
+    state.shadowOff = (mode === 'shadow_off');
+    document.getElementById('chkShadowOff').checked = state.shadowOff;
+    applyShadingMode();
+  });
+});
+
+document.getElementById('chkShadowOff').addEventListener('change', (e) => {
+  state.shadowOff = e.target.checked;
+  if (!state.shadowOff && state.shadingMode === 'shadow_off') state.shadingMode = 'sekai';
+  applyShadingMode();
+});
+document.getElementById('chkFaceSdf').addEventListener('change', (e) => {
+  state.useFaceSdf = e.target.checked;
+  updateLightingUniforms();
+});
+document.getElementById('chkWireframe').addEventListener('change', (e) => {
+  state.wireframe = e.target.checked;
+  applyShadingMode();
+});
+
+document.getElementById('rngAzimuth').addEventListener('input', (e) => {
+  state.azimuthDeg = Number(e.target.value);
+  document.getElementById('valAzimuth').textContent = `${state.azimuthDeg}°`;
+  updateLightingUniforms();
+});
+document.getElementById('rngElevation').addEventListener('input', (e) => {
+  state.elevationDeg = Number(e.target.value);
+  document.getElementById('valElevation').textContent = `${state.elevationDeg}°`;
+  updateLightingUniforms();
+});
+document.getElementById('rngShadowStr').addEventListener('input', (e) => {
+  state.shadowStrength = Number(e.target.value) / 100;
+  document.getElementById('valShadowStr').textContent = `${e.target.value}%`;
+  updateLightingUniforms();
+});
+
+document.getElementById('btnCamFace').addEventListener('click', () => frameCamera('face'));
+document.getElementById('btnCamUpper').addEventListener('click', () => frameCamera('upper'));
+document.getElementById('btnCamFull').addEventListener('click', () => frameCamera('full'));
+
+document.getElementById('btnAnimToggle').addEventListener('click', () => {
+  if (!state.action) return;
+  if (!state.action.isRunning()) state.action.play();
+  state.animPlaying = !state.animPlaying;
+  state.action.paused = !state.animPlaying;
+  document.getElementById('btnAnimToggle').textContent = state.animPlaying ? 'Pause' : 'Play Clip';
+});
+document.getElementById('btnAnimRest').addEventListener('click', () => {
+  restoreRestPose();
+});
+document.getElementById('rngAnimTime').addEventListener('input', (e) => {
+  if (!state.mixer || !state.action) return;
+  if (!state.action.isRunning()) state.action.play();
+  state.animPlaying = false;
+  state.action.paused = true;
+  state.mixer.setTime(Number(e.target.value));
+  document.getElementById('btnAnimToggle').textContent = 'Play Clip';
+});
+
+document.getElementById('btnResetShapes').addEventListener('click', resetAllShapes);
+document.querySelectorAll('#presetButtons button').forEach(btn => {
+  btn.addEventListener('click', () => applyPreset(btn.dataset.preset));
+});
+document.querySelectorAll('#catTabs button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.activeCat = btn.dataset.cat;
+    document.querySelectorAll('#catTabs button').forEach(b => b.classList.toggle('active', b === btn));
+    renderShapeList();
+  });
+});
+document.getElementById('shapeSearch').addEventListener('input', (e) => {
+  state.searchText = e.target.value;
+  renderShapeList();
+});
+
+// Expose viewer hooks for automated verification / console inspection
+window.__prosekViewer = {
+  state,
+  applyPreset,
+  resetAllShapes,
+  frameCamera,
+  setShadowOff(v) {
+    state.shadowOff = Boolean(v);
+    document.getElementById('chkShadowOff').checked = state.shadowOff;
+    applyShadingMode();
+  },
+  setShadingMode(mode) {
+    state.shadingMode = mode;
+    state.shadowOff = (mode === 'shadow_off');
+    document.getElementById('chkShadowOff').checked = state.shadowOff;
+    applyShadingMode();
+  },
+  setAzimuth(deg) {
+    state.azimuthDeg = Number(deg);
+    document.getElementById('rngAzimuth').value = String(deg);
+    document.getElementById('valAzimuth').textContent = `${deg}°`;
+    updateLightingUniforms();
+  },
+};
+
+// ---------- Render Loop ----------
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = clock.getDelta();
+  if (state.mixer && state.animPlaying && state.animClip) {
+    state.mixer.update(dt);
+    const t = state.action.time % Math.max(0.001, state.animClip.duration);
+    document.getElementById('rngAnimTime').value = String(t);
+  }
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const urlFile = new URLSearchParams(window.location.search).get('file');
+refreshExportsList(urlFile);
+</script>
+</body>
+</html>

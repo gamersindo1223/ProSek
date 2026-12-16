@@ -34,7 +34,10 @@ namespace ProSek.Viewer
             public int NodeCount;
             public int SkinCount;
             public int TextureCount;
+            public int BlendShapeCount;
+            public int LightmapCount;
             public bool HasAnimation;
+            public bool ShadowOff;
         }
 
         public static string DefaultExportDirectory()
@@ -83,14 +86,50 @@ namespace ProSek.Viewer
             return png;
         }
 
+        private sealed class RawBlendShape
+        {
+            public string Name;
+            public float FullWeight = 100f;
+            public int[] Indices;
+            public Vector3[] DeltaPos;
+            public Vector3[] DeltaNormals;
+        }
+
+        private sealed class MaterialSlot
+        {
+            public string MaterialName = "default_mat";
+            public Color BaseColor = Color.white;
+            public string AlphaMode = "OPAQUE";
+            public float AlphaCutoff = 0.5f;
+            public int TextureIndex = -1;
+            public int ShadowTexIndex = -1;
+            public int ValueTexIndex = -1;
+            public int FaceShadowTexIndex = -1;
+            public int EyelashMaskTexIndex = -1;
+            public bool IsEye;
+            public bool IsEyeHighlight;
+            public bool UseFaceSdf;
+            public Color DefaultSkinColor = new Color(0.992f, 0.961f, 0.922f, 1f);
+            public Color Shadow1SkinColor = new Color(0.953f, 0.808f, 0.776f, 1f);
+            public Color Shadow2SkinColor = new Color(0.894f, 0.678f, 0.659f, 1f);
+        }
+
+        private sealed class SubmeshPart
+        {
+            public int[] Triangles;
+            public MaterialSlot Material;
+        }
+
         private sealed class RawMeshBuffers
         {
             public Vector3[] Vertices;
             public Vector3[] Normals;
             public Vector2[] Uv0;
+            public Vector2[] Uv1;
             public BoneWeight[] BoneWeights;
             public Matrix4x4[] Bindposes;
             public List<int[]> SubmeshTriangles;
+            public List<RawBlendShape> BlendShapes;
         }
 
         private sealed class ExtractedMesh
@@ -100,15 +139,28 @@ namespace ProSek.Viewer
             public Vector3[] Vertices;
             public Vector3[] Normals;
             public Vector2[] Uv0;
-            public int[] Triangles;
+            public Vector2[] Uv1;
+            public List<SubmeshPart> Submeshes;
+            public List<RawBlendShape> BlendShapes;
             public BoneWeight[] BoneWeights;
             public Matrix4x4[] Bindposes;
             public int[] BoneNodeIndices;
-            public string MaterialName;
-            public Color BaseColor = Color.white;
-            public string AlphaMode = "OPAQUE";
-            public float AlphaCutoff = 0.5f;
-            public int TextureIndex = -1;
+
+            public int TotalTriangleIndices
+            {
+                get
+                {
+                    int sum = 0;
+                    if (Submeshes != null)
+                    {
+                        for (int i = 0; i < Submeshes.Count; i++)
+                        {
+                            if (Submeshes[i]?.Triangles != null) sum += Submeshes[i].Triangles.Length;
+                        }
+                    }
+                    return sum;
+                }
+            }
         }
 
         private sealed class ExtractedScene
@@ -121,6 +173,134 @@ namespace ProSek.Viewer
             public readonly List<ExtractedMesh> Meshes = new List<ExtractedMesh>();
             public readonly List<string> TextureNames = new List<string>();
             public readonly List<byte[]> TexturePngs = new List<byte[]>();
+            public int LightmapCount;
+        }
+
+        private static List<RawBlendShape> ReadBlendShapes(Mesh shared, int vCount)
+        {
+            int shapeCount = shared != null ? shared.blendShapeCount : 0;
+            if (shapeCount <= 0 || vCount <= 0)
+            {
+                return null;
+            }
+
+            if (shared.isReadable)
+            {
+                var list = new List<RawBlendShape>(shapeCount);
+                var dPos = new Vector3[vCount];
+                var dNrm = new Vector3[vCount];
+                var dTan = new Vector3[vCount];
+                for (int s = 0; s < shapeCount; s++)
+                {
+                    string sName = shared.GetBlendShapeName(s);
+                    int frames = shared.GetBlendShapeFrameCount(s);
+                    float fullWeight = frames > 0 ? shared.GetBlendShapeFrameWeight(s, frames - 1) : 100f;
+                    var idxs = new List<int>();
+                    var posList = new List<Vector3>();
+                    var nrmList = new List<Vector3>();
+                    if (frames > 0)
+                    {
+                        shared.GetBlendShapeFrameVertices(s, frames - 1, dPos, dNrm, dTan);
+                        for (int v = 0; v < vCount; v++)
+                        {
+                            if (dPos[v].sqrMagnitude > 1e-12f || dNrm[v].sqrMagnitude > 1e-10f)
+                            {
+                                idxs.Add(v);
+                                posList.Add(dPos[v]);
+                                nrmList.Add(dNrm[v]);
+                            }
+                        }
+                    }
+                    list.Add(new RawBlendShape
+                    {
+                        Name = string.IsNullOrEmpty(sName) ? $"Shape_{s}" : sName,
+                        FullWeight = fullWeight > 0f ? fullWeight : 100f,
+                        Indices = idxs.ToArray(),
+                        DeltaPos = posList.ToArray(),
+                        DeltaNormals = nrmList.ToArray(),
+                    });
+                }
+                return list;
+            }
+
+            // Non-readable GPU mesh: read sparse per-shape delta buffer via Unity 2022.3 GraphicsBuffer API
+            try
+            {
+                using (GraphicsBuffer bsBuf = shared.GetBlendShapeBuffer(BlendShapeBufferLayout.PerShape))
+                {
+                    if (bsBuf == null || bsBuf.count <= 0 || bsBuf.stride < 16)
+                    {
+                        Debug.LogWarning($"[ProSek] GPU blendshape buffer unavailable on '{shared.name}' (shapes={shapeCount})");
+                        return null;
+                    }
+                    int totalEntries = bsBuf.count;
+                    int stride = bsBuf.stride;
+                    byte[] rawBytes = new byte[totalEntries * stride];
+                    bsBuf.GetData(rawBytes);
+
+                    var list = new List<RawBlendShape>(shapeCount);
+                    int nonEmptyShapes = 0;
+                    for (int s = 0; s < shapeCount; s++)
+                    {
+                        string sName = shared.GetBlendShapeName(s);
+                        int frames = shared.GetBlendShapeFrameCount(s);
+                        float fullWeight = frames > 0 ? shared.GetBlendShapeFrameWeight(s, frames - 1) : 100f;
+                        BlendShapeBufferRange range = shared.GetBlendShapeBufferRange(s);
+                        uint start = range.startIndex;
+                        uint end = range.endIndex;
+
+                        var idxs = new List<int>();
+                        var posList = new List<Vector3>();
+                        var nrmList = new List<Vector3>();
+                        if (start < (uint)totalEntries && end >= start && end < (uint)totalEntries)
+                        {
+                            int count = (int)(end - start) + 1;
+                            idxs.Capacity = count;
+                            posList.Capacity = count;
+                            nrmList.Capacity = count;
+                            for (uint ei = start; ei <= end; ei++)
+                            {
+                                int off = (int)ei * stride;
+                                uint vIdxU = BitConverter.ToUInt32(rawBytes, off);
+                                if (vIdxU >= (uint)vCount)
+                                {
+                                    continue;
+                                }
+                                Vector3 dp = new Vector3(
+                                    BitConverter.ToSingle(rawBytes, off + 4),
+                                    BitConverter.ToSingle(rawBytes, off + 8),
+                                    BitConverter.ToSingle(rawBytes, off + 12));
+                                Vector3 dn = stride >= 28
+                                    ? new Vector3(
+                                        BitConverter.ToSingle(rawBytes, off + 16),
+                                        BitConverter.ToSingle(rawBytes, off + 20),
+                                        BitConverter.ToSingle(rawBytes, off + 24))
+                                    : Vector3.zero;
+                                idxs.Add((int)vIdxU);
+                                posList.Add(dp);
+                                nrmList.Add(dn);
+                            }
+                            if (idxs.Count > 0) nonEmptyShapes++;
+                        }
+
+                        list.Add(new RawBlendShape
+                        {
+                            Name = string.IsNullOrEmpty(sName) ? $"Shape_{s}" : sName,
+                            FullWeight = fullWeight > 0f ? fullWeight : 100f,
+                            Indices = idxs.ToArray(),
+                            DeltaPos = posList.ToArray(),
+                            DeltaNormals = nrmList.ToArray(),
+                        });
+                    }
+                    Debug.Log($"[ProSek] Read GPU blendshapes on '{shared.name}': shapes={list.Count} (nonEmpty={nonEmptyShapes}) entries={totalEntries} stride={stride}");
+                    return list;
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[ProSek] GPU blendshape read failed on '{shared.name}': {e.Message}");
+                return null;
+            }
         }
 
         private static RawMeshBuffers ReadMeshBuffers(Mesh shared, Renderer renderer)
@@ -144,6 +324,11 @@ namespace ProSek.Viewer
                 {
                     uv = new Vector2[vCount];
                 }
+                Vector2[] uv1 = shared.uv2;
+                if (uv1 == null || uv1.Length != vCount)
+                {
+                    uv1 = null;
+                }
                 BoneWeight[] bws = shared.boneWeights;
                 if (bws != null && bws.Length != vCount)
                 {
@@ -166,13 +351,15 @@ namespace ProSek.Viewer
                     Vertices = verts,
                     Normals = norms,
                     Uv0 = uv,
+                    Uv1 = uv1,
                     BoneWeights = bws,
                     Bindposes = bps,
                     SubmeshTriangles = subTris,
+                    BlendShapes = ReadBlendShapes(shared, vCount),
                 };
             }
 
-            // Non-readable GPU mesh: read vertex streams & index buffer directly from GraphicsBuffer
+            // Non-readable GPU mesh: read vertex streams, index buffer & blendshape buffer directly from GraphicsBuffer
             RawMeshBuffers gpu = TryReadGpuMeshBuffers(shared, renderer as SkinnedMeshRenderer);
             if (gpu != null)
             {
@@ -192,6 +379,8 @@ namespace ProSek.Viewer
                     if (norms == null || norms.Length != vCount) norms = new Vector3[vCount];
                     Vector2[] uv = baked.uv;
                     if (uv == null || uv.Length != vCount) uv = new Vector2[vCount];
+                    Vector2[] uv1 = baked.uv2;
+                    if (uv1 == null || uv1.Length != vCount) uv1 = null;
                     var subTris = new List<int[]>(baked.subMeshCount);
                     for (int si = 0; si < baked.subMeshCount; si++)
                     {
@@ -203,7 +392,9 @@ namespace ProSek.Viewer
                         Vertices = verts,
                         Normals = norms,
                         Uv0 = uv,
+                        Uv1 = uv1,
                         SubmeshTriangles = subTris,
+                        BlendShapes = ReadBlendShapes(shared, vCount),
                     };
                 }
                 UnityEngine.Object.Destroy(baked);
@@ -281,6 +472,7 @@ namespace ProSek.Viewer
                 var verts = new Vector3[vCount];
                 var norms = new Vector3[vCount];
                 var uv0 = new Vector2[vCount];
+                Vector2[] uv1 = null;
                 float[,] weightsRaw = null;
                 int[,] jointsRaw = null;
                 bool hasPos = false;
@@ -330,6 +522,17 @@ namespace ProSek.Viewer
                                 float u = dim > 0 ? ReadAttrFloat(buf, baseOff, ad.format) : 0f;
                                 float w = dim > 1 ? ReadAttrFloat(buf, baseOff + elemBytes, ad.format) : 0f;
                                 uv0[v] = new Vector2(u, w);
+                            }
+                            break;
+
+                        case VertexAttribute.TexCoord1:
+                            uv1 = new Vector2[vCount];
+                            for (int v = 0; v < vCount; v++)
+                            {
+                                int baseOff = v * stride + attrOff;
+                                float u = dim > 0 ? ReadAttrFloat(buf, baseOff, ad.format) : 0f;
+                                float w = dim > 1 ? ReadAttrFloat(buf, baseOff + elemBytes, ad.format) : 0f;
+                                uv1[v] = new Vector2(u, w);
                             }
                             break;
 
@@ -455,9 +658,11 @@ namespace ProSek.Viewer
                     Vertices = verts,
                     Normals = norms,
                     Uv0 = uv0,
+                    Uv1 = uv1,
                     BoneWeights = bws,
                     Bindposes = SafeReadBindposes(shared, smr),
                     SubmeshTriangles = subTris,
+                    BlendShapes = ReadBlendShapes(shared, vCount),
                 };
             }
             catch (Exception e)
@@ -582,9 +787,13 @@ namespace ProSek.Viewer
 
             var texMap = new Dictionary<(Texture tex, bool alphaFromRed), int>();
             var usedTexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var lightmapTexIndices = new HashSet<int>();
             int RegisterTex(Texture tex, bool alphaFromRed)
             {
-                if (tex == null) return -1;
+                if (tex == null || tex == Texture2D.whiteTexture || tex == Texture2D.blackTexture || tex == Texture2D.grayTexture)
+                {
+                    return -1;
+                }
                 if (texMap.TryGetValue((tex, alphaFromRed), out int idx)) return idx;
                 byte[] png = ReadTexturePng(tex, alphaFromRed);
                 if (png == null || png.Length == 0) return -1;
@@ -601,6 +810,15 @@ namespace ProSek.Viewer
                 scene.TexturePngs.Add(png);
                 texMap[(tex, alphaFromRed)] = next;
                 return next;
+            }
+
+            void RecordLightmaps(MaterialSlot slot)
+            {
+                if (slot == null) return;
+                if (slot.ShadowTexIndex >= 0) lightmapTexIndices.Add(slot.ShadowTexIndex);
+                if (slot.ValueTexIndex >= 0) lightmapTexIndices.Add(slot.ValueTexIndex);
+                if (slot.FaceShadowTexIndex >= 0) lightmapTexIndices.Add(slot.FaceShadowTexIndex);
+                if (slot.EyelashMaskTexIndex >= 0) lightmapTexIndices.Add(slot.EyelashMaskTexIndex);
             }
 
             for (int ri = 0; ri < roots.Count; ri++)
@@ -650,6 +868,66 @@ namespace ProSek.Viewer
                     int ownerNodeIdx = scene.NodeIndex.TryGetValue(r.transform, out int oIdx) ? oIdx : 0;
                     Material[] mats = r.sharedMaterials;
                     int subCount = raw.SubmeshTriangles.Count;
+                    bool keepUnified = raw.BlendShapes != null && raw.BlendShapes.Count > 0;
+
+                    if (keepUnified)
+                    {
+                        var subParts = new List<SubmeshPart>();
+                        int vCount = raw.Vertices.Length;
+                        for (int si = 0; si < subCount; si++)
+                        {
+                            int[] tris = raw.SubmeshTriangles[si];
+                            if (tris == null || tris.Length < 3)
+                            {
+                                continue;
+                            }
+                            var cleanTris = new List<int>(tris.Length);
+                            for (int t = 0; t + 2 < tris.Length; t += 3)
+                            {
+                                int i0 = tris[t];
+                                int i1 = tris[t + 1];
+                                int i2 = tris[t + 2];
+                                if ((uint)i0 < (uint)vCount && (uint)i1 < (uint)vCount && (uint)i2 < (uint)vCount)
+                                {
+                                    cleanTris.Add(i0);
+                                    cleanTris.Add(i1);
+                                    cleanTris.Add(i2);
+                                }
+                            }
+                            if (cleanTris.Count < 3)
+                            {
+                                continue;
+                            }
+                            Material mat = (mats != null && si < mats.Length) ? mats[si] : null;
+                            MaterialSlot slot = ResolveMaterialSlot(mat, RegisterTex, $"{r.name}_mat_{si}");
+                            RecordLightmaps(slot);
+                            subParts.Add(new SubmeshPart
+                            {
+                                Triangles = cleanTris.ToArray(),
+                                Material = slot,
+                            });
+                        }
+
+                        if (subParts.Count > 0)
+                        {
+                            scene.Meshes.Add(new ExtractedMesh
+                            {
+                                Name = r.name,
+                                OwnerNodeIndex = ownerNodeIdx,
+                                Vertices = raw.Vertices,
+                                Normals = raw.Normals,
+                                Uv0 = raw.Uv0,
+                                Uv1 = raw.Uv1,
+                                Submeshes = subParts,
+                                BlendShapes = raw.BlendShapes,
+                                BoneWeights = boneNodes != null ? raw.BoneWeights : null,
+                                Bindposes = boneNodes != null ? raw.Bindposes : null,
+                                BoneNodeIndices = boneNodes,
+                            });
+                        }
+                        continue;
+                    }
+
                     for (int si = 0; si < subCount; si++)
                     {
                         int[] tris = raw.SubmeshTriangles[si];
@@ -662,11 +940,13 @@ namespace ProSek.Viewer
                             raw.Vertices,
                             raw.Normals,
                             raw.Uv0,
+                            raw.Uv1,
                             boneNodes != null ? raw.BoneWeights : null,
                             tris,
                             out Vector3[] cVerts,
                             out Vector3[] cNorms,
                             out Vector2[] cUv,
+                            out Vector2[] cUv1,
                             out BoneWeight[] cBws,
                             out int[] cTris);
 
@@ -676,8 +956,9 @@ namespace ProSek.Viewer
                         }
 
                         Material mat = (mats != null && si < mats.Length) ? mats[si] : null;
-                        ResolveMaterialParams(mat, RegisterTex, out string matName, out Color baseCol, out string alphaMode, out float alphaCutoff, out int texIdx);
                         string meshName = subCount > 1 ? $"{r.name}_{si}" : r.name;
+                        MaterialSlot slot = ResolveMaterialSlot(mat, RegisterTex, $"{meshName}_mat");
+                        RecordLightmaps(slot);
 
                         scene.Meshes.Add(new ExtractedMesh
                         {
@@ -686,20 +967,25 @@ namespace ProSek.Viewer
                             Vertices = cVerts,
                             Normals = cNorms,
                             Uv0 = cUv,
-                            Triangles = cTris,
+                            Uv1 = cUv1,
+                            Submeshes = new List<SubmeshPart>
+                            {
+                                new SubmeshPart
+                                {
+                                    Triangles = cTris,
+                                    Material = slot,
+                                },
+                            },
+                            BlendShapes = null,
                             BoneWeights = boneNodes != null ? cBws : null,
                             Bindposes = boneNodes != null ? raw.Bindposes : null,
                             BoneNodeIndices = boneNodes,
-                            MaterialName = string.IsNullOrEmpty(matName) ? $"{meshName}_mat" : matName,
-                            BaseColor = baseCol,
-                            AlphaMode = alphaMode,
-                            AlphaCutoff = alphaCutoff,
-                            TextureIndex = texIdx,
                         });
                     }
                 }
             }
 
+            scene.LightmapCount = lightmapTexIndices.Count;
             return scene;
         }
 
@@ -707,11 +993,13 @@ namespace ProSek.Viewer
             Vector3[] srcVerts,
             Vector3[] srcNorms,
             Vector2[] srcUv,
+            Vector2[] srcUv1,
             BoneWeight[] srcBws,
             int[] srcTris,
             out Vector3[] dstVerts,
             out Vector3[] dstNorms,
             out Vector2[] dstUv,
+            out Vector2[] dstUv1,
             out BoneWeight[] dstBws,
             out int[] dstTris)
         {
@@ -720,6 +1008,7 @@ namespace ProSek.Viewer
             var vList = new List<Vector3>();
             var nList = new List<Vector3>();
             var uList = new List<Vector2>();
+            List<Vector2> u1List = srcUv1 != null && srcUv1.Length == srcCount ? new List<Vector2>() : null;
             List<BoneWeight> bwList = srcBws != null ? new List<BoneWeight>() : null;
             var tList = new List<int>(srcTris.Length);
 
@@ -748,6 +1037,7 @@ namespace ProSek.Viewer
                 vList.Add(srcVerts[oldIdx]);
                 nList.Add(oldIdx < srcNorms.Length ? srcNorms[oldIdx] : Vector3.up);
                 uList.Add(oldIdx < srcUv.Length ? srcUv[oldIdx] : Vector2.zero);
+                u1List?.Add(srcUv1[oldIdx]);
                 bwList?.Add(srcBws[oldIdx]);
                 return newIdx;
             }
@@ -755,54 +1045,89 @@ namespace ProSek.Viewer
             dstVerts = vList.ToArray();
             dstNorms = nList.ToArray();
             dstUv = uList.ToArray();
+            dstUv1 = u1List?.ToArray();
             dstBws = bwList?.ToArray();
             dstTris = tList.ToArray();
         }
 
-        private static void ResolveMaterialParams(
+        private static Texture GetFirstTexture(Material mat, params string[] propNames)
+        {
+            if (mat == null) return null;
+            for (int i = 0; i < propNames.Length; i++)
+            {
+                if (mat.HasProperty(propNames[i]))
+                {
+                    Texture t = mat.GetTexture(propNames[i]);
+                    if (t != null && t != Texture2D.whiteTexture && t != Texture2D.blackTexture && t != Texture2D.grayTexture)
+                    {
+                        return t;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static MaterialSlot ResolveMaterialSlot(
             Material mat,
             Func<Texture, bool, int> registerTex,
-            out string matName,
-            out Color baseCol,
-            out string alphaMode,
-            out float alphaCutoff,
-            out int texIdx)
+            string fallbackName)
         {
-            matName = mat != null ? mat.name : "default_mat";
-            baseCol = Color.white;
-            alphaMode = "OPAQUE";
-            alphaCutoff = 0.5f;
-            texIdx = -1;
+            var slot = new MaterialSlot
+            {
+                MaterialName = mat != null && !string.IsNullOrEmpty(mat.name) ? mat.name : fallbackName,
+            };
             if (mat == null)
             {
-                return;
+                return slot;
             }
 
+            string matName = slot.MaterialName;
             bool isEyeHighlight = (mat.HasProperty("_IsEyeHighlight") && mat.GetFloat("_IsEyeHighlight") > 0.5f) ||
                                   matName.IndexOf("_ehl_", StringComparison.OrdinalIgnoreCase) >= 0;
-            texIdx = registerTex(mat.mainTexture, isEyeHighlight);
+            bool isEye = (mat.HasProperty("_IsEye") && mat.GetFloat("_IsEye") > 0.5f) ||
+                         matName.IndexOf("_eye_", StringComparison.OrdinalIgnoreCase) >= 0;
+            slot.IsEyeHighlight = isEyeHighlight;
+            slot.IsEye = isEye && !isEyeHighlight;
+
+            slot.TextureIndex = registerTex(mat.mainTexture, isEyeHighlight);
+
+            Texture shadowTex = GetFirstTexture(mat, "_ShadowTex", "_1st_ShadeMap");
+            Texture valueTex = GetFirstTexture(mat, "_ValueTex", "_MaskTex");
+            Texture faceSdfTex = GetFirstTexture(mat, "_FaceShadowTex");
+            Texture eyelashMaskTex = GetFirstTexture(mat, "_EyelashMaskTex");
+            slot.ShadowTexIndex = registerTex(shadowTex, false);
+            slot.ValueTexIndex = registerTex(valueTex, false);
+            slot.FaceShadowTexIndex = registerTex(faceSdfTex, false);
+            slot.EyelashMaskTexIndex = registerTex(eyelashMaskTex, false);
+            slot.UseFaceSdf = slot.FaceShadowTexIndex >= 0 && (!mat.HasProperty("_UseFaceSDF") || mat.GetFloat("_UseFaceSDF") > 0.5f);
+
+            if (mat.HasProperty("_DefaultSkinColor")) slot.DefaultSkinColor = mat.GetColor("_DefaultSkinColor");
+            if (mat.HasProperty("_Shadow1SkinColor")) slot.Shadow1SkinColor = mat.GetColor("_Shadow1SkinColor");
+            if (mat.HasProperty("_Shadow2SkinColor")) slot.Shadow2SkinColor = mat.GetColor("_Shadow2SkinColor");
+
             bool applyTint = !mat.HasProperty("_UseTint") || mat.GetFloat("_UseTint") > 0.5f;
             if (applyTint && mat.HasProperty("_Color"))
             {
-                baseCol = mat.GetColor("_Color");
+                slot.BaseColor = mat.GetColor("_Color");
             }
 
             string shName = mat.shader != null ? mat.shader.name : string.Empty;
             if (isEyeHighlight)
             {
-                alphaMode = "MASK";
-                alphaCutoff = mat.HasProperty("_Threshold") ? Mathf.Clamp(mat.GetFloat("_Threshold"), 0.05f, 0.95f) : 0.5f;
+                slot.AlphaMode = "MASK";
+                slot.AlphaCutoff = mat.HasProperty("_Threshold") ? Mathf.Clamp(mat.GetFloat("_Threshold"), 0.05f, 0.95f) : 0.5f;
             }
             else if (shName.IndexOf("Transparent", StringComparison.OrdinalIgnoreCase) >= 0 ||
                      shName.IndexOf("StageAdd", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                alphaMode = "BLEND";
+                slot.AlphaMode = "BLEND";
             }
             else if (mat.HasProperty("_Mode") && mat.GetFloat("_Mode") > 0.5f)
             {
-                alphaMode = "MASK";
-                alphaCutoff = mat.HasProperty("_Cutoff") ? Mathf.Clamp(mat.GetFloat("_Cutoff"), 0.01f, 0.99f) : 0.5f;
+                slot.AlphaMode = "MASK";
+                slot.AlphaCutoff = mat.HasProperty("_Cutoff") ? Mathf.Clamp(mat.GetFloat("_Cutoff"), 0.01f, 0.99f) : 0.5f;
             }
+            return slot;
         }
 
         private static Matrix4x4 ReflectBindposeX(Matrix4x4 m)
@@ -819,7 +1144,7 @@ namespace ProSek.Viewer
 
         public static string ExportGlb(GameObject root, string outPath, AnimationClip clip = null)
         {
-            return ExportGlb(new[] { root }, root != null ? root.name : "model", outPath, clip, false, out _);
+            return ExportGlb(new[] { root }, root != null ? root.name : "model", outPath, clip, false, false, out _);
         }
 
         public static string ExportGlb(
@@ -828,6 +1153,18 @@ namespace ProSek.Viewer
             string outPath,
             AnimationClip clip,
             bool preserveRootTransforms,
+            out ExportReport report)
+        {
+            return ExportGlb(roots, sceneName, outPath, clip, preserveRootTransforms, false, out report);
+        }
+
+        public static string ExportGlb(
+            IReadOnlyList<GameObject> roots,
+            string sceneName,
+            string outPath,
+            AnimationClip clip,
+            bool preserveRootTransforms,
+            bool shadowOff,
             out ExportReport report)
         {
             ExtractedScene scene = CaptureScene(roots, sceneName, preserveRootTransforms);
@@ -896,16 +1233,49 @@ namespace ProSek.Viewer
             int baseNodeCount = scene.Transforms.Count;
             int totalVertices = 0;
             int totalTriangles = 0;
+            int totalBlendShapes = 0;
+
+            int AddGltfMaterial(MaterialSlot slot)
+            {
+                int matIdx = materialsJson.Count;
+                string baseTexField = slot.TextureIndex >= 0 ? $",\"baseColorTexture\":{{\"index\":{slot.TextureIndex}}}" : string.Empty;
+                string cutoffField = slot.AlphaMode == "MASK"
+                    ? string.Format(inv, ",\"alphaCutoff\":{0:R}", slot.AlphaCutoff)
+                    : string.Empty;
+                string unlitExt = shadowOff ? ",\"extensions\":{\"KHR_materials_unlit\":{}}" : string.Empty;
+                var mapParts = new List<string>();
+                if (slot.ShadowTexIndex >= 0) mapParts.Add($"\"shadowTex\":{slot.ShadowTexIndex}");
+                if (slot.ValueTexIndex >= 0) mapParts.Add($"\"valueTex\":{slot.ValueTexIndex}");
+                if (slot.FaceShadowTexIndex >= 0) mapParts.Add($"\"faceShadowTex\":{slot.FaceShadowTexIndex}");
+                if (slot.EyelashMaskTexIndex >= 0) mapParts.Add($"\"eyelashMaskTex\":{slot.EyelashMaskTexIndex}");
+                string extrasField = string.Format(inv,
+                    ",\"extras\":{{\"sekaiMaps\":{{{0}}},\"useFaceSdf\":{1},\"isEye\":{2},\"isEyeHighlight\":{3},\"shadowOff\":{4},\"skinColors\":{{\"default\":[{5:R},{6:R},{7:R}],\"shadow1\":[{8:R},{9:R},{10:R}],\"shadow2\":[{11:R},{12:R},{13:R}]}}}}",
+                    string.Join(",", mapParts),
+                    slot.UseFaceSdf ? "true" : "false",
+                    slot.IsEye ? "true" : "false",
+                    slot.IsEyeHighlight ? "true" : "false",
+                    shadowOff ? "true" : "false",
+                    slot.DefaultSkinColor.r, slot.DefaultSkinColor.g, slot.DefaultSkinColor.b,
+                    slot.Shadow1SkinColor.r, slot.Shadow1SkinColor.g, slot.Shadow1SkinColor.b,
+                    slot.Shadow2SkinColor.r, slot.Shadow2SkinColor.g, slot.Shadow2SkinColor.b);
+
+                materialsJson.Add(string.Format(inv,
+                    "{{\"name\":\"{0}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{1:R},{2:R},{3:R},{4:R}],\"metallicFactor\":0,\"roughnessFactor\":0.9{5}}},\"alphaMode\":\"{6}\"{7},\"doubleSided\":true{8}{9}}}",
+                    EscapeJson(slot.MaterialName), slot.BaseColor.r, slot.BaseColor.g, slot.BaseColor.b, slot.BaseColor.a, baseTexField, slot.AlphaMode, cutoffField, unlitExt, extrasField));
+                return matIdx;
+            }
 
             foreach (ExtractedMesh em in scene.Meshes)
             {
                 int vCount = em.Vertices.Length;
                 totalVertices += vCount;
-                totalTriangles += em.Triangles.Length / 3;
+                totalTriangles += em.TotalTriangleIndices / 3;
 
                 byte[] posBytes = new byte[vCount * 12];
                 byte[] nrmBytes = new byte[vCount * 12];
                 byte[] uvBytes = new byte[vCount * 8];
+                bool hasUv1 = em.Uv1 != null && em.Uv1.Length == vCount;
+                byte[] uv1Bytes = hasUv1 ? new byte[vCount * 8] : null;
                 Vector3 v0Rh = new Vector3(-em.Vertices[0].x, em.Vertices[0].y, em.Vertices[0].z);
                 Vector3 minV = v0Rh, maxV = v0Rh;
                 for (int i = 0; i < vCount; i++)
@@ -918,25 +1288,24 @@ namespace ProSek.Viewer
                     WriteFloat3(nrmBytes, i * 12, nRh);
                     Buffer.BlockCopy(BitConverter.GetBytes(em.Uv0[i].x), 0, uvBytes, i * 8, 4);
                     Buffer.BlockCopy(BitConverter.GetBytes(1f - em.Uv0[i].y), 0, uvBytes, i * 8 + 4, 4);
+                    if (hasUv1)
+                    {
+                        Buffer.BlockCopy(BitConverter.GetBytes(em.Uv1[i].x), 0, uv1Bytes, i * 8, 4);
+                        Buffer.BlockCopy(BitConverter.GetBytes(1f - em.Uv1[i].y), 0, uv1Bytes, i * 8 + 4, 4);
+                    }
                 }
-
-                // Reverse triangle winding (t0, t2, t1) to match right-handed CCW glTF 2.0 front faces
-                int[] rhTris = new int[em.Triangles.Length];
-                for (int t = 0; t + 2 < em.Triangles.Length; t += 3)
-                {
-                    rhTris[t] = em.Triangles[t];
-                    rhTris[t + 1] = em.Triangles[t + 2];
-                    rhTris[t + 2] = em.Triangles[t + 1];
-                }
-                byte[] idxBytes = new byte[rhTris.Length * 4];
-                Buffer.BlockCopy(rhTris, 0, idxBytes, 0, idxBytes.Length);
 
                 string posMinMax = string.Format(inv, "\"min\":[{0:R},{1:R},{2:R}],\"max\":[{3:R},{4:R},{5:R}]",
                     minV.x, minV.y, minV.z, maxV.x, maxV.y, maxV.z);
                 int posAcc = AddAccessor(posBytes, 5126, vCount, "VEC3", 34962, posMinMax);
                 int nrmAcc = AddAccessor(nrmBytes, 5126, vCount, "VEC3", 34962);
                 int uvAcc = AddAccessor(uvBytes, 5126, vCount, "VEC2", 34962);
-                int idxAcc = AddAccessor(idxBytes, 5125, rhTris.Length, "SCALAR", 34963);
+                string uv1Attr = string.Empty;
+                if (hasUv1)
+                {
+                    int uv1Acc = AddAccessor(uv1Bytes, 5126, vCount, "VEC2", 34962);
+                    uv1Attr = $",\"TEXCOORD_1\":{uv1Acc}";
+                }
 
                 string skinAttrs = string.Empty;
                 int? skinIdx = null;
@@ -982,17 +1351,71 @@ namespace ProSek.Viewer
                     skinsJson.Add($"{{\"name\":\"{EscapeJson(em.Name)}_skin\",\"joints\":[{string.Join(",", em.BoneNodeIndices)}],\"inverseBindMatrices\":{ibmAcc}}}");
                 }
 
-                int matIdx = materialsJson.Count;
-                string baseTexField = em.TextureIndex >= 0 ? $",\"baseColorTexture\":{{\"index\":{em.TextureIndex}}}" : string.Empty;
-                string cutoffField = em.AlphaMode == "MASK"
-                    ? string.Format(inv, ",\"alphaCutoff\":{0:R}", em.AlphaCutoff)
-                    : string.Empty;
-                materialsJson.Add(string.Format(inv,
-                    "{{\"name\":\"{0}\",\"pbrMetallicRoughness\":{{\"baseColorFactor\":[{1:R},{2:R},{3:R},{4:R}],\"metallicFactor\":0,\"roughnessFactor\":0.9{5}}},\"alphaMode\":\"{6}\"{7},\"doubleSided\":true}}",
-                    EscapeJson(em.MaterialName), em.BaseColor.r, em.BaseColor.g, em.BaseColor.b, em.BaseColor.a, baseTexField, em.AlphaMode, cutoffField));
+                // Morph targets (glTF 2.0 dense VEC3 POSITION + NORMAL delta accessors shared across submesh primitives)
+                string targetsField = string.Empty;
+                string meshMorphMeta = string.Empty;
+                if (em.BlendShapes != null && em.BlendShapes.Count > 0)
+                {
+                    int bsCount = em.BlendShapes.Count;
+                    totalBlendShapes += bsCount;
+                    var targetEntries = new List<string>(bsCount);
+                    var targetNames = new List<string>(bsCount);
+                    var zeroWeights = new string[bsCount];
+                    for (int s = 0; s < bsCount; s++)
+                    {
+                        RawBlendShape bs = em.BlendShapes[s];
+                        byte[] dpBytes = new byte[vCount * 12];
+                        byte[] dnBytes = new byte[vCount * 12];
+                        Vector3 minD = Vector3.zero;
+                        Vector3 maxD = Vector3.zero;
+                        if (bs.Indices != null)
+                        {
+                            for (int k = 0; k < bs.Indices.Length; k++)
+                            {
+                                int vi = bs.Indices[k];
+                                if ((uint)vi >= (uint)vCount) continue;
+                                Vector3 dp = new Vector3(-bs.DeltaPos[k].x, bs.DeltaPos[k].y, bs.DeltaPos[k].z);
+                                Vector3 dn = new Vector3(-bs.DeltaNormals[k].x, bs.DeltaNormals[k].y, bs.DeltaNormals[k].z);
+                                minD = Vector3.Min(minD, dp);
+                                maxD = Vector3.Max(maxD, dp);
+                                WriteFloat3(dpBytes, vi * 12, dp);
+                                WriteFloat3(dnBytes, vi * 12, dn);
+                            }
+                        }
+                        string dMinMax = string.Format(inv, "\"min\":[{0:R},{1:R},{2:R}],\"max\":[{3:R},{4:R},{5:R}]",
+                            minD.x, minD.y, minD.z, maxD.x, maxD.y, maxD.z);
+                        int dpAcc = AddAccessor(dpBytes, 5126, vCount, "VEC3", 34962, dMinMax);
+                        int dnAcc = AddAccessor(dnBytes, 5126, vCount, "VEC3", 34962);
+                        targetEntries.Add($"{{\"POSITION\":{dpAcc},\"NORMAL\":{dnAcc}}}");
+                        targetNames.Add($"\"{EscapeJson(bs.Name)}\"");
+                        zeroWeights[s] = "0";
+                    }
+                    targetsField = $",\"targets\":[{string.Join(",", targetEntries)}]";
+                    meshMorphMeta = $",\"weights\":[{string.Join(",", zeroWeights)}],\"extras\":{{\"targetNames\":[{string.Join(",", targetNames)}]}}";
+                }
+
+                var primsJson = new List<string>(em.Submeshes.Count);
+                for (int si = 0; si < em.Submeshes.Count; si++)
+                {
+                    SubmeshPart sp = em.Submeshes[si];
+                    int[] srcTris = sp.Triangles;
+                    // Reverse triangle winding (t0, t2, t1) to match right-handed CCW glTF 2.0 front faces
+                    int[] rhTris = new int[srcTris.Length];
+                    for (int t = 0; t + 2 < srcTris.Length; t += 3)
+                    {
+                        rhTris[t] = srcTris[t];
+                        rhTris[t + 1] = srcTris[t + 2];
+                        rhTris[t + 2] = srcTris[t + 1];
+                    }
+                    byte[] idxBytes = new byte[rhTris.Length * 4];
+                    Buffer.BlockCopy(rhTris, 0, idxBytes, 0, idxBytes.Length);
+                    int idxAcc = AddAccessor(idxBytes, 5125, rhTris.Length, "SCALAR", 34963);
+                    int matIdx = AddGltfMaterial(sp.Material);
+                    primsJson.Add($"{{\"attributes\":{{\"POSITION\":{posAcc},\"NORMAL\":{nrmAcc},\"TEXCOORD_0\":{uvAcc}{uv1Attr}{skinAttrs}}},\"indices\":{idxAcc},\"material\":{matIdx}{targetsField}}}");
+                }
 
                 int meshIdx = meshesJson.Count;
-                meshesJson.Add($"{{\"name\":\"{EscapeJson(em.Name)}\",\"primitives\":[{{\"attributes\":{{\"POSITION\":{posAcc},\"NORMAL\":{nrmAcc},\"TEXCOORD_0\":{uvAcc}{skinAttrs}}},\"indices\":{idxAcc},\"material\":{matIdx}}}]}}");
+                meshesJson.Add($"{{\"name\":\"{EscapeJson(em.Name)}\",\"primitives\":[{string.Join(",", primsJson)}]{meshMorphMeta}}}");
 
                 int mNodeIdx = baseNodeCount + extraMeshNodesJson.Count;
                 string skinProp = skinIdx.HasValue ? $",\"skin\":{skinIdx.Value}" : string.Empty;
@@ -1037,7 +1460,8 @@ namespace ProSek.Viewer
             byte[] binArray = bin.ToArray();
 
             var sb = new StringBuilder();
-            sb.Append("{\"asset\":{\"version\":\"2.0\",\"generator\":\"ProSekRuntimeExporter/2.0\"},\"scene\":0,");
+            sb.Append("{\"asset\":{\"version\":\"2.0\",\"generator\":\"ProSekRuntimeExporter/2.1\"},\"scene\":0,");
+            if (shadowOff) sb.Append("\"extensionsUsed\":[\"KHR_materials_unlit\"],");
             sb.Append($"\"scenes\":[{{\"name\":\"{EscapeJson(scene.Name)}\",\"nodes\":[{string.Join(",", rootNodes)}]}}],");
             sb.Append($"\"nodes\":[{string.Join(",", nodesJson)}],");
             sb.Append($"\"meshes\":[{string.Join(",", meshesJson)}],");
@@ -1081,7 +1505,10 @@ namespace ProSek.Viewer
                 NodeCount = baseNodeCount,
                 SkinCount = skinsJson.Count,
                 TextureCount = scene.TexturePngs.Count,
+                BlendShapeCount = totalBlendShapes,
+                LightmapCount = scene.LightmapCount,
                 HasAnimation = !string.IsNullOrEmpty(animField),
+                ShadowOff = shadowOff,
             };
             return outPath;
         }
@@ -1378,7 +1805,7 @@ namespace ProSek.Viewer
 
         public static string ExportFbx(GameObject root, string outPath, AnimationClip clip = null)
         {
-            return ExportFbx(new[] { root }, root != null ? root.name : "model", outPath, clip, false, out _);
+            return ExportFbx(new[] { root }, root != null ? root.name : "model", outPath, clip, false, false, out _);
         }
 
         public static string ExportFbx(
@@ -1387,6 +1814,18 @@ namespace ProSek.Viewer
             string outPath,
             AnimationClip clip,
             bool preserveRootTransforms,
+            out ExportReport report)
+        {
+            return ExportFbx(roots, sceneName, outPath, clip, preserveRootTransforms, false, out report);
+        }
+
+        public static string ExportFbx(
+            IReadOnlyList<GameObject> roots,
+            string sceneName,
+            string outPath,
+            AnimationClip clip,
+            bool preserveRootTransforms,
+            bool shadowOff,
             out ExportReport report)
         {
             ExtractedScene scene = CaptureScene(roots, sceneName, preserveRootTransforms);
@@ -1743,27 +2182,110 @@ namespace ProSek.Viewer
 
             int totalVertices = 0;
             int totalTriangles = 0;
+            int totalBlendShapes = 0;
             int skinCount = 0;
             var bindPoseNodes = new Dictionary<long, Matrix4x4>();
+
+            long EmitFbxMaterial(MaterialSlot slot)
+            {
+                long matId = AllocId();
+                double alpha = Mathf.Clamp01(slot.BaseColor.a);
+                double transp = 1.0 - alpha;
+                var matNode = new FbxWriterNode("Material", FbxProp.I64(matId), FbxProp.Str(slot.MaterialName + "\u0000\u0001Material"), FbxProp.Str(""));
+                matNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(102)));
+                matNode.Children.Add(new FbxWriterNode("ShadingModel", FbxProp.Str("phong")));
+                matNode.Children.Add(new FbxWriterNode("MultiLayer", FbxProp.I32(0)));
+                var matP70 = new FbxWriterNode("Properties70");
+                matP70.Children.Add(FbxP70("ShadingModel", "KString", "", "", FbxProp.Str("phong")));
+                matP70.Children.Add(FbxP70("DiffuseColor", "Color", "", "A", FbxProp.F64(slot.BaseColor.r), FbxProp.F64(slot.BaseColor.g), FbxProp.F64(slot.BaseColor.b)));
+                matP70.Children.Add(FbxP70("DiffuseFactor", "Number", "", "A", FbxProp.F64(shadowOff ? 0.0 : 1.0)));
+                matP70.Children.Add(FbxP70("AmbientColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("AmbientFactor", "Number", "", "A", FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("SpecularColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("SpecularFactor", "Number", "", "A", FbxProp.F64(0.0)));
+                matP70.Children.Add(FbxP70("Shininess", "Number", "", "A", FbxProp.F64(2.0)));
+                matP70.Children.Add(FbxP70("ShininessExponent", "Number", "", "A", FbxProp.F64(2.0)));
+                matP70.Children.Add(FbxP70("EmissiveColor", "Color", "", "A",
+                    FbxProp.F64(shadowOff ? slot.BaseColor.r : 0.0),
+                    FbxProp.F64(shadowOff ? slot.BaseColor.g : 0.0),
+                    FbxProp.F64(shadowOff ? slot.BaseColor.b : 0.0)));
+                matP70.Children.Add(FbxP70("EmissiveFactor", "Number", "", "A", FbxProp.F64(shadowOff ? 1.0 : 0.0)));
+                matP70.Children.Add(FbxP70("TransparentColor", "Color", "", "A", FbxProp.F64(transp), FbxProp.F64(transp), FbxProp.F64(transp)));
+                matP70.Children.Add(FbxP70("TransparencyFactor", "Number", "", "A", FbxProp.F64(transp)));
+                matP70.Children.Add(FbxP70("Opacity", "Number", "", "A", FbxProp.F64(alpha)));
+                // Non-destructive Sekai lightmap & shading metadata for ProSek / custom importers
+                if (slot.ShadowTexIndex >= 0 && slot.ShadowTexIndex < scene.TextureNames.Count)
+                    matP70.Children.Add(FbxP70("SekaiShadowTex", "KString", "", "", FbxProp.Str(scene.TextureNames[slot.ShadowTexIndex] + ".png")));
+                if (slot.ValueTexIndex >= 0 && slot.ValueTexIndex < scene.TextureNames.Count)
+                    matP70.Children.Add(FbxP70("SekaiValueTex", "KString", "", "", FbxProp.Str(scene.TextureNames[slot.ValueTexIndex] + ".png")));
+                if (slot.FaceShadowTexIndex >= 0 && slot.FaceShadowTexIndex < scene.TextureNames.Count)
+                    matP70.Children.Add(FbxP70("SekaiFaceShadowTex", "KString", "", "", FbxProp.Str(scene.TextureNames[slot.FaceShadowTexIndex] + ".png")));
+                if (slot.EyelashMaskTexIndex >= 0 && slot.EyelashMaskTexIndex < scene.TextureNames.Count)
+                    matP70.Children.Add(FbxP70("SekaiEyelashMaskTex", "KString", "", "", FbxProp.Str(scene.TextureNames[slot.EyelashMaskTexIndex] + ".png")));
+                matP70.Children.Add(FbxP70("SekaiUseFaceSDF", "bool", "", "", FbxProp.I32(slot.UseFaceSdf ? 1 : 0)));
+                matP70.Children.Add(FbxP70("SekaiIsEye", "bool", "", "", FbxProp.I32(slot.IsEye ? 1 : 0)));
+                matP70.Children.Add(FbxP70("SekaiIsEyeHighlight", "bool", "", "", FbxProp.I32(slot.IsEyeHighlight ? 1 : 0)));
+                matP70.Children.Add(FbxP70("SekaiAlphaMode", "KString", "", "", FbxProp.Str(slot.AlphaMode)));
+                matP70.Children.Add(FbxP70("SekaiAlphaCutoff", "Number", "", "", FbxProp.F64(slot.AlphaCutoff)));
+                matP70.Children.Add(FbxP70("SekaiShadowOff", "bool", "", "", FbxProp.I32(shadowOff ? 1 : 0)));
+                matP70.Children.Add(FbxP70("SekaiDefaultSkinColor", "Color", "", "", FbxProp.F64(slot.DefaultSkinColor.r), FbxProp.F64(slot.DefaultSkinColor.g), FbxProp.F64(slot.DefaultSkinColor.b)));
+                matP70.Children.Add(FbxP70("SekaiShadow1SkinColor", "Color", "", "", FbxProp.F64(slot.Shadow1SkinColor.r), FbxProp.F64(slot.Shadow1SkinColor.g), FbxProp.F64(slot.Shadow1SkinColor.b)));
+                matP70.Children.Add(FbxP70("SekaiShadow2SkinColor", "Color", "", "", FbxProp.F64(slot.Shadow2SkinColor.r), FbxProp.F64(slot.Shadow2SkinColor.g), FbxProp.F64(slot.Shadow2SkinColor.b)));
+                matNode.Children.Add(matP70);
+                objects.Add(matNode);
+
+                if (slot.TextureIndex >= 0 && slot.TextureIndex < texIds.Length)
+                {
+                    ConnectOP(texIds[slot.TextureIndex], matId, "DiffuseColor");
+                    if (shadowOff)
+                    {
+                        ConnectOP(texIds[slot.TextureIndex], matId, "EmissiveColor");
+                    }
+                    if (slot.IsEyeHighlight)
+                    {
+                        ConnectOP(texIds[slot.TextureIndex], matId, "TransparencyFactor");
+                    }
+                }
+                if (slot.ShadowTexIndex >= 0 && slot.ShadowTexIndex < texIds.Length)
+                {
+                    ConnectOP(texIds[slot.ShadowTexIndex], matId, "SekaiShadowTex");
+                }
+                if (slot.ValueTexIndex >= 0 && slot.ValueTexIndex < texIds.Length)
+                {
+                    ConnectOP(texIds[slot.ValueTexIndex], matId, "SekaiValueTex");
+                }
+                if (slot.FaceShadowTexIndex >= 0 && slot.FaceShadowTexIndex < texIds.Length)
+                {
+                    ConnectOP(texIds[slot.FaceShadowTexIndex], matId, "SekaiFaceShadowTex");
+                }
+                if (slot.EyelashMaskTexIndex >= 0 && slot.EyelashMaskTexIndex < texIds.Length)
+                {
+                    ConnectOP(texIds[slot.EyelashMaskTexIndex], matId, "SekaiEyelashMaskTex");
+                }
+                return matId;
+            }
 
             foreach (ExtractedMesh em in scene.Meshes)
             {
                 long geomId = AllocId();
                 long modelId = AllocId();
-                long matId = AllocId();
 
                 int vCount = em.Vertices.Length;
+                int totalIdxCount = em.TotalTriangleIndices;
+                int meshTriCount = totalIdxCount / 3;
                 totalVertices += vCount;
-                totalTriangles += em.Triangles.Length / 3;
+                totalTriangles += meshTriCount;
 
                 bool isSkinned = em.BoneWeights != null && em.BoneNodeIndices != null && em.BoneNodeIndices.Length > 0;
                 Matrix4x4 alignM = Matrix4x4.identity;
                 bool hasAlign = isSkinned && meshAlignMap.TryGetValue(em, out alignM);
                 Matrix4x4 alignNrmM = hasAlign ? InvertMatrixSafe(alignM).transpose : Matrix4x4.identity;
+                bool hasUv1 = em.Uv1 != null && em.Uv1.Length == vCount;
 
                 double[] verts = new double[vCount * 3];
                 double[] norms = new double[vCount * 3];
                 double[] uvs = new double[vCount * 2];
+                double[] uvs1 = hasUv1 ? new double[vCount * 2] : null;
                 for (int i = 0; i < vCount; i++)
                 {
                     // Convert Unity left-handed (+X, +Y, +Z) to FBX right-handed (-X, +Y, +Z)
@@ -1785,22 +2307,40 @@ namespace ProSek.Viewer
 
                     uvs[i * 2] = em.Uv0[i].x;
                     uvs[i * 2 + 1] = em.Uv0[i].y;
+                    if (hasUv1)
+                    {
+                        uvs1[i * 2] = em.Uv1[i].x;
+                        uvs1[i * 2 + 1] = em.Uv1[i].y;
+                    }
                 }
 
-                // Reverse triangle winding (t0, t2, t1) for right-handed CCW front faces; negate end-of-polygon index (~t1)
-                int[] uvIndex = new int[em.Triangles.Length];
-                int[] poly = new int[em.Triangles.Length];
-                for (int i = 0; i + 2 < em.Triangles.Length; i += 3)
+                // Concatenate all submesh triangles (reversing winding t0, t2, t1 for RH CCW; negating end-of-polygon ~t1)
+                int[] uvIndex = new int[totalIdxCount];
+                int[] poly = new int[totalIdxCount];
+                int[] matIndices = em.Submeshes.Count > 1 ? new int[meshTriCount] : null;
+                int cursor = 0;
+                int triCursor = 0;
+                for (int si = 0; si < em.Submeshes.Count; si++)
                 {
-                    int t0 = em.Triangles[i];
-                    int t1 = em.Triangles[i + 1];
-                    int t2 = em.Triangles[i + 2];
-                    uvIndex[i] = t0;
-                    uvIndex[i + 1] = t2;
-                    uvIndex[i + 2] = t1;
-                    poly[i] = t0;
-                    poly[i + 1] = t2;
-                    poly[i + 2] = ~t1;
+                    int[] sTris = em.Submeshes[si].Triangles;
+                    for (int i = 0; i + 2 < sTris.Length; i += 3)
+                    {
+                        int t0 = sTris[i];
+                        int t1 = sTris[i + 1];
+                        int t2 = sTris[i + 2];
+                        uvIndex[cursor] = t0;
+                        uvIndex[cursor + 1] = t2;
+                        uvIndex[cursor + 2] = t1;
+                        poly[cursor] = t0;
+                        poly[cursor + 1] = t2;
+                        poly[cursor + 2] = ~t1;
+                        cursor += 3;
+                        if (matIndices != null)
+                        {
+                            matIndices[triCursor] = si;
+                        }
+                        triCursor++;
+                    }
                 }
 
                 var geom = new FbxWriterNode("Geometry", FbxProp.I64(geomId), FbxProp.Str(em.Name + "\u0000\u0001Geometry"), FbxProp.Str("Mesh"));
@@ -1825,12 +2365,33 @@ namespace ProSek.Viewer
                 layerUv.Children.Add(new FbxWriterNode("UVIndex", FbxProp.ArrI32(uvIndex)));
                 geom.Children.Add(layerUv);
 
+                if (hasUv1)
+                {
+                    var layerUv1 = new FbxWriterNode("LayerElementUV", FbxProp.I32(1));
+                    layerUv1.Children.Add(new FbxWriterNode("Version", FbxProp.I32(101)));
+                    layerUv1.Children.Add(new FbxWriterNode("Name", FbxProp.Str("UVMap_SDF")));
+                    layerUv1.Children.Add(new FbxWriterNode("MappingInformationType", FbxProp.Str("ByPolygonVertex")));
+                    layerUv1.Children.Add(new FbxWriterNode("ReferenceInformationType", FbxProp.Str("IndexToDirect")));
+                    layerUv1.Children.Add(new FbxWriterNode("UV", FbxProp.ArrF64(uvs1)));
+                    layerUv1.Children.Add(new FbxWriterNode("UVIndex", FbxProp.ArrI32(uvIndex)));
+                    geom.Children.Add(layerUv1);
+                }
+
                 var layerMat = new FbxWriterNode("LayerElementMaterial", FbxProp.I32(0));
                 layerMat.Children.Add(new FbxWriterNode("Version", FbxProp.I32(101)));
                 layerMat.Children.Add(new FbxWriterNode("Name", FbxProp.Str("")));
-                layerMat.Children.Add(new FbxWriterNode("MappingInformationType", FbxProp.Str("AllSame")));
-                layerMat.Children.Add(new FbxWriterNode("ReferenceInformationType", FbxProp.Str("IndexToDirect")));
-                layerMat.Children.Add(new FbxWriterNode("Materials", FbxProp.ArrI32(new[] { 0 })));
+                if (matIndices != null)
+                {
+                    layerMat.Children.Add(new FbxWriterNode("MappingInformationType", FbxProp.Str("ByPolygon")));
+                    layerMat.Children.Add(new FbxWriterNode("ReferenceInformationType", FbxProp.Str("IndexToDirect")));
+                    layerMat.Children.Add(new FbxWriterNode("Materials", FbxProp.ArrI32(matIndices)));
+                }
+                else
+                {
+                    layerMat.Children.Add(new FbxWriterNode("MappingInformationType", FbxProp.Str("AllSame")));
+                    layerMat.Children.Add(new FbxWriterNode("ReferenceInformationType", FbxProp.Str("IndexToDirect")));
+                    layerMat.Children.Add(new FbxWriterNode("Materials", FbxProp.ArrI32(new[] { 0 })));
+                }
                 geom.Children.Add(layerMat);
 
                 var layerToc = new FbxWriterNode("Layer", FbxProp.I32(0));
@@ -1843,38 +2404,23 @@ namespace ProSek.Viewer
                     layerToc.Children.Add(le);
                 }
                 geom.Children.Add(layerToc);
+
+                if (hasUv1)
+                {
+                    var layerToc1 = new FbxWriterNode("Layer", FbxProp.I32(1));
+                    layerToc1.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+                    var le1 = new FbxWriterNode("LayerElement");
+                    le1.Children.Add(new FbxWriterNode("Type", FbxProp.Str("LayerElementUV")));
+                    le1.Children.Add(new FbxWriterNode("TypedIndex", FbxProp.I32(1)));
+                    layerToc1.Children.Add(le1);
+                    geom.Children.Add(layerToc1);
+                }
                 objects.Add(geom);
 
-                double alpha = Mathf.Clamp01(em.BaseColor.a);
-                double transp = 1.0 - alpha;
-                var matNode = new FbxWriterNode("Material", FbxProp.I64(matId), FbxProp.Str(em.MaterialName + "\u0000\u0001Material"), FbxProp.Str(""));
-                matNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(102)));
-                matNode.Children.Add(new FbxWriterNode("ShadingModel", FbxProp.Str("phong")));
-                matNode.Children.Add(new FbxWriterNode("MultiLayer", FbxProp.I32(0)));
-                var matP70 = new FbxWriterNode("Properties70");
-                matP70.Children.Add(FbxP70("ShadingModel", "KString", "", "", FbxProp.Str("phong")));
-                matP70.Children.Add(FbxP70("DiffuseColor", "Color", "", "A", FbxProp.F64(em.BaseColor.r), FbxProp.F64(em.BaseColor.g), FbxProp.F64(em.BaseColor.b)));
-                matP70.Children.Add(FbxP70("DiffuseFactor", "Number", "", "A", FbxProp.F64(1.0)));
-                matP70.Children.Add(FbxP70("AmbientColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
-                matP70.Children.Add(FbxP70("AmbientFactor", "Number", "", "A", FbxProp.F64(0.0)));
-                matP70.Children.Add(FbxP70("SpecularColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
-                matP70.Children.Add(FbxP70("SpecularFactor", "Number", "", "A", FbxProp.F64(0.0)));
-                matP70.Children.Add(FbxP70("Shininess", "Number", "", "A", FbxProp.F64(2.0)));
-                matP70.Children.Add(FbxP70("ShininessExponent", "Number", "", "A", FbxProp.F64(2.0)));
-                matP70.Children.Add(FbxP70("EmissiveColor", "Color", "", "A", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
-                matP70.Children.Add(FbxP70("EmissiveFactor", "Number", "", "A", FbxProp.F64(0.0)));
-                matP70.Children.Add(FbxP70("TransparentColor", "Color", "", "A", FbxProp.F64(transp), FbxProp.F64(transp), FbxProp.F64(transp)));
-                matP70.Children.Add(FbxP70("TransparencyFactor", "Number", "", "A", FbxProp.F64(transp)));
-                matP70.Children.Add(FbxP70("Opacity", "Number", "", "A", FbxProp.F64(alpha)));
-                matNode.Children.Add(matP70);
-                objects.Add(matNode);
-                if (em.TextureIndex >= 0 && em.TextureIndex < texIds.Length)
+                var matIds = new long[em.Submeshes.Count];
+                for (int si = 0; si < em.Submeshes.Count; si++)
                 {
-                    ConnectOP(texIds[em.TextureIndex], matId, "DiffuseColor");
-                    if (em.MaterialName.IndexOf("_ehl_", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        ConnectOP(texIds[em.TextureIndex], matId, "TransparencyFactor");
-                    }
+                    matIds[si] = EmitFbxMaterial(em.Submeshes[si].Material);
                 }
 
                 string meshModelName = em.Name;
@@ -1907,7 +2453,70 @@ namespace ProSek.Viewer
                     : 0L;
                 ConnectOO(modelId, parentMeshId);
                 ConnectOO(geomId, modelId);
-                ConnectOO(matId, modelId);
+                for (int si = 0; si < matIds.Length; si++)
+                {
+                    ConnectOO(matIds[si], modelId);
+                }
+
+                // BlendShape deformer -> BlendShapeChannel sub-deformers -> sparse Shape geometries
+                if (em.BlendShapes != null && em.BlendShapes.Count > 0)
+                {
+                    long bsId = AllocId();
+                    var bsNode = new FbxWriterNode("Deformer", FbxProp.I64(bsId), FbxProp.Str(em.Name + "_BlendShape\u0000\u0001Deformer"), FbxProp.Str("BlendShape"));
+                    bsNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+                    objects.Add(bsNode);
+                    ConnectOO(bsId, geomId);
+
+                    for (int s = 0; s < em.BlendShapes.Count; s++)
+                    {
+                        RawBlendShape bs = em.BlendShapes[s];
+                        totalBlendShapes++;
+                        long chanId = AllocId();
+                        long shapeGeomId = AllocId();
+                        double fullW = bs.FullWeight > 0f ? bs.FullWeight : 100.0;
+
+                        var chanNode = new FbxWriterNode("Deformer", FbxProp.I64(chanId), FbxProp.Str(bs.Name + "\u0000\u0001SubDeformer"), FbxProp.Str("BlendShapeChannel"));
+                        chanNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+                        chanNode.Children.Add(new FbxWriterNode("DeformPercent", FbxProp.F64(0.0)));
+                        chanNode.Children.Add(new FbxWriterNode("FullWeights", FbxProp.ArrF64(new[] { fullW })));
+                        var chanP70 = new FbxWriterNode("Properties70");
+                        chanP70.Children.Add(FbxP70("DeformPercent", "Number", "", "A", FbxProp.F64(0.0)));
+                        chanNode.Children.Add(chanP70);
+
+                        int sparseCount = bs.Indices != null ? bs.Indices.Length : 0;
+                        int[] sparseIdx = sparseCount > 0 ? bs.Indices : Array.Empty<int>();
+                        double[] shapeVerts = new double[sparseCount * 3];
+                        double[] shapeNorms = new double[sparseCount * 3];
+                        for (int k = 0; k < sparseCount; k++)
+                        {
+                            Vector3 dpRh = new Vector3(-bs.DeltaPos[k].x, bs.DeltaPos[k].y, bs.DeltaPos[k].z);
+                            Vector3 dnRh = new Vector3(-bs.DeltaNormals[k].x, bs.DeltaNormals[k].y, bs.DeltaNormals[k].z);
+                            if (hasAlign)
+                            {
+                                // Deltas transform by linear 3x3 ONLY (no translation!)
+                                dpRh = alignM.MultiplyVector(dpRh);
+                                dnRh = alignNrmM.MultiplyVector(dnRh);
+                            }
+                            shapeVerts[k * 3] = dpRh.x;
+                            shapeVerts[k * 3 + 1] = dpRh.y;
+                            shapeVerts[k * 3 + 2] = dpRh.z;
+                            shapeNorms[k * 3] = dnRh.x;
+                            shapeNorms[k * 3 + 1] = dnRh.y;
+                            shapeNorms[k * 3 + 2] = dnRh.z;
+                        }
+
+                        var shapeGeom = new FbxWriterNode("Geometry", FbxProp.I64(shapeGeomId), FbxProp.Str(bs.Name + "\u0000\u0001Geometry"), FbxProp.Str("Shape"));
+                        shapeGeom.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
+                        shapeGeom.Children.Add(new FbxWriterNode("Indexes", FbxProp.ArrI32(sparseIdx)));
+                        shapeGeom.Children.Add(new FbxWriterNode("Vertices", FbxProp.ArrF64(shapeVerts)));
+                        shapeGeom.Children.Add(new FbxWriterNode("Normals", FbxProp.ArrF64(shapeNorms)));
+
+                        objects.Add(chanNode);
+                        objects.Add(shapeGeom);
+                        ConnectOO(chanId, bsId);
+                        ConnectOO(shapeGeomId, chanId);
+                    }
+                }
 
                 if (isSkinned)
                 {
@@ -2183,7 +2792,10 @@ namespace ProSek.Viewer
                 NodeCount = scene.Transforms.Count,
                 SkinCount = skinCount,
                 TextureCount = scene.TexturePngs.Count,
+                BlendShapeCount = totalBlendShapes,
+                LightmapCount = scene.LightmapCount,
                 HasAnimation = hasAnim,
+                ShadowOff = shadowOff,
             };
             return outPath;
         }

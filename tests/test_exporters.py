@@ -200,6 +200,45 @@ class ExporterReimportTest(unittest.TestCase):
             self.assertGreaterEqual(len(ehl_mats), 1)
             self.assertEqual(ehl_mats[0].alpha_mode, "MASK")
 
+            # Miku's original unified Sekai Face mesh must preserve all 59 blendshapes, UV1, and supplied face lightmaps
+            required_shapes = {
+                "BS_mouth.mouth_a",
+                "BS_mouth.mouth_i",
+                "BS_mouth.mouth_u",
+                "BS_mouth.mouth_e",
+                "BS_mouth.mouth_o",
+                "BS_eye.eye_close",
+                "BS_eye.eye_wink_L",
+                "BS_eye.eye_wink_R",
+            }
+            self.assertEqual(fbx_info["blendshape_count"], 59)
+            self.assertEqual(fbx_info["shape_geom_count"], 59)
+            self.assertEqual(glb_info["blendshape_count"], 59)
+            self.assertTrue(required_shapes.issubset(set(fbx_info["blendshape_names"])))
+            self.assertTrue(required_shapes.issubset(set(glb_info["blendshape_names"])))
+            self.assertGreaterEqual(fbx_info["max_uv_layers"], 2)
+            self.assertTrue(glb_info["has_uv1"])
+            self.assertGreaterEqual(fbx_info["lightmap_link_count"], 9)
+            face_mat = model.materials.get("mtl_chr_00")
+            self.assertIsNotNone(face_mat)
+            self.assertIsNotNone(face_mat.shadow_texture)
+            self.assertIsNotNone(face_mat.value_texture)
+            self.assertEqual(face_mat.face_shadow_texture, "faceSdf")
+
+    def test_shadow_off_import_export_option(self) -> None:
+        model, _ = _make_synthetic_skinned_model_and_anim()
+        with tempfile.TemporaryDirectory() as tmp:
+            glb_path = Path(tmp) / "synth_shadow_off.glb"
+            fbx_path = Path(tmp) / "synth_shadow_off.fbx"
+            glb_rep = export_glb(model, glb_path, shadow_off=True)
+            fbx_rep = export_fbx(model, fbx_path, shadow_off=True)
+            self.assertTrue(glb_rep["shadow_off"])
+            self.assertTrue(fbx_rep["shadow_off"])
+            self.assertIn(b"KHR_materials_unlit", glb_path.read_bytes())
+            self.assertIn(b"SekaiShadowOff", fbx_path.read_bytes())
+            self.assertEqual(read_glb_summary(glb_path)["vertex_count"], 4)
+            self.assertEqual(read_fbx_summary(fbx_path)["vertex_count"], 4)
+
     def test_real_stage_glb_and_fbx_preserve_hierarchy_nodes(self) -> None:
         cfg = load_game_config()
         if not cfg.store_root.is_dir():
