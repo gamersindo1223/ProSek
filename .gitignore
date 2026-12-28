@@ -54,6 +54,9 @@ viewer/ProSekViewer/Assets/StreamingAssets/prosek/*.json.meta
 /tools/dnspy/
 /tools/ilspy/
 /tools/fbx_viewer/vendor/
+/tools/model_import/.local/
+/tools/model_import/*/obj/
+/tools/model_import/*/bin/
 
 # Unity generated / cache directories
 viewer/ProSekViewer/[Ll]ibrary/

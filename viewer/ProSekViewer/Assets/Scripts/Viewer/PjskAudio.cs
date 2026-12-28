@@ -38,6 +38,20 @@ namespace ProSek.Viewer
         public string LoadedFilePath { get; private set; }
 
         private float _volume = 1f;
+        private bool _muted;
+
+        public bool Muted
+        {
+            get => _muted;
+            set
+            {
+                _muted = value;
+                if (_source != null)
+                {
+                    _source.mute = _muted;
+                }
+            }
+        }
 
         public float Volume
         {
@@ -269,6 +283,7 @@ namespace ProSek.Viewer
                     _source.loop = false;
                     _source.spatialBlend = 0f;
                     _source.volume = _volume;
+                    _source.mute = _muted;
                 }
                 _source.clip = clip;
                 _loadedFor = bundleSuffix;

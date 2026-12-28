@@ -25,7 +25,10 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("github_token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,})\b")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    ("env_secret_assignment", re.compile(r"PROSEK_MASTER_(?:KEY|IV)_HEX\s*=\s*[0-9a-fA-F]{16,}")),
+    ("env_secret_assignment", re.compile(
+        r"(?:PROSEK_MASTER_(?:KEY|IV)_HEX|UMA_(?:DB_BASE|DB|GLOBAL_DB|AB)_KEY_HEX)"
+        r"[\"']?\s*[:=]\s*[\"']?[0-9a-f]{16,}", re.IGNORECASE,
+    )),
 ]
 
 # One-way SHA-256 digests of forbidden 16-byte master-data key/IV (lowercase hex and ASCII),
@@ -59,7 +62,14 @@ def _dotenv_secret_fragments() -> list[tuple[str, str]]:
         return []
     cfg = load_game_config()
     fragments: list[tuple[str, str]] = []
-    for key in ("PROSEK_MASTER_KEY_HEX", "PROSEK_MASTER_IV_HEX"):
+    for key in (
+        "PROSEK_MASTER_KEY_HEX",
+        "PROSEK_MASTER_IV_HEX",
+        "UMA_DB_BASE_KEY_HEX",
+        "UMA_DB_KEY_HEX",
+        "UMA_GLOBAL_DB_KEY_HEX",
+        "UMA_AB_KEY_HEX",
+    ):
         val = (cfg.env_get(key) or "").strip()
         if not val:
             continue
@@ -135,11 +145,11 @@ class HardcodeLintTest(unittest.TestCase):
                     continue
                 for rule_name, rx in GLOBAL_FORBIDDEN_PATTERNS:
                     if rx.search(line):
-                        violations.append(f"{rel}:{lineno} [{rule_name}] {line.strip()[:120]}")
+                        violations.append(f"{rel}:{lineno} [{rule_name}] <redacted>")
                 if not is_generated and path.suffix in (".py", ".cs"):
                     for rule_name, rx in HANDWRITTEN_CODE_FORBIDDEN:
                         if rx.search(line):
-                            violations.append(f"{rel}:{lineno} [{rule_name}] {line.strip()[:120]}")
+                            violations.append(f"{rel}:{lineno} [{rule_name}] <redacted>")
 
         self.assertEqual(
             violations,

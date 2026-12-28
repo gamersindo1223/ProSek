@@ -125,7 +125,7 @@ namespace ProSek.Viewer
         private readonly List<GameObject> _dancers = new List<GameObject>();
         private readonly List<GameObject> _attachments = new List<GameObject>();
         private readonly List<PlayableGraph> _graphs = new List<PlayableGraph>();
-        private readonly List<AnimationClipPlayable> _playables = new List<AnimationClipPlayable>();
+        private readonly List<(AnimationClipPlayable motion, AnimationClipPlayable face)> _playables = new();
         private readonly List<ActorState> _actors = new List<ActorState>();
         private readonly Dictionary<(bool isInsert, int slot), ActorState> _actorByKey =
             new Dictionary<(bool isInsert, int slot), ActorState>();
@@ -154,6 +154,17 @@ namespace ProSek.Viewer
 
         /// <summary>Offset between character timeline and camera timeline (0s; both share the MV Timeline clock).</summary>
         public float StartOffset { get; set; } = 0f;
+
+        internal ModelCast Cast;
+        readonly List<ImportedDancer> _imports = new List<ImportedDancer>();
+
+        void BindCast(GameObject actor, int slot)
+        {
+            var choice = Cast?.Get(slot);
+            if (choice == null) return;
+            var imported = ImportedDancer.Attach(actor, Cast, choice);
+            if (imported) _imports.Add(imported);
+        }
 
         /// <summary>
         /// Uniform scale for each dancer. Project Sekai stages, props, camera paths,
@@ -184,6 +195,8 @@ namespace ProSek.Viewer
         public int LoadDancers(int musicId, IReadOnlyList<int> characterIds, bool withMotion)
         {
             Clear();
+            if (!withMotion) Cast = null;
+            if (Cast != null) Cast.Error = null;
             _standaloneMode = !withMotion;
 
             if (!withMotion)
@@ -207,6 +220,11 @@ namespace ProSek.Viewer
             Sekai.Core.MusicVideoData mvData = LoadMvData(musicId);
             TimelineAsset timeline = LoadCharacterTimeline(musicId, out AnimationClip[] allClips);
             _motion = PickDefaultMotion(allClips);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            var args = Environment.GetCommandLineArgs();
+            bool forceFallback = args.Contains("--preview") && args.Contains("--cast-fallback");
+            if (forceFallback) timeline = null;
+#endif
 
             if (timeline != null)
             {
@@ -218,45 +236,30 @@ namespace ProSek.Viewer
                 }
             }
 
-            // Fallback when TimelineAsset is unavailable
-            var fallbackIds = new List<int>();
-            if (mvData != null && mvData.characterInfos != null && mvData.characterInfos.Length > 0)
-            {
-                for (int i = 0; i < mvData.characterInfos.Length; i++)
-                {
-                    if (!mvData.characterInfos[i].isInsertCharacter)
-                    {
-                        fallbackIds.Add(mvData.characterInfos[i].id);
-                    }
-                }
-            }
-            if (fallbackIds.Count == 0 && characterIds != null)
-            {
-                fallbackIds.AddRange(characterIds);
-            }
-            if (fallbackIds.Count == 0)
-            {
-                return 0;
-            }
-
-            bool hasPerSlotMotion = allClips.Count(c => c.name.StartsWith($"motion_{musicId:04d}_", StringComparison.Ordinal)) >= 2;
+            // Slot numbers refer to main performers, not insert characters.
+            var main = mvData?.characterInfos?.Where(c => !c.isInsertCharacter).ToArray();
+            bool hasMvChar = main != null && main.Length > 0;
+            int count = hasMvChar ? main.Length : (characterIds?.Count ?? 0);
+            string motionName = $"motion_{musicId:0000}";
+            string faceName = $"face_{musicId:0000}";
+            bool hasPerSlotMotion = allClips.Count(c => c.name.StartsWith(motionName + "_", StringComparison.Ordinal)) >= 2;
             int loaded = 0;
-            for (int i = 0; i < fallbackIds.Count; i++)
+            for (int i = 0; i < count; i++)
             {
-                AnimationClip slotClip = PickSlotMotion(allClips, musicId, i, _motion);
-                bool useRealFormation = hasPerSlotMotion && slotClip != null;
-                bool hasMvChar = mvData != null && mvData.characterInfos != null && i < mvData.characterInfos.Length;
-                Sekai.Core.CharacterInfo mvChar = hasMvChar ? mvData.characterInfos[i] : default;
-                GameObject dancer = LoadDancerModel(fallbackIds[i], mvChar, hasMvChar, i, fallbackIds.Count, useRealFormation);
-                if (dancer != null)
-                {
-                    loaded++;
-                    if (slotClip != null)
-                    {
-                        PlaySingleClip(dancer, slotClip);
-                    }
-                }
+                var mvChar = hasMvChar ? main[i] : default;
+                int id = hasMvChar ? mvChar.id : characterIds[i];
+                var motion = PickSlotClip(allClips, motionName, i) ?? _motion;
+                var face = PickSlotClip(allClips, faceName, i);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+                if (forceFallback) Debug.Log($"[ProSek] fallback slot {i + 1}: motion={motion?.name} face={face?.name}");
+#endif
+                var dancer = LoadDancerModel(id, mvChar, hasMvChar, i, count, hasPerSlotMotion && motion != null);
+                if (dancer == null) continue;
+                BindCast(dancer, i);
+                loaded++;
+                if (motion != null) PlayClips(dancer, motion, face);
             }
+            Sample(0f);
             return loaded;
         }
 
@@ -334,7 +337,8 @@ namespace ProSek.Viewer
                 isInsert = true;
                 return true;
             }
-            if (rest.Length == 0 || string.Equals(rest, "Override", StringComparison.OrdinalIgnoreCase))
+            if (rest.Length == 0 || string.Equals(rest, "Override", StringComparison.OrdinalIgnoreCase) ||
+                rest.Equals("_Female", StringComparison.OrdinalIgnoreCase) || rest.Equals("_Male", StringComparison.OrdinalIgnoreCase))
             {
                 isInsert = false;
                 return true;
@@ -520,6 +524,24 @@ namespace ProSek.Viewer
                 else mainInfoIndices.Add(i);
             }
 
+            // Map character IDs (both raw and base character IDs) to main cast slots so insert
+            // characters (e.g. song 0630) follow the user's custom cast replacement for that character.
+            var mainSlotByCharId = new Dictionary<int, int>();
+            void MapCharSlot(int cid, int slotIdx)
+            {
+                if (cid <= 0) return;
+                if (!mainSlotByCharId.ContainsKey(cid)) mainSlotByCharId[cid] = slotIdx;
+                int baseId = _master != null ? _master.ResolveBaseCharacterId(cid) : cid;
+                if (baseId > 0 && !mainSlotByCharId.ContainsKey(baseId)) mainSlotByCharId[baseId] = slotIdx;
+            }
+            if (fallbackCharacterIds != null)
+            {
+                for (int fi = 0; fi < fallbackCharacterIds.Count; fi++)
+                    MapCharSlot(fallbackCharacterIds[fi], fi);
+            }
+            for (int mi = 0; mi < mainInfoIndices.Count; mi++)
+                MapCharSlot(mvChars[mainInfoIndices[mi]].id, mi);
+
             int loaded = 0;
             foreach (var key in orderedKeys)
             {
@@ -576,6 +598,16 @@ namespace ProSek.Viewer
                     continue;
                 }
 
+                // Some songs have parallel motion and face layers for different native rig sizes.
+                // Keep shared layers and the one matching the driver, never blend both variants.
+                if (atList != null && atList.Any(t => t.name.EndsWith("_Female", StringComparison.OrdinalIgnoreCase)) &&
+                    atList.Any(t => t.name.EndsWith("_Male", StringComparison.OrdinalIgnoreCase)))
+                {
+                    string figure = _master?.Character(_master.ResolveBaseCharacterId(charId))?.figure;
+                    string other = figure is "mens" or "boys" ? "_Female" : "_Male";
+                    atList.RemoveAll(t => t.name.EndsWith(other, StringComparison.OrdinalIgnoreCase));
+                }
+
                 GameObject dancer = LoadDancerModel(
                     charId,
                     mvChar,
@@ -586,11 +618,38 @@ namespace ProSek.Viewer
                     key.isInsert ? $"Dancer_{charId}_ins{key.slot}" : $"Dancer_{charId}_{key.slot}",
                     out float actorHeight,
                     out float actorHeelOffset);
+                if (!dancer && !key.isInsert && Cast?.Get(key.slot) != null && fallbackCharacterIds != null)
+                {
+                    // A missing costume should not silence an assigned slot. Reuse only the skeleton,
+                    // never the other actor or its graph, placement or clock.
+                    foreach (int id in fallbackCharacterIds)
+                    {
+                        dancer = LoadDancerModel(id, default, false, key.slot, orderedKeys.Count, true,
+                            $"Dancer_{charId}_{key.slot}", out actorHeight, out actorHeelOffset);
+                        if (dancer) break;
+                    }
+                    if (!dancer) Cast.Error = $"No cached driver for slot {key.slot + 1}";
+                }
                 if (dancer == null)
                 {
                     continue;
                 }
 
+                if (!key.isInsert)
+                {
+                    MapCharSlot(charId, key.slot);
+                    BindCast(dancer, key.slot);
+                }
+                else if (Cast != null)
+                {
+                    int baseCid = _master != null ? _master.ResolveBaseCharacterId(charId) : charId;
+                    if ((mainSlotByCharId.TryGetValue(charId, out int insertMappedSlot) ||
+                         mainSlotByCharId.TryGetValue(baseCid, out insertMappedSlot)) &&
+                        Cast.Get(insertMappedSlot) != null)
+                    {
+                        BindCast(dancer, insertMappedSlot);
+                    }
+                }
                 Renderer[] actorRenderers = dancer.GetComponentsInChildren<Renderer>(true);
                 var actorParts = new ActorPartKind[actorRenderers.Length];
                 for (int ri = 0; ri < actorRenderers.Length; ri++)
@@ -637,6 +696,13 @@ namespace ProSek.Viewer
                 loaded++;
             }
 
+            if (loaded > 0 && Cast != null)
+                foreach (int slot in Cast.Slots)
+                    if (!_actorByKey.ContainsKey((false, slot)))
+                    {
+                        Cast.Error = $"No playable character track for slot {slot + 1}";
+                        Debug.LogWarning("[ProSek] " + Cast.Error);
+                    }
             Debug.Log($"[ProSek] character timeline {musicId:0000}: built {loaded} actor(s) ({_actors.Count(a => a.IsInsert)} insert)");
             return loaded;
         }
@@ -745,13 +811,12 @@ namespace ProSek.Viewer
                    ?? clips.OrderByDescending(c => c.length).FirstOrDefault();
         }
 
-        private static AnimationClip PickSlotMotion(AnimationClip[] clips, int musicId, int slot, AnimationClip fallback)
+        private static AnimationClip PickSlotClip(AnimationClip[] clips, string sharedName, int slot)
         {
-            if (clips == null || clips.Length == 0) return fallback;
-            string exact = $"motion_{musicId:04d}_{slot + 1:00}";
-            AnimationClip match = clips.FirstOrDefault(c => string.Equals(c.name, exact, StringComparison.Ordinal))
-                                  ?? clips.FirstOrDefault(c => c.name.StartsWith(exact + "_", StringComparison.Ordinal));
-            return match ?? fallback;
+            string exact = $"{sharedName}_{slot + 1:00}";
+            return clips.FirstOrDefault(c => c.name == exact)
+                ?? clips.FirstOrDefault(c => c.name.StartsWith(exact + "_", StringComparison.Ordinal))
+                ?? clips.FirstOrDefault(c => c.name == sharedName);
         }
 
         private GameObject LoadDancerModel(
@@ -1373,7 +1438,7 @@ namespace ProSek.Viewer
             return withSkins ?? pool.OrderByDescending(go => go.GetComponentsInChildren<Transform>(true).Length).First();
         }
 
-        private void PlaySingleClip(GameObject dancer, AnimationClip clip)
+        private void PlayClips(GameObject dancer, AnimationClip clip, AnimationClip faceClip = null)
         {
             Animator animator = dancer.GetComponent<Animator>() ?? dancer.GetComponentInChildren<Animator>();
             if (animator == null)
@@ -1386,17 +1451,33 @@ namespace ProSek.Viewer
 
             PlayableGraph graph = PlayableGraph.Create($"ProSekDancer_{dancer.name}");
             graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
-            AnimationClipPlayable playable = AnimationClipPlayable.Create(graph, clip);
-            playable.SetApplyFootIK(false);
-            playable.SetApplyPlayableIK(false);
+            AnimationClipPlayable CreateClip(AnimationClip source)
+            {
+                var playable = AnimationClipPlayable.Create(graph, source);
+                playable.SetApplyFootIK(false);
+                playable.SetApplyPlayableIK(false);
+                return playable;
+            }
 
-            AnimationPlayableOutput output = AnimationPlayableOutput.Create(graph, "dancer", animator);
-            output.SetSourcePlayable(playable);
+            var motion = CreateClip(clip);
+            AnimationClipPlayable face = default;
+            var output = AnimationPlayableOutput.Create(graph, "dancer", animator);
+            if (faceClip != null && faceClip != clip)
+            {
+                face = CreateClip(faceClip);
+                var mixer = AnimationLayerMixerPlayable.Create(graph, 2);
+                graph.Connect(motion, 0, mixer, 0);
+                graph.Connect(face, 0, mixer, 1);
+                mixer.SetInputWeight(0, 1f);
+                mixer.SetInputWeight(1, 1f);
+                output.SetSourcePlayable(mixer);
+            }
+            else output.SetSourcePlayable(motion);
             graph.Play();
-            graph.Evaluate(0f);
+            if (_standaloneMode) graph.Evaluate(0f);
 
             _graphs.Add(graph);
-            _playables.Add(playable);
+            _playables.Add((motion, face));
         }
 
         /// <summary>
@@ -1659,6 +1740,13 @@ namespace ProSek.Viewer
         /// <summary>Evaluate every dancer at an absolute time, shared with the camera.</summary>
         public void Sample(float time)
         {
+            SampleNative(time);
+            foreach (var imported in _imports)
+                if (imported && imported.isActiveAndEnabled) imported.Sample(time);
+        }
+
+        private void SampleNative(float time)
+        {
             float local = Mathf.Max(0f, time - StartOffset);
 
             if (_actors.Count > 0)
@@ -1769,10 +1857,13 @@ namespace ProSek.Viewer
 
             for (int i = 0; i < _playables.Count && i < _graphs.Count; i++)
             {
-                if (_graphs[i].IsValid() && _playables[i].IsValid())
+                var (motion, face) = _playables[i];
+                if (_graphs[i].IsValid() && motion.IsValid())
                 {
-                    _playables[i].SetTime(local);
+                    motion.SetTime(local);
+                    if (face.IsValid()) face.SetTime(local);
                     _graphs[i].Evaluate(0f);
+                    Debug.Assert(!face.IsValid() || motion.GetTime() == face.GetTime(), "Fallback face and motion clocks diverged.");
                 }
             }
         }
@@ -1890,7 +1981,7 @@ namespace ProSek.Viewer
             {
                 if (dancer != null && _motion != null)
                 {
-                    PlaySingleClip(dancer, _motion);
+                    PlayClips(dancer, _motion);
                 }
             }
             StandalonePlaying = true;
@@ -1943,6 +2034,7 @@ namespace ProSek.Viewer
         {
             DestroyGraphs();
             _shadowRig.Clear();
+            _imports.Clear();
             _actors.Clear();
             _actorByKey.Clear();
             _availableClips.Clear();

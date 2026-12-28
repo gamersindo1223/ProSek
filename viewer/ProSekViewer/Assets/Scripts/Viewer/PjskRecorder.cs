@@ -6,6 +6,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Unity.Collections;
 using UnityEngine;
+using UnityEngine.Rendering;
 using ProSek.Core;
 using Debug = UnityEngine.Debug;
 
@@ -19,8 +20,11 @@ namespace ProSek.Viewer
     public class PjskRecorder : MonoBehaviour
     {
         private RenderTexture _captureRt;
+        private RenderTexture[] _captureRing;
+        private int _ringIndex;
         private Texture2D _readbackTex;
         private BlockingCollection<byte[]> _frameQueue;
+        private ConcurrentBag<byte[]> _bufferPool;
         private Task _writerTask;
         private Process _ffmpegProc;
 
@@ -134,13 +138,16 @@ namespace ProSek.Viewer
             _tempVideoPath = _finalOutputPath + ".part.mp4";
 
             EnsureBuffers(Width, Height);
+            _ringIndex = 0;
             _frameQueue = new BlockingCollection<byte[]>(48);
+            _bufferPool = new ConcurrentBag<byte[]>();
             _usingFfmpeg = TryStartFfmpegPipe(Width, Height, Fps, _tempVideoPath, out _ffmpegProc);
 
             if (_usingFfmpeg)
             {
                 Process proc = _ffmpegProc;
                 BlockingCollection<byte[]> queue = _frameQueue;
+                ConcurrentBag<byte[]> pool = _bufferPool;
                 _writerTask = Task.Run(() =>
                 {
                     try
@@ -149,6 +156,10 @@ namespace ProSek.Viewer
                         foreach (byte[] frame in queue.GetConsumingEnumerable())
                         {
                             stdin.Write(frame, 0, frame.Length);
+                            if (pool != null && pool.Count < 48)
+                            {
+                                pool.Add(frame);
+                            }
                         }
                         stdin.Flush();
                         stdin.Close();
@@ -165,6 +176,7 @@ namespace ProSek.Viewer
                 Directory.CreateDirectory(_fallbackFramesDir);
                 _finalOutputPath = _fallbackFramesDir;
                 BlockingCollection<byte[]> queue = _frameQueue;
+                ConcurrentBag<byte[]> pool = _bufferPool;
                 int fw = Width;
                 int fh = Height;
                 string fdir = _fallbackFramesDir;
@@ -175,6 +187,10 @@ namespace ProSek.Viewer
                     {
                         idx++;
                         File.WriteAllBytes(Path.Combine(fdir, $"frame_{idx:00000}.rgb24"), raw);
+                        if (pool != null && pool.Count < 48)
+                        {
+                            pool.Add(raw);
+                        }
                     }
                 });
             }
@@ -203,6 +219,15 @@ namespace ProSek.Viewer
             }
         }
 
+        private static byte[] RentBuffer(ConcurrentBag<byte[]> pool, int length)
+        {
+            if (pool != null && pool.TryTake(out byte[] buf) && buf != null && buf.Length == length)
+            {
+                return buf;
+            }
+            return new byte[length];
+        }
+
         public void CaptureFrame(LivePvPlayer pvPlayer, Camera freeCamera, Texture videoTexture)
         {
             if (!IsRecording || _frameQueue == null || _frameQueue.IsAddingCompleted)
@@ -211,6 +236,36 @@ namespace ProSek.Viewer
             }
 
             EnsureBuffers(Width, Height);
+
+            if (SystemInfo.supportsAsyncGPUReadback && _captureRing != null && _captureRing.Length > 0)
+            {
+                RenderTexture rt = _captureRing[_ringIndex % _captureRing.Length];
+                _ringIndex++;
+                RenderSourceToTarget(rt, pvPlayer, freeCamera, videoTexture);
+
+                BlockingCollection<byte[]> queue = _frameQueue;
+                ConcurrentBag<byte[]> pool = _bufferPool;
+                RecordedFrames++;
+                AsyncGPUReadback.Request(rt, 0, TextureFormat.RGBA32, req =>
+                {
+                    if (req.hasError || queue == null || queue.IsAddingCompleted)
+                    {
+                        return;
+                    }
+                    try
+                    {
+                        NativeArray<byte> data = req.GetData<byte>();
+                        byte[] frameBytes = RentBuffer(pool, data.Length);
+                        NativeArray<byte>.Copy(data, frameBytes, frameBytes.Length);
+                        queue.Add(frameBytes);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                });
+                return;
+            }
+
             RenderSourceToTarget(_captureRt, pvPlayer, freeCamera, videoTexture);
 
             RenderTexture prev = RenderTexture.active;
@@ -219,12 +274,12 @@ namespace ProSek.Viewer
             RenderTexture.active = prev;
 
             NativeArray<byte> native = _readbackTex.GetRawTextureData<byte>();
-            byte[] frameBytes = new byte[native.Length];
-            NativeArray<byte>.Copy(native, frameBytes, frameBytes.Length);
+            byte[] syncBytes = RentBuffer(_bufferPool, native.Length);
+            NativeArray<byte>.Copy(native, syncBytes, syncBytes.Length);
 
             try
             {
-                _frameQueue.Add(frameBytes);
+                _frameQueue.Add(syncBytes);
                 RecordedFrames++;
             }
             catch (Exception)
@@ -237,6 +292,11 @@ namespace ProSek.Viewer
             if (!IsRecording)
             {
                 return LastOutputPath;
+            }
+
+            if (SystemInfo.supportsAsyncGPUReadback)
+            {
+                AsyncGPUReadback.WaitAllRequests();
             }
 
             IsRecording = false;
@@ -269,6 +329,7 @@ namespace ProSek.Viewer
             {
                 _frameQueue?.Dispose();
                 _frameQueue = null;
+                _bufferPool = null;
                 _writerTask = null;
                 IsFinalizing = false;
             }
@@ -282,6 +343,11 @@ namespace ProSek.Viewer
             {
                 onFinished?.Invoke(LastOutputPath);
                 return;
+            }
+
+            if (SystemInfo.supportsAsyncGPUReadback)
+            {
+                AsyncGPUReadback.WaitAllRequests();
             }
 
             IsRecording = false;
@@ -299,6 +365,7 @@ namespace ProSek.Viewer
             float durSec = RecordedSeconds;
 
             _frameQueue = null;
+            _bufferPool = null;
             _writerTask = null;
             _ffmpegProc = null;
 
@@ -401,7 +468,7 @@ namespace ProSek.Viewer
             }
             string args = string.Format(
                 CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgb24 -s {0}x{1} -r {2} -i - -vf vflip -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -movflags +faststart \"{3}\"",
+                "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - -vf vflip -c:v libx264 -preset superfast -crf 18 -pix_fmt yuv420p -movflags +faststart \"{3}\"",
                 w, h, fps, outVideoPath);
             try
             {
@@ -466,8 +533,29 @@ namespace ProSek.Viewer
             }
             if (_captureRt == null)
             {
-                _captureRt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGBHalf);
+                _captureRt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
                 _captureRt.Create();
+            }
+            if (_captureRing != null && (_captureRing.Length == 0 || _captureRing[0] == null || _captureRing[0].width != w || _captureRing[0].height != h))
+            {
+                for (int i = 0; i < _captureRing.Length; i++)
+                {
+                    if (_captureRing[i] != null)
+                    {
+                        _captureRing[i].Release();
+                        Destroy(_captureRing[i]);
+                    }
+                }
+                _captureRing = null;
+            }
+            if (_captureRing == null)
+            {
+                _captureRing = new RenderTexture[3];
+                for (int i = 0; i < _captureRing.Length; i++)
+                {
+                    _captureRing[i] = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
+                    _captureRing[i].Create();
+                }
             }
             if (_readbackTex != null && (_readbackTex.width != w || _readbackTex.height != h))
             {
@@ -476,7 +564,7 @@ namespace ProSek.Viewer
             }
             if (_readbackTex == null)
             {
-                _readbackTex = new Texture2D(w, h, TextureFormat.RGB24, false);
+                _readbackTex = new Texture2D(w, h, TextureFormat.RGBA32, false);
             }
         }
 
@@ -520,6 +608,18 @@ namespace ProSek.Viewer
                 _captureRt.Release();
                 Destroy(_captureRt);
                 _captureRt = null;
+            }
+            if (_captureRing != null)
+            {
+                for (int i = 0; i < _captureRing.Length; i++)
+                {
+                    if (_captureRing[i] != null)
+                    {
+                        _captureRing[i].Release();
+                        Destroy(_captureRing[i]);
+                    }
+                }
+                _captureRing = null;
             }
             if (_readbackTex != null)
             {

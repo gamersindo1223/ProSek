@@ -229,6 +229,54 @@ Unity -batchmode -quit -projectPath viewer/ProSekViewer -executeMethod ProSek.Ed
 
 The player is built to `viewer/Build/Windows/ProSekViewer.exe`. It automatically picks up `cache/desktop/data/` (falling back to `cache/data/`), or you can override the store path with `PROSEK_STORE`.
 
+Append `-prosekDev` to the build command for a development player. In this checkout only, the Editor and development player read the optional, git-ignored `viewer/Build/Models.dev.json` for unset game folders. Use `external_game_datapath` and `external_game_assetpath` maps keyed by `genshin`, `zzz`, `honkai`, `wuwa`, `silver-palace` or `cgss`. Point `external_game_datapath` at each game's local installation folder (and `external_game_assetpath` at the catalog folder for `honkai`, `wuwa`, `silver-palace` and the bundle cache for `cgss`), or directly at cached GMDL v1 package folders. Keep this file paths-only. Saved selections take priority; playing a song does not save defaults.
+
+### Cross-game cast (Windows)
+
+Full-size rigs only. The cast browser skips models marked as chibi, mini, puchi or SD. Renaming a model does not convert its rig.
+
+1. Select a playable song and open **Cast & Custom Game Data**.
+2. Click **Game Data Locations...** to open the per-game setup modal (with modern Windows **Browse...** pickers, **×** clear buttons, optional **Sync All from Config.json**, and live per-game status persisted across launches):
+   - **Uma Musume** (`master/master.mdb` + `meta` + `dat`, grouped by character with circular icons, plus optional memory-only session keys via `Config.json` or hex entry — keys are never saved to disk)
+   - **Idolmaster CGSS** (Data folder + optional Assets/Cache folder with automatic subfolder detection, grouped by idol, or `.glb` folder)
+   - **Honkai: Star Rail**, **Wuthering Waves**, **Silver Palace**, **ZZZ**, **Genshin Impact** (direct on-demand extraction from each game's local installation using staged readers under `tools/model_import/.local/`, caching validated GMDL v1 packages automatically; already-cached GMDL folders also work without re-extracting)
+   - **Custom / Loose Models** (`.bundle` prefabs, `.glb` files, or mixed GMDL folders with tag filter pills)
+3. Use the 2-row game selector tabs (`Uma`, `CGSS`, `HSR`, `WuWa`, `SP`, `ZZZ`, `GI`, `Custom`) and horizontal dancer slot strip (`1`..`N`) to assign characters to slots. Selecting an uncached direct-import entry (`↓`) extracts the character in the background with a **Cancel** button and assigns it when ready.
+4. Tune **Face/Lip** (Sekai vowels, expressions, blinks, brows and gaze where supported by the rig), **Physics**, **Outline**, **Shade**, **Unlit**, and **Tint %** (stage light blend), then select **Apply Cast & Play 3D MV**. Changing songs clears slot assignments while preserving saved game folder locations and appearance preferences.
+
+Supported local data:
+
+- **Uma Musume (direct, Windows):** Add the installation directory, its `*_Data` directory, or `Persistent` containing `master/master.mdb`, `meta` and `dat`. Readable SQLite catalogs and Unity bundles need no manual export. Select a character-specific outfit per slot. Shared costumes are not listed. Cached entries indicate file availability, not successful playback. Protected installations are outside the verified workflow. Do not store Uma keys in this repository, including `.env`.
+- **Already exported Uma models:** [UmaViewer export bridge](tools/uma_bridge/README.md). Only load trusted Win64 `.bundle` prefabs.
+- **Idolmaster CGSS:** Direct CGSS data/cache folders (`viewer/Data` + `cache` or `work/assets/every`, using UmaViewer's direct UnityFS bundle loader and `_face00_` animation controller face sync — no FBX/GLB export required), plus CGSSViewer `.glb` exports.
+- **Genshin Impact, Star Rail, ZZZ, Wuthering Waves, Silver Palace (direct on-demand or cached GMDL v1):** With local readers staged under `tools/model_import/.local/`, point **Game Data** at each game's installation folder (and **Assets** at the folder containing `catalog.json` for Star Rail, WuWa and Silver Palace; Genshin and ZZZ use their staged primary-avatar index automatically). Selecting a character runs the viewer's own local reader and caches the decoded GMDL v1 package under `cache/models/<Game>/` (dev/Editor) or `Application.persistentDataPath/models/<Game>/` (release) with no external viewer running. Uses UmaViewer's game-specific `DynamicBone` spring chains, parked combat-gear filtering, Star Rail weighted lip-bone mouth driver, and Genshin/ZZZ/WuWa/Silver Palace blendshape facial drivers.
+
+The original character skeleton drives each replacement. A catalog slot may not have a playable actor track in the local timeline. Vowels follow the original face curves, not an audio recognizer. CGSS U/E and bone-only mouths are estimates. Hair, tails and clothing use authored joint markers where available, otherwise name matching. The spring solver does not reproduce source cloth or collision. Shaders approximate the source materials; imported motion is for playback, not baked animation export.
+
+For a local check, specify semicolon-separated paths or unique catalog selections (`ZZZ:Belle;HSR:Theherta`) in slot order. Empty entries preserve native actors. Use a singing interval with a moving rig; the check measures target arm poses, mouth bone or blendshape changes and spring motion. Add `--check-face` to `check_cast.py` to require all five vowel inputs to move the rig, distinct left/right eye poses and a neutral reset. The check reports how many vowel poses differ; a jaw-only rig cannot articulate all five. It does not verify pixel fidelity.
+
+```bash
+viewer/Build/Windows/ProSekViewer.exe -batchmode --preview 1 --cast-model "my-models/Uma/outfit.bundle" --check-cast --check-time 24 --preview-times 24.2 -logFile cast.log
+python -I tools/check_cast.py cast.log --expected 1
+```
+
+For a development build, exercise the same catalog as the sidebar with `--preview 41 --cast-model "ZZZ:Belle;HSR:Theherta" --check-cast`. Add `--check-full` to step the entire camera timeline at 30 Hz and check looping and pause, or `--cast-fallback` to exercise separate motion and face clips without a timeline. Pass `--cast-mute` or `--cast-static` to both the player and checker to verify disabled face sync or spring physics. `--check-cast` fails if any requested replacement is missing; interactive playback keeps the original dancer.
+
+Run the GMDL file and metadata checks in Unity without any game data:
+
+```bash
+Unity -batchmode -quit -projectPath viewer/ProSekViewer -executeMethod ProSek.Viewer.GmdlImport.SelfTest
+```
+
+To test direct loading without an Uma installation, cache song 41, build the Windows viewer, then run:
+
+```bash
+Unity -batchmode -quit -projectPath viewer/ProSekViewer -executeMethod CastFixture.BuildUma
+python -I tools/check_uma_install.py
+```
+
+The test mixes four synthetic outfits using separate body, head and tail bundles with one standalone blendshape model. It checks slot assignment, rig binding, texture assignment, five vowel controls, two eyelid bones, spring motion and logged cleanup errors. It does not validate real costumes or source-game rendering.
+
 ### Export 3D models (`.glb` / `.fbx`)
 
 - **CLI:**

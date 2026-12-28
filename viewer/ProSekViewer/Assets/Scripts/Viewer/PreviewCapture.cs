@@ -173,6 +173,64 @@ namespace ProSek.Viewer
             // render whichever dancers that selection loaded, not this song's.
             var dancers = gameObject.AddComponent<CharacterPlayer>();
             dancers.Initialize(_loader, master);
+            if (HasFlag("--cast-model"))
+            {
+                dancers.Cast = new ModelCast { Flat = HasFlag("--cast-unlit"), Physics = !HasFlag("--cast-static"), LipSync = !HasFlag("--cast-mute") };
+                var paths = GetArgValue("--cast-model", "").Split(';');
+                try
+                {
+                    for (int i = 0; i < paths.Length; i++)
+                        if (!string.IsNullOrWhiteSpace(paths[i])) dancers.Cast.AssignFile(i, paths[i].Trim());
+                    if (dancers.Cast.AssignedCount == 0) throw new ArgumentException("Expected at least one model in --cast-model.");
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError("[ProSek] Cast: " + ex.Message);
+                    Application.Quit(1);
+                    yield break;
+                }
+            }
+            string umaConfig = GetArgValue("--uma-config");
+            if (!string.IsNullOrEmpty(umaConfig))
+            {
+                try { UmaInstall.LoadSessionKeysFromConfig(umaConfig); }
+                catch (Exception)
+                {
+                    Debug.LogError("[ProSek] Unable to read Uma configuration.");
+                    Application.Quit(1);
+                    yield break;
+                }
+            }
+            string uma = GetArgValue("--uma-data");
+            if (!string.IsNullOrEmpty(uma))
+            {
+                try
+                {
+                    dancers.Cast ??= new ModelCast { Flat = HasFlag("--cast-unlit"), Physics = !HasFlag("--cast-static"), LipSync = !HasFlag("--cast-mute") };
+                    dancers.Cast.AssignUma(uma, GetArgValue("--uma-dress"));
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError("[ProSek] Uma: " + ex.Message);
+                    Application.Quit(1);
+                    yield break;
+                }
+            }
+            string cgssDir = GetArgValue("--cgss-data");
+            if (!string.IsNullOrEmpty(cgssDir))
+            {
+                try
+                {
+                    dancers.Cast ??= new ModelCast { Flat = HasFlag("--cast-unlit"), Physics = !HasFlag("--cast-static"), LipSync = !HasFlag("--cast-mute") };
+                    dancers.Cast.AssignCgssDirect(cgssDir, GetArgValue("--cgss-id"));
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError("[ProSek] CGSS: " + ex.Message);
+                    Application.Quit(1);
+                    yield break;
+                }
+            }
             int loaded = dancers.LoadDancers(
                 musicId, song != null ? song.mvCharacters : null);
             _player.AddSink(dancers);
@@ -224,6 +282,63 @@ namespace ProSek.Viewer
 
             if (HasFlag("--preview") || (!HasFlag("--record") && !HasFlag("--export-models")))
             {
+                if (HasFlag("--check-cast"))
+                {
+                    var actors = new System.Collections.Generic.List<ImportedDancer>();
+                    foreach (var dancer in dancers.Dancers)
+                    {
+                        if (dancer && dancer.name.IndexOf("_ins", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        actors.AddRange(dancer.GetComponentsInChildren<ImportedDancer>(true));
+                    }
+                    // Interactive playback can keep the native dancer. A cast check must not pass that fallback.
+                    if (dancers.Cast != null && (dancers.Cast.Error != null || actors.Count != dancers.Cast.AssignedCount))
+                    {
+                        Debug.LogError($"[ProSek] Cast check failed: {actors.Count}/{dancers.Cast.AssignedCount} replacements bound. {dancers.Cast.Error}");
+                        Application.Quit(1);
+                        yield break;
+                    }
+                    float start = GetArgFloat("--check-time", 24f);
+                    foreach (var actor in actors)
+                    {
+                        Debug.Log("[ProSek] checking " + actor.transform.parent.name);
+                        actor.CheckBindings();
+                    }
+                    bool full = HasFlag("--check-full");
+                    int frames = full ? Mathf.CeilToInt(_player.CameraDuration * 30f) : 90;
+                    if (full)
+                    {
+                        _player.Seek(0f);
+                        _player.Play();
+                    }
+                    double furthest = 0;
+                    for (int frame = 0; frame <= frames; frame++)
+                    {
+                        if (!full) _player.SampleCamera(start + frame / 30f);
+                        else if (frame > 0)
+                        {
+                            _player.Tick(1f / 30f);
+                            furthest = Math.Max(furthest, _player.CameraTime);
+                        }
+                        if (frame % (full ? 15 : 3) == 0)
+                            foreach (var actor in actors)
+                                if (actor.isActiveAndEnabled) Debug.Log("[ProSek] sample " + actor.Measurement());
+                    }
+                    if (full)
+                    {
+                        _player.Tick(0.1f);
+                        bool wrapped = _player.IsPlaying && furthest >= _player.CameraDuration - 0.1f && _player.CameraTime < furthest;
+                        _player.Pause();
+                        double paused = _player.CameraTime;
+                        _player.Tick(0.5f);
+                        if (!wrapped || paused != _player.CameraTime)
+                        {
+                            Debug.LogError("[ProSek] Cast check failed: loop or pause did not preserve the playback clock.");
+                            Application.Quit(1);
+                            yield break;
+                        }
+                        Debug.Log($"[ProSek] full cast check: frames={frames} loop=True pause=True");
+                    }
+                }
                 float[] previewTimes = ResolvePreviewTimes(musicId, song);
                 foreach (float t in previewTimes)
                 {

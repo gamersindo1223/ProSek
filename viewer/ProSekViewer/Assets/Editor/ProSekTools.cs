@@ -783,9 +783,10 @@ namespace ProSek.EditorTools
                     scenes = EditorBuildSettings.scenes.Where(s => s.enabled).Select(s => s.path).ToArray(),
                     locationPathName = Path.Combine(outDir, "ProSekViewer.exe"),
                     target = BuildTarget.StandaloneWindows64,
-                    options = BuildOptions.None,
+                    options = Environment.GetCommandLineArgs().Contains("-prosekDev")
+                        ? BuildOptions.Development : BuildOptions.None,
                 };
-                Line("scenes: " + string.Join(", ", options.scenes));
+                Line($"options: {options.options}  scenes: " + string.Join(", ", options.scenes));
 
                 UnityEditor.Build.Reporting.BuildReport report = BuildPipeline.BuildPlayer(options);
                 Line($"result: {report.summary.result}  size={report.summary.totalSize}  " +

@@ -42,6 +42,8 @@ namespace ProSek.Viewer
         private PjskBundleLoader _loader;
         private LivePvPlayer _player;
         private CharacterPlayer _dancers;
+        private readonly ModelCast _cast = new ModelCast();
+        private bool _showCast;
         private PjskAudio _audio;
         private CardBrowser _cards;
         private Live2DViewer _live2d;
@@ -146,6 +148,7 @@ namespace ProSek.Viewer
         private void SelectSong(SongInfo song)
         {
             _selected = song;
+            _cast.SelectSong(song?.id ?? -1);
             _selectedVocalIdx = 0;
             _selectedStageOverrideId = song != null ? song.ResolvedStageId : 1;
             LoadSelectedJacket(song);
@@ -343,6 +346,11 @@ namespace ProSek.Viewer
                 return;
             }
 
+            if (_showCast && _cast.IsModalOpen)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape)) _cast.CloseModal();
+                return;
+            }
             bool typing = GUIUtility.keyboardControl != 0;
             if (!typing && (Input.GetKeyDown(KeyCode.H) || Input.GetKeyDown(KeyCode.F1)))
             {
@@ -490,6 +498,7 @@ namespace ProSek.Viewer
             float audioStart = CurrentAudioCaptureTime();
             if (_recorder.StartRecording(ActiveCaptureTag(), audioPath, audioStart, 1280, 720, 60))
             {
+                if (_audio != null) _audio.Muted = true;
                 _status = "Recording 60fps MP4... (press R or Stop to finish)";
             }
         }
@@ -508,11 +517,9 @@ namespace ProSek.Viewer
             float startAt = _player.CameraDuration > LivePvPlayer.DefaultMvStartTime + 2f
                 ? LivePvPlayer.DefaultMvStartTime
                 : 0f;
+            _player.Loop = false;
             _player.Seek(startAt);
-            if (!_player.IsPlaying)
-            {
-                _player.Play();
-            }
+            _player.Play();
             if (_recorder == null)
             {
                 _recorder = gameObject.GetComponent<PjskRecorder>() ?? gameObject.AddComponent<PjskRecorder>();
@@ -521,6 +528,7 @@ namespace ProSek.Viewer
             float audioOff = _audio != null ? _audio.AudioOffset : 0f;
             if (_recorder.StartRecording(ActiveCaptureTag(), audioPath, Mathf.Max(0f, startAt + audioOff), 1280, 720, 60))
             {
+                if (_audio != null) _audio.Muted = true;
                 _status = "Recording MV from start (60fps MP4)...";
             }
         }
@@ -531,13 +539,38 @@ namespace ProSek.Viewer
             {
                 return;
             }
+            if (_audio != null) _audio.Muted = false;
             _status = "Finalizing MP4 recording...";
             _recorder.StopRecordingAsync(savedPath =>
             {
-                _status = string.IsNullOrEmpty(savedPath)
-                    ? "Recording failed: " + _recorder.LastError
-                    : "Saved recording: " + Path.GetFileName(savedPath);
+                if (string.IsNullOrEmpty(savedPath))
+                {
+                    _status = "Recording failed: " + _recorder.LastError;
+                    return;
+                }
+                _status = "Saved recording: " + Path.GetFileName(savedPath);
+                RevealInExplorer(savedPath);
             });
+        }
+
+        private static void RevealInExplorer(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path).Replace('/', '\\');
+                if (File.Exists(full))
+                {
+                    System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + full + "\"");
+                }
+                else if (Directory.Exists(full))
+                {
+                    System.Diagnostics.Process.Start("explorer.exe", "\"" + full + "\"");
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[ProSek] RevealInExplorer failed: " + ex.Message);
+            }
         }
 
         private void HandleFreeCamera()
@@ -693,6 +726,9 @@ namespace ProSek.Viewer
                 return;
             }
 
+            bool modal = _showCast && _cast.IsModalOpen;
+            bool enabledBefore = GUI.enabled;
+            if (modal) GUI.enabled = false;
             DrawTopBar();
             DrawSidebar();
             DrawCredit(false);
@@ -737,6 +773,8 @@ namespace ProSek.Viewer
                     _assetBrowser?.DrawDetailsPanel(false);
                     break;
             }
+            GUI.enabled = enabledBefore;
+            if (modal) _cast.DrawModal();
             GUI.skin = prevSkin;
         }
 
@@ -1451,7 +1489,27 @@ namespace ProSek.Viewer
             if (_selected == null) return;
 
             float w = 360f;
-            float h = _selectedJacketTex != null ? 500f : 390f;
+            if (_showCast)
+            {
+                w = Mathf.Min(420f, Screen.width - 16);
+                GUILayout.BeginArea(new Rect(Screen.width - w - 8, 44, w, Screen.height - 64f), GUI.skin.box);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("← Back", GUILayout.Width(68))) _deferred = () => { _cast.CloseModal(); _showCast = false; };
+                GUILayout.Label($"  {_selected.title}  —  Cast");
+                GUILayout.EndHorizontal();
+                GUILayout.Space(2);
+                int slots = Mathf.Max(1, _selected.dancerCount, _selected.mvCharacters?.Length ?? 0);
+                string[] slotNames = new string[slots];
+                for (int si = 0; si < slots; si++)
+                {
+                    if (_selected.mvCharacters != null && si < _selected.mvCharacters.Length)
+                        slotNames[si] = CharacterName(_selected.mvCharacters[si]);
+                }
+                _cast.Draw(slots, () => _deferred = () => { _showCast = false; PlaySelected(); }, slotNames);
+                GUILayout.EndArea();
+                return;
+            }
+            float h = _selectedJacketTex != null ? 536f : 426f;
             GUILayout.BeginArea(new Rect(Screen.width - w - 8, 44, w, h), GUI.skin.box);
             string artistSuffix = string.IsNullOrEmpty(_selected.artist) ? string.Empty : $"  —  {_selected.artist}";
             GUILayout.Label($"{_selected.id}: {_selected.title}{artistSuffix}");
@@ -1467,6 +1525,14 @@ namespace ProSek.Viewer
 
             GUILayout.Label($"3D MV: {Mark(_selected.MvPlayable)} (mv_data: {Mark(_selected.mvDataCached)})  dancers: {_selected.dancerCount}");
             GUILayout.Label($"2D MV: {Mark(_selected.sekaiMvCached)}   Orig MV: {Mark(_selected.originalMvCached)}   Audio: {Mark(_selected.audioCached)}");
+
+            if (_selected.MvPlayable)
+            {
+                string castBtn = _cast.AssignedCount > 0
+                    ? $"Cast & Game Data ({_cast.AssignedCount} custom)"
+                    : "Cast & Custom Game Data";
+                if (GUILayout.Button(castBtn)) _deferred = () => { _showCast = true; _showExportPanel = false; };
+            }
 
             // Vocal selector
             if (_selected.vocals != null && _selected.vocals.Length > 0)
@@ -2203,6 +2269,7 @@ namespace ProSek.Viewer
                 _dancers = gameObject.GetComponent<CharacterPlayer>() ?? gameObject.AddComponent<CharacterPlayer>();
                 _dancers.Initialize(_loader, _master);
             }
+            _dancers.Cast = _cast;
             int dancers = _dancers.LoadDancers(_selected.id, _selected.mvCharacters);
             _player.AddSink(_dancers);
 
@@ -2217,7 +2284,7 @@ namespace ProSek.Viewer
 
             _player.Seek(startAt);
             _player.Play();
-            _status = $"{_selected.title}: stage {stageToUse:0000}, {dancers} dancer(s)";
+            _status = _cast.Error ?? $"{_selected.title}: stage {stageToUse:0000}, {dancers} dancer(s)";
         }
 
         private void HotSwapStage(SongInfo song, int stageId)
@@ -2329,6 +2396,11 @@ namespace ProSek.Viewer
                 _player.StopCamera();
             }
             if (_freeCamera != null) _freeCamera.enabled = true;
+        }
+
+        private void OnDestroy()
+        {
+            _cast?.CancelAll();
         }
     }
 }

@@ -344,10 +344,6 @@ namespace ProSek.Viewer
                 {
                     r.enabled = false;
                 }
-                else if (r.name.IndexOf("penlight", StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    r.enabled = true;
-                }
             }
         }
 
