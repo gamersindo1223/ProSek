@@ -11,12 +11,16 @@ import yaml
 
 
 def find_repo_root(start: Path | None = None) -> Path:
-    """Locate the repository root containing `games/` and `PLAN.md`."""
+    """Locate the repository root containing `games/` and `ai-docs/PLAN.md` (or `README.md`)."""
     cur = (start or Path(__file__)).resolve()
     if cur.is_file():
         cur = cur.parent
     for candidate in (cur, *cur.parents):
-        if (candidate / "games").is_dir() and (candidate / "PLAN.md").is_file():
+        if (candidate / "games").is_dir() and (
+            (candidate / "ai-docs" / "PLAN.md").is_file()
+            or (candidate / "PLAN.md").is_file()
+            or (candidate / "README.md").is_file()
+        ):
             return candidate
     raise FileNotFoundError(f"Could not locate repository root from {cur}")
 

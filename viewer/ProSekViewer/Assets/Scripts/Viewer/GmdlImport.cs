@@ -87,7 +87,7 @@ namespace ProSek.Viewer
             return materials;
         }
 
-        public static GameObject Load(string path, Transform parent)
+        public static GameObject Load(string path, Transform parent, bool portrait = false)
         {
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentException("Expected a GMDL directory or model.json.", nameof(path));
             if (string.Equals(Path.GetFileName(path), "model.json", StringComparison.OrdinalIgnoreCase))
@@ -105,7 +105,7 @@ namespace ProSek.Viewer
                 // Activate the owner once even if the supplied parent is inactive (OnDestroy).
                 owner = root.AddComponent<GmdlAssets>();
                 root.SetActive(false);
-                Build(input, model, game, owner);
+                Build(input, model, game, owner, portrait);
                 root.transform.SetParent(parent, false);
                 root.SetActive(true);
                 return root;
@@ -118,7 +118,7 @@ namespace ProSek.Viewer
             }
         }
 
-        static void Build(GmdlFolder input, JsonVal model, string game, GmdlAssets owner)
+        static void Build(GmdlFolder input, JsonVal model, string game, GmdlAssets owner, bool portrait)
         {
             Require(model["skeletonFile"].AsString() == "skeleton.json" && model["materialsFile"].AsString() == "materials.json",
                 "Unexpected GMDL metadata paths.");
@@ -152,7 +152,9 @@ namespace ProSek.Viewer
                 bool leaf = parent >= 0 && !parents.Contains(i);
                 string boneName = Name(bj);
                 // Genshin AO_Bip001* / HitObject* and Star Rail Effect* / Eff_* VFX anchor leaves can carry wide non-unit scales.
+                // WuWa's stowed gourd uses a 0.4 scale on its decorative prop tip.
                 bool helperLeaf = leaf && (
+                    (portrait && game == "wutheringwaves" && boneName.StartsWith("HuluProp", StringComparison.Ordinal)) ||
                     (game == "genshin" && (boneName.StartsWith("AO_", StringComparison.Ordinal) || boneName.StartsWith("HitObject", StringComparison.Ordinal))) ||
                     (game == "starrail" && (boneName.StartsWith("Effect", StringComparison.OrdinalIgnoreCase) || boneName.StartsWith("Eff_", StringComparison.OrdinalIgnoreCase) || boneName.StartsWith("VFX", StringComparison.OrdinalIgnoreCase) || boneName.StartsWith("FX_", StringComparison.OrdinalIgnoreCase))));
                 float minScale = helperLeaf ? 0.001f : (leaf ? 0.5f : 0.8f);
@@ -185,7 +187,7 @@ namespace ProSek.Viewer
                     Require(index >= 0 && index < bound.Length, "Invalid submesh material.");
                     subMats[si] = bound[index];
                 }
-                var uMesh = ReadGmdlMesh(input.Read(bin, 32 << 20), mName, mj, game, boneTransforms.Length, budget, owner, out bool hasSkin);
+                var uMesh = ReadGmdlMesh(input.Read(bin, 32 << 20), mName, mj, game, boneTransforms.Length, budget, owner, portrait, out bool hasSkin);
                 // Hide Genshin combat/VFX helper meshes (untextured EffectMesh, EyeStar overlays, stowed Flycloak/SkillObj).
                 bool hideMesh = game == "genshin" && (
                     string.Equals(mName, "EffectMesh", StringComparison.OrdinalIgnoreCase) ||
@@ -300,7 +302,7 @@ namespace ProSek.Viewer
         }
 
         static Mesh ReadGmdlMesh(byte[] bytes, string name, JsonVal mj, string game, int boneCount,
-            MeshBudget budget, GmdlAssets owner, out bool hasSkin)
+            MeshBudget budget, GmdlAssets owner, bool portrait, out bool hasSkin)
         {
             using (var fs = new MemoryStream(bytes, false))
             using (var br = new BinaryReader(fs, JsonVal.Utf8))
@@ -310,12 +312,12 @@ namespace ProSek.Viewer
                 uint flags = br.ReadUInt32();
                 int bsCount = br.ReadInt32();
                 Require(br.ReadUInt32() == 0 && flags <= 15 && vCount > 0 && vCount <= budget.VerticesLeft &&
-                    iCount > 0 && iCount <= budget.IndicesLeft && iCount % 3 == 0 && uvChannels >= 1 && uvChannels <= 4 &&
-                    bsCount >= 0 && bsCount <= 256 && vCount * bsCount <= budget.ShapeVerticesLeft &&
+                    iCount > 0 && iCount <= budget.IndicesLeft && iCount % 3 == 0 && uvChannels >= 1 && uvChannels <= (portrait ? 8 : 4) &&
+                    bsCount >= 0 && bsCount <= 256 && (portrait || vCount * bsCount <= budget.ShapeVerticesLeft) &&
                     bsCount + budget.ShapeCount <= 512, "Invalid or oversized GMDL mesh.");
                 budget.VerticesLeft -= vCount;
                 budget.IndicesLeft -= iCount;
-                budget.ShapeVerticesLeft -= vCount * bsCount;
+                if (!portrait) budget.ShapeVerticesLeft -= vCount * bsCount;
                 budget.ShapeCount += bsCount;
                 bool hasNormals = (flags & 1u) != 0;
                 bool hasTangents = (flags & 2u) != 0;
@@ -360,7 +362,7 @@ namespace ProSek.Viewer
                     var uvs = new List<Vector2>(vCount);
                     for (int i = 0; i < vCount; i++)
                         uvs.Add(new Vector2(Scalar(br), Scalar(br)));
-                    mesh.SetUVs(ch, uvs);
+                    if (!portrait || ch == 0) mesh.SetUVs(ch, uvs);
                 }
 
                 if (hasColors)
@@ -425,11 +427,12 @@ namespace ProSek.Viewer
                 if (!hasNormals) mesh.RecalculateNormals();
                 if (!hasTangents) mesh.RecalculateTangents();
 
-                // Read sparse blendshapes -> Unity AddBlendShapeFrame
+                // A bind-pose preview never animates. Validate the sparse stream without
+                // allocating or expanding any dense blendshape frames for that path.
                 if (bsCount > 0)
                 {
-                    var dPos = new Vector3[vCount];
-                    var dNrm = new Vector3[vCount];
+                    var dPos = portrait ? null : new Vector3[vCount];
+                    var dNrm = portrait ? null : new Vector3[vCount];
                     var usedNames = new HashSet<string>(StringComparer.Ordinal);
                     for (int s = 0; s < bsCount; s++)
                     {
@@ -445,18 +448,22 @@ namespace ProSek.Viewer
                             meta["deltaOffset"].AsInt(-1) == (game is "starrail" or "zzz" or "genshin" ? begin : fs.Position) &&
                             28 * sparseCount <= fs.Length - fs.Position, "Invalid blendshape data.");
                         budget.DeltasLeft -= sparseCount;
-                        Array.Clear(dPos, 0, vCount);
-                        Array.Clear(dNrm, 0, vCount);
+                        if (!portrait)
+                        {
+                            Array.Clear(dPos, 0, vCount);
+                            Array.Clear(dNrm, 0, vCount);
+                        }
                         for (int k = 0; k < sparseCount; k++)
                         {
                             int vi = (int)br.ReadUInt32();
                             float dx = Scalar(br), dy = Scalar(br), dz = Scalar(br);
                             float dnx = Scalar(br), dny = Scalar(br), dnz = Scalar(br);
                             Require((uint)vi < (uint)vCount, "Invalid blendshape vertex.");
+                            if (portrait) continue;
                             dPos[vi] = new Vector3(dx, dy, dz);
                             dNrm[vi] = new Vector3(dnx, dny, dnz);
                         }
-                        mesh.AddBlendShapeFrame(bsName, 100f, dPos, dNrm, null);
+                        if (!portrait) mesh.AddBlendShapeFrame(bsName, 100f, dPos, dNrm, null);
                     }
                 }
 
@@ -770,6 +777,7 @@ namespace ProSek.Viewer
                 foreach (string id in new[] { "pfb_bdy1001_00", "cgss_0150_1906", "Dominique", "Gemini", "SDance", "Avatar_Girl_Sword_Furina" })
                     Require(!ModelCast.IsChibi(id), "Rejected full-size model: " + id);
                 Require(CharacterImport.GameId("genshin") == "genshin" && CharacterImport.Project("genshin") == "Genshin", "Genshin reader mapping.");
+                CheckCharacterIcons(dir, giId);
                 File.WriteAllText(Path.Combine(dir, "materials.json"), "[{\"name\":\"DefaultMaterial\",\"textures\":{}}]");
                 CheckPackage(dir);
                 Debug.Log("[ProSek] GMDL self-test passed");
@@ -780,6 +788,54 @@ namespace ProSek.Viewer
                     if (File.Exists(Path.Combine(dir, f))) File.Delete(Path.Combine(dir, f));
                 Directory.Delete(dir);
             }
+        }
+
+        static void CheckCharacterIcons(string dir, string giId)
+        {
+            string root = Path.Combine(dir, "icons");
+            Directory.CreateDirectory(root);
+            try
+            {
+                // Filename lookup is independent of lazy texture decoding. No game files needed.
+                string Put(string filename) { string p = Path.Combine(root, filename); File.WriteAllText(p, "fixture"); return p; }
+                string normal = Put("UI_AvatarIcon_Fixture.png");
+                string alt = Put("UI_AvatarIcon_FixtureCostumeBlue.png");
+                var portraits = Path.Combine(dir, "portraits-v2");
+                Directory.CreateDirectory(portraits);
+                try
+                {
+                    string legacy = Path.Combine(portraits, CharacterImport.ModelId("local_honkai_sample") + ".rgba");
+                    var rgba = new byte[128 * 128 * 4];
+                    Require(!ModelCast.UsableCutout(rgba), "Transparent portrait accepted.");
+                    Array.Fill(rgba, (byte)255);
+                    Require(!ModelCast.UsableCutout(rgba), "White silhouette accepted.");
+                    for (int i = 0; i < rgba.Length; i += 4) rgba[i] = 90;
+                    Require(ModelCast.UsableCutout(rgba), "Valid color portrait rejected.");
+                    File.WriteAllBytes(legacy, rgba);
+                    string direct = Path.Combine(portraits, giId + ".png");
+                    File.WriteAllText(direct, "fixture");
+                    var index = new ModelCast.PortraitIndex("honkai", new[] { dir });
+                    Require(index.Find(giId) == direct, "Catalog filename lookup failed.");
+                    Require(index.Find("character_art_sample_00", Path.Combine(dir, "sample", "model.json")) == legacy,
+                        "Named sample cache not resolved.");
+                    Require(index.Find("../materials") == null, "Portrait lookup escaped its index.");
+                }
+                finally { Directory.Delete(portraits, true); }
+                var gi = new CharacterIcons("genshin", new[] { dir });
+                Require(gi.Find(giId + "CostumeBlue", null, "Fixture") == alt, "Outfit icon mismatch.");
+                Require(gi.Find(giId + "CostumeRed", null, "Fixture") == normal, "Missing base icon fallback.");
+                Require(gi.Find(giId + "Other", null, "Other") == null, "Unrelated character matched.");
+                string round = Put("9999.png");
+                File.WriteAllText(Path.Combine(root, "AvatarConfig.json"),
+                    "[{\"AvatarID\":9999,\"AvatarPrefabPath\":\"Characters/Avatar/test_actor/avatar_00/art_test_actor_00.prefab\",\"AvatarRoundIconPath\":\"SpriteOutput/AvatarRoundIcon/9999.png\"}]");
+                var hsr = new CharacterIcons("honkai", new[] { root });
+                Require(hsr.Find("character_art_test_actor_00", "art_test_actor_00", "Test Actor") == round, "HSR icon mapping failed.");
+                Require(hsr.Find("../materials", null, "#9999") == null, "Icon lookup escaped root or used a row number.");
+                string model = Put("Aki_Character_Role_Fixture.png");
+                var wuwa = new CharacterIcons("wuwa", new[] { dir });
+                Require(wuwa.Find("aki_character_role_fixture", null, null) == model, "Catalog ID icon mismatch.");
+            }
+            finally { Directory.Delete(root, true); }
         }
 
         static void CheckPackage(string packageDir)

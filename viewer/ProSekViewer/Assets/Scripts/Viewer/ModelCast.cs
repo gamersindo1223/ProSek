@@ -18,7 +18,7 @@ namespace ProSek.Viewer
     // modeled directly after UmaViewer + Aidoru's multi-game sidebar (grouped characters,
     // lazy circular portraits, horizontal slot bar, compact visual toggles, and per-game setup).
     // Encryption keys remain strictly memory-only and are NEVER persisted to PlayerPrefs or disk.
-    internal sealed class ModelCast
+    internal sealed partial class ModelCast
     {
         // Match model identifiers, never performer height or translated outfit titles.
         static readonly Regex ChibiModel = new Regex(
@@ -93,7 +93,8 @@ namespace ProSek.Viewer
             public string GameTag = "CUSTOM";
             public string Root, Key, Title;
             public string CharacterId, CharacterName, DressId, DressName, VariantName;
-            public string PortraitPath;
+            public string PortraitPath, NativeIcon;
+            public string[] PreviewRoots;
             public string CatalogId, CatalogPath, GameDataDir;
             public bool Cgss;
             public CgssDirect.Entry CgssDirect;
@@ -140,7 +141,7 @@ namespace ProSek.Viewer
                 Root = Path.GetDirectoryName(folder);
                 Key = Path.GetFileName(folder) + "/model.json";
                 Title = title;
-                PortraitPath = FindGmdlPortrait(manifest);
+                PortraitPath ??= FindGmdlPortrait(manifest);
                 Available = true;
             }
 
@@ -180,6 +181,7 @@ namespace ProSek.Viewer
             public string CharacterName;
             public List<Pick> Outfits = new List<Pick>();
             public int ReadyCount;
+            public Pick Portrait;
         }
 
         const string LegacyPref = "ProSek.ModelSources";
@@ -257,6 +259,7 @@ namespace ProSek.Viewer
 
         public void CancelAll()
         {
+            _previewJob?.Cancel();
             CancelImport();
             CancelGenshinIndex();
         }
@@ -351,6 +354,7 @@ namespace ProSek.Viewer
                 return;
             }
             var cts = new CancellationTokenSource();
+            _previewJob?.Cancel();
             _importCts = cts;
             _importLabel = $"Importing [{pick.GameTag}] {pick.ShortLabel}...";
             _notice = _importLabel;
@@ -644,7 +648,7 @@ namespace ProSek.Viewer
             return score;
         }
 
-        void BuildGmdlGroups(string gameKey, List<Pick> list)
+        void BuildGmdlGroups(string gameKey, List<Pick> list, CharacterIcons icons)
         {
             // For ZZZ, collapse outfit variants like "Belle Homewear" / "Ellen On Campus" under base character "Belle" / "Ellen".
             if (gameKey == "zzz")
@@ -688,6 +692,11 @@ namespace ProSek.Viewer
                     int vn = StringComparer.OrdinalIgnoreCase.Compare(x.VariantName ?? "", y.VariantName ?? "");
                     return vn != 0 ? vn : StringComparer.OrdinalIgnoreCase.Compare(x.CatalogId ?? x.Key, y.CatalogId ?? y.Key);
                 });
+
+                // Keep the native image separate so a corrupt or missing PNG can fall back to the old portrait.
+                foreach (var item in grp.Outfits)
+                    item.NativeIcon = icons.Find(item.CatalogId, item.VariantName, item.CharacterName);
+                grp.Portrait = BestPortrait(grp);
 
                 // Disambiguate variants that share the exact same raw asset name (e.g. WuWa Linnai variants).
                 var nameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
@@ -745,29 +754,7 @@ namespace ProSek.Viewer
             return null;
         }
 
-        static string FindGmdlPortraitById(string id, List<string> portraitRoots)
-        {
-            if (string.IsNullOrEmpty(id) || portraitRoots == null || portraitRoots.Count == 0) return null;
-            try
-            {
-                string hash = CharacterImport.ModelId(id);
-                foreach (string root in portraitRoots)
-                {
-                    foreach (string sub in new[] { "portraits-v2", "portraits" })
-                    {
-                        foreach (string ext in new[] { ".rgba", ".png" })
-                        {
-                            string cand = Path.Combine(root, sub, hash + ext);
-                            if (File.Exists(cand)) return cand;
-                        }
-                    }
-                }
-            }
-            catch { }
-            return null;
-        }
-
-        void EnsureInitialized()
+        void EnsureInitialized(bool loadGames = true)
         {
             if (_initialized) return;
             _initialized = true;
@@ -816,6 +803,7 @@ namespace ProSek.Viewer
                 if (File.Exists(repoConfig))
                     SyncAllFromConfigJson(repoConfig, defaultsOnly: true);
             }
+            if (!loadGames) return;
             RefreshAll();
             // Auto-select first game that has configured entries
             foreach (var g in Games)
@@ -867,6 +855,10 @@ namespace ProSek.Viewer
 
         void RefreshGame(GameSpec spec)
         {
+            _previewJob?.Cancel();
+            _visibleMissing = null;
+            if (spec.Key == "wuwa") _wuwaIconsChecked = false;
+            _failedPreviews.RemoveWhere(p => p.GameKey == spec.Key);
             var list = new List<Pick>();
             _byGame[spec.Key] = list;
             _groupsByGame.Remove(spec.Key);
@@ -1059,7 +1051,8 @@ namespace ProSek.Viewer
                     }
 
                     // Collect portrait search roots: scanRoots + sibling LiveCache/models/{LiveCacheFolder} if present.
-                    var portraitRoots = new List<string>(scanRoots);
+                    var portraitRoots = new List<string> { CharacterImport.SharedCache(spec.Key) };
+                    portraitRoots.AddRange(scanRoots);
                     if (!string.IsNullOrEmpty(spec.LiveCacheFolder))
                     {
                         void TryAddLiveCacheAncestor(string seed)
@@ -1083,6 +1076,8 @@ namespace ProSek.Viewer
                         TryAddLiveCacheAncestor(_umaConfigInput);
                     }
 
+                    var portraits = new PortraitIndex(spec.Key, portraitRoots);
+                    var previewRoots = portraitRoots.Except(scanRoots, StringComparer.OrdinalIgnoreCase).ToArray();
                     int skipped = 0;
                     int readyCount = 0;
                     int directCount = 0;
@@ -1112,7 +1107,7 @@ namespace ProSek.Viewer
                                 CatalogId = pkgId,
                                 CharacterName = CleanGmdlName(spec.Key, title, pkgId),
                                 VariantName = RawGmdlName(title, pkgId),
-                                PortraitPath = FindGmdlPortrait(file) ?? FindGmdlPortraitById(pkgId, portraitRoots),
+                                PortraitPath = portraits.Find(pkgId, file) ?? FindGmdlPortrait(file),
                             });
                             readyCount++;
                         }
@@ -1136,7 +1131,8 @@ namespace ProSek.Viewer
                                 CharacterId = row.RowNumber,
                                 CharacterName = CleanGmdlName(spec.Key, row.Name, row.Id),
                                 VariantName = RawGmdlName(row.Name, row.Id),
-                                PortraitPath = FindGmdlPortraitById(row.Id, portraitRoots),
+                                PortraitPath = portraits.Find(row.Id),
+                                PreviewRoots = previewRoots,
                             });
                             directCount++;
                         }
@@ -1156,7 +1152,10 @@ namespace ProSek.Viewer
                     });
 
                     if (list.Count > 0)
-                        BuildGmdlGroups(spec.Key, list);
+                    {
+                        var iconRoots = portraitRoots.Concat(new[] { assets, data, Path.GetDirectoryName(catalogPath) });
+                        BuildGmdlGroups(spec.Key, list, new CharacterIcons(spec.Key, iconRoots));
+                    }
 
                     int charGroups = _groupsByGame.TryGetValue(spec.Key, out var gList) ? gList.Count : list.Count;
                     if (spec.Key == "genshin" && IsIndexingGenshin)
@@ -1173,6 +1172,8 @@ namespace ProSek.Viewer
                         _gameStatus[spec.Key] = $"Game install found. Also set Assets folder containing catalog.json.";
                     else
                         _gameStatus[spec.Key] = $"No {spec.DisplayName} game install or GMDL packages found here.";
+                    int iconCount = gList?.Count(g => g.Portrait?.NativeIcon != null) ?? 0;
+                    if (iconCount > 0) _gameStatus[spec.Key] += $" · {iconCount} character icons";
                     if (skipped > 0) _gameStatus[spec.Key] += $" ({skipped} incomplete or unreadable, skipped)";
                 }
             }
@@ -1296,6 +1297,7 @@ namespace ProSek.Viewer
             _cgssPortraits.Clear();
             foreach (var tex in _rgbaPortraits.Values) if (tex) Object.Destroy(tex);
             _rgbaPortraits.Clear();
+            _sharedImages.Clear();
         }
 
         bool AllowPortraitLoadThisFrame(int maxPerFrame)
@@ -1346,11 +1348,11 @@ namespace ProSek.Viewer
             return _cgssPortraits[charaId] = tex;
         }
 
-        Texture2D GetRgbaPortrait(string path)
+        Texture2D GetRgbaPortrait(string path, bool force = false)
         {
             if (string.IsNullOrEmpty(path)) return null;
             if (_rgbaPortraits.TryGetValue(path, out var cached)) return cached;
-            if (!AllowPortraitLoadThisFrame(4)) return null;
+            if (!force && !AllowPortraitLoadThisFrame(4)) return null;
             Texture2D tex = null;
             try
             {
@@ -1369,10 +1371,7 @@ namespace ProSek.Viewer
                     else if (info.Length == PortraitSize * PortraitSize * 4)
                     {
                         byte[] bytes = File.ReadAllBytes(path);
-                        bool hasAlpha = false;
-                        for (int i = 3; i < bytes.Length; i += 4)
-                            if (bytes[i] != 0) { hasAlpha = true; break; }
-                        if (hasAlpha)
+                        if (UsableCutout(bytes))
                         {
                             tex = new Texture2D(PortraitSize, PortraitSize, TextureFormat.RGBA32, false)
                             {
@@ -1605,7 +1604,11 @@ namespace ProSek.Viewer
                     break;
             }
 
-            if (!string.IsNullOrEmpty(_notice))
+            if (_previewPause != null && !IsImporting)
+                GUILayout.Label("Portraits paused: " + _previewPause, _mutedStyle);
+            else if (_previewName != null && !IsImporting)
+                GUILayout.Label("Preparing portrait: " + _previewName, _mutedStyle);
+            else if (!string.IsNullOrEmpty(_notice))
                 GUILayout.Label(_notice, _mutedStyle);
 
             // 7. Bottom Play CTA
@@ -1627,6 +1630,8 @@ namespace ProSek.Viewer
             bool active = _activeGameKey == spec.Key;
             if (GUILayout.Button(new GUIContent(txt, spec.DisplayName), active ? _tabActiveStyle : _tabStyle, GUILayout.Height(22)) && !active)
             {
+                _previewJob?.Cancel();
+                _visibleMissing = null;
                 _activeGameKey = spec.Key;
                 _selectedCharaId = null;
                 _filter = _outfitFilter = "";
@@ -1827,7 +1832,6 @@ namespace ProSek.Viewer
                         if (!string.IsNullOrEmpty(_outfitFilter) && GUILayout.Button("×", _btnStyle, GUILayout.Width(24))) _outfitFilter = "";
                         GUILayout.EndHorizontal();
 
-                        bool anyVarPortrait = grp.Outfits.Any(o => !string.IsNullOrEmpty(o.PortraitPath));
                         _outfitScroll = GUILayout.BeginScrollView(_outfitScroll, GUILayout.ExpandHeight(true));
                         int shownVar = 0;
                         foreach (var item in grp.Outfits)
@@ -1847,9 +1851,9 @@ namespace ProSek.Viewer
                                 ? $"Click to extract directly from {SpecFor(gameKey).DisplayName} install\nID: {item.CatalogId}"
                                 : $"{item.Label}\n{item.Root}/{item.Key}";
                             GUILayout.BeginHorizontal(shownVar % 2 == 1 && !sel ? _stripeStyle : GUIStyle.none);
-                            if (anyVarPortrait) DrawPortrait(item.PortraitPath, PortraitKind.File);
+                            DrawCharacterPortrait(grp, item);
                             if (GUILayout.Button(new GUIContent(rowText, tip),
-                                    sel ? _rowSelectedStyle : _rowStyle, GUILayout.Height(anyVarPortrait ? 32 : 26), GUILayout.ExpandWidth(true)))
+                                    sel ? _rowSelectedStyle : _rowStyle, GUILayout.Height(32), GUILayout.ExpandWidth(true)))
                                 AssignAndAdvance(item, slotCount);
                             GUILayout.EndHorizontal();
                             shownVar++;
@@ -1868,8 +1872,7 @@ namespace ProSek.Viewer
                 if (!string.IsNullOrEmpty(_filter) && GUILayout.Button("×", _btnStyle, GUILayout.Width(24))) _filter = "";
                 GUILayout.EndHorizontal();
 
-                bool anyGrpPortrait = list.Any(p => !string.IsNullOrEmpty(p.PortraitPath));
-                int rowH = anyGrpPortrait ? 32 : 26;
+                const int rowH = 32;
 
                 _listScroll = GUILayout.BeginScrollView(_listScroll, GUILayout.ExpandHeight(true));
                 int shownGrp = 0;
@@ -1887,7 +1890,6 @@ namespace ProSek.Viewer
 
                     var primary = grp.Outfits[0];
                     bool sel = grp.Outfits.Any(o => PickMatches(o, currentPick));
-                    string portrait = grp.Outfits.Select(o => o.PortraitPath).FirstOrDefault(p => !string.IsNullOrEmpty(p));
                     string rowText = primary.NeedsImport ? $"↓ {grp.CharacterName}" : grp.CharacterName;
                     string tip = primary.NeedsImport
                         ? $"Click to extract default model from {SpecFor(gameKey).DisplayName}\nID: {primary.CatalogId}"
@@ -1896,7 +1898,7 @@ namespace ProSek.Viewer
                         tip += $"\n({grp.Outfits.Count} variants available — click Variants to choose)";
 
                     GUILayout.BeginHorizontal(shownGrp % 2 == 1 && !sel ? _stripeStyle : GUIStyle.none);
-                    if (anyGrpPortrait) DrawPortrait(portrait, PortraitKind.File);
+                    DrawCharacterPortrait(grp);
                     if (GUILayout.Button(new GUIContent(rowText, tip),
                             sel ? _rowSelectedStyle : _rowStyle, GUILayout.Height(rowH), GUILayout.ExpandWidth(true)))
                     {
@@ -2171,8 +2173,11 @@ namespace ProSek.Viewer
             GUILayout.Space(10);
             if (GUILayout.Button($"Save & Load {spec.DisplayName} Models", _btnActiveStyle, GUILayout.Height(30)))
             {
+                ClearPortraitCache();
                 RefreshGame(spec);
                 SavePreferences(spec.Key);
+                _previewJob?.Cancel();
+                _visibleMissing = null;
                 _activeGameKey = spec.Key;
                 _selectedCharaId = null;
                 _filter = _outfitFilter = "";

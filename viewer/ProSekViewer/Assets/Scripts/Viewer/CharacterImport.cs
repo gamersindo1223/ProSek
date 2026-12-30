@@ -76,6 +76,15 @@ namespace ProSek.Viewer
             return Path.Combine(Application.persistentDataPath, "models", project);
         }
 
+        internal static string SharedCache(string key)
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrEmpty(local)) throw new IOException("Local application data folder unavailable.");
+            return Path.Combine(local, "gamersindo1223", "LiveCache", "models", Project(key));
+        }
+
+        internal static string PortraitDir(string key) => Path.Combine(SharedCache(key), key == "zzz" ? "portraits" : "portraits-v2");
+
         internal static string ModelId(string id)
         {
             using var hash = SHA256.Create();
@@ -340,6 +349,47 @@ namespace ProSek.Viewer
             return "\"" + value.Replace('\\', '/') + "\"";
         }
 
+        // Keep one complete, immutable icon set per game revision. No install paths or credentials in the cache.
+        internal static string WuWaRoster(string data)
+        {
+            var paks = new DirectoryInfo(Path.Combine(data, "Client", "Content", "Paks"));
+            var stamp = new StringBuilder();
+            foreach (var file in paks.EnumerateFiles("*.pak").OrderBy(f => f.Name, StringComparer.Ordinal))
+                stamp.Append(file.Name).Append(':').Append(file.Length).Append(':').Append(file.LastWriteTimeUtc.Ticks).Append(';');
+            return Path.Combine(SharedCache("wuwa"), "roster-v1-" + ModelId(stamp.ToString()));
+        }
+
+        internal static bool HasRoster(string folder)
+        {
+            var icons = Path.Combine(folder, "icons");
+            var marker = Path.Combine(folder, "complete");
+            if (!Directory.Exists(icons) || !File.Exists(marker) || !File.Exists(Path.Combine(icons, "db_role.db")) ||
+                (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(icons) & FileAttributes.ReparsePoint) != 0 ||
+                new FileInfo(marker).Length > 8 || !int.TryParse(File.ReadAllText(marker), out int expected) || expected <= 0) return false;
+            return new DirectoryInfo(icons).EnumerateFiles("*.png").Take(1025).Count(f => f.Length > 0 && f.Length <= (4 << 20)) == expected;
+        }
+
+        internal static void PrepareRoster(string tools, string data, string dest, CancellationToken token)
+        {
+            if (!IsGameInstall("wuwa", data) || HasRoster(dest)) return;
+            RunReader(tools, SharedCache("wuwa"), "wuwa", data, " --portraits roster", token, output =>
+            {
+                string icons = Path.Combine(output, "icons");
+                int count = Directory.EnumerateFiles(icons, "*.png").Take(1025).Count();
+                if (count < 1 || count > 1024 || !File.Exists(Path.Combine(icons, "db_role.db")))
+                    throw new InvalidDataException("No usable roster icons.");
+                File.WriteAllText(Path.Combine(output, "complete"), count.ToString());
+                if (HasRoster(dest)) return;
+                if (Directory.Exists(dest))
+                {
+                    if ((File.GetAttributes(dest) & FileAttributes.ReparsePoint) != 0) throw new IOException("Linked roster directory.");
+                    Directory.Move(dest, dest + ".incomplete-" + Guid.NewGuid().ToString("N"));
+                }
+                Directory.Move(output, dest);
+            });
+        }
+
         internal static string Prepare(string key, string gameDir, string catalogPath, string id, CancellationToken token)
         {
             return Prepare(ToolsDir, CacheDir(key), key, gameDir, catalogPath, id, token);
@@ -362,7 +412,6 @@ namespace ProSek.Viewer
             if (ModelCast.IsChibi(id))
                 throw new InvalidDataException(ModelCast.ChibiError);
 
-            string project = Project(key);
             string dest = Path.Combine(cache, ModelId(id));
             string existingManifest = Path.Combine(dest, "model.json");
             if (File.Exists(existingManifest) &&
@@ -370,6 +419,32 @@ namespace ProSek.Viewer
                 File.Exists(Path.Combine(dest, "materials.json")))
                 return dest;
 
+            RunReader(tools, cache, key, data, " --catalog " + Quote(catalog) + " --extract " + Quote(id), token, output =>
+            {
+                var file = new FileInfo(Path.Combine(output, "model.json"));
+                if (!file.Exists || file.Length > (2 << 20) || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    !File.Exists(Path.Combine(output, "skeleton.json")) || !File.Exists(Path.Combine(output, "materials.json")))
+                    throw new InvalidDataException("Reader returned an incomplete GMDL package.");
+                if (string.IsNullOrEmpty(GmdlImport.Title(file.FullName, out string pkgId)))
+                    throw new InvalidDataException("Reader returned an unsupported or chibi model package.");
+                if (!string.Equals(pkgId, id, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Reader returned the wrong character package.");
+                token.ThrowIfCancellationRequested();
+                if (Directory.Exists(dest))
+                {
+                    if (File.Exists(existingManifest)) return;
+                    Directory.Delete(dest, true);
+                }
+                Directory.Move(output, dest);
+            });
+            return dest;
+        }
+
+        static void RunReader(string tools, string cache, string key, string data, string operation, CancellationToken token, Action<string> publish)
+        {
+            string project = Project(key);
+            if (!Path.IsPathRooted(data) || data.Replace('\\', '/').StartsWith("//", StringComparison.Ordinal))
+                throw new InvalidDataException("Expected local game directory.");
             string runtime = Path.Combine(tools, "dotnet", "dotnet.exe");
             string worker = (key == "zzz" || key == "genshin") ? "StarRail" : project;
             string reader = Path.Combine(tools, "readers", worker, "UmaViewer.Import." + worker + ".dll");
@@ -384,8 +459,7 @@ namespace ProSek.Viewer
             Directory.CreateDirectory(cache);
             string work = Path.Combine(cache, ".import-" + Guid.NewGuid().ToString("N"));
             string output = Path.Combine(work, "result");
-            string args = Quote(reader) + " --game-dir " + Quote(data) + " --catalog " + Quote(catalog) +
-                          " --extract " + Quote(id) + " --out " + Quote(output);
+            string args = Quote(reader) + " --game-dir " + Quote(data) + operation + " --out " + Quote(output);
 
             if (worker != "StarRail")
             {
@@ -444,27 +518,8 @@ namespace ProSek.Viewer
                     throw new InvalidDataException($"{project} reader failed ({detail}). Check game folder and version.");
                 }
 
-                var file = new FileInfo(Path.Combine(output, "model.json"));
-                if (!file.Exists || file.Length > (2 << 20) || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
-                    !File.Exists(Path.Combine(output, "skeleton.json")) ||
-                    !File.Exists(Path.Combine(output, "materials.json")))
-                    throw new InvalidDataException("Reader returned an incomplete GMDL package.");
-
-                string title = GmdlImport.Title(file.FullName, out string pkgId);
-                if (string.IsNullOrEmpty(title))
-                    throw new InvalidDataException("Reader returned an unsupported or chibi model package.");
-                if (!string.Equals(pkgId, id, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Reader returned the wrong character package.");
-
                 token.ThrowIfCancellationRequested();
-                if (Directory.Exists(dest))
-                {
-                    // Another concurrent or earlier run finished first; reuse existing complete cache.
-                    if (File.Exists(existingManifest)) return dest;
-                    Directory.Delete(dest, true);
-                }
-                Directory.Move(output, dest);
-                return dest;
+                publish(output);
             }
             finally
             {

@@ -78,8 +78,10 @@ namespace ProSek.Core
             var cur = new DirectoryInfo(start);
             while (cur != null)
             {
-                if (File.Exists(Path.Combine(cur.FullName, "PLAN.md")) &&
-                    Directory.Exists(Path.Combine(cur.FullName, "games")))
+                if (Directory.Exists(Path.Combine(cur.FullName, "games")) &&
+                    (File.Exists(Path.Combine(cur.FullName, "ai-docs", "PLAN.md")) ||
+                     File.Exists(Path.Combine(cur.FullName, "PLAN.md")) ||
+                     File.Exists(Path.Combine(cur.FullName, "README.md"))))
                 {
                     return cur.FullName;
                 }

@@ -52,7 +52,7 @@ Copy-Item .env.example .env
 ```
 
 Edit `.env` and fill in:
-- `PROSEK_MASTER_KEY_HEX` — 16-byte (32 hex chars) AES-128-CBC key for master data (extracted from your client dump; see [docs/formats/master_data.md](docs/formats/master_data.md)).
+- `PROSEK_MASTER_KEY_HEX` — 16-byte (32 hex chars) AES-128-CBC key for master data (extracted from your client dump; see [ai-docs/formats/master_data.md](ai-docs/formats/master_data.md)).
 - `PROSEK_MASTER_IV_HEX` — 16-byte (32 hex chars) AES-128-CBC IV for master data.
 - `PROSEK_ADB_SERIAL` *(optional)* — device serial from `adb devices` (needed if multiple devices/emulators are connected).
 - `PROSEK_ADB` *(optional)* — full path to `adb` if it is not on `PATH` (used by `tools/sync_store.py`).
@@ -229,6 +229,8 @@ Unity -batchmode -quit -projectPath viewer/ProSekViewer -executeMethod ProSek.Ed
 
 The player is built to `viewer/Build/Windows/ProSekViewer.exe`. It automatically picks up `cache/desktop/data/` (falling back to `cache/data/`), or you can override the store path with `PROSEK_STORE`.
 
+On Windows, stopping a clip or finishing a full MV opens File Explorer with the finished MP4 selected. If ffmpeg is unavailable, the viewer opens the saved frames folder instead. `-batchmode` recordings and failed saves do not open Explorer.
+
 Append `-prosekDev` to the build command for a development player. In this checkout only, the Editor and development player read the optional, git-ignored `viewer/Build/Models.dev.json` for unset game folders. Use `external_game_datapath` and `external_game_assetpath` maps keyed by `genshin`, `zzz`, `honkai`, `wuwa`, `silver-palace` or `cgss`. Point `external_game_datapath` at each game's local installation folder (and `external_game_assetpath` at the catalog folder for `honkai`, `wuwa`, `silver-palace` and the bundle cache for `cgss`), or directly at cached GMDL v1 package folders. Keep this file paths-only. Saved selections take priority; playing a song does not save defaults.
 
 ### Cross-game cast (Windows)
@@ -250,6 +252,23 @@ Supported local data:
 - **Already exported Uma models:** [UmaViewer export bridge](tools/uma_bridge/README.md). Only load trusted Win64 `.bundle` prefabs.
 - **Idolmaster CGSS:** Direct CGSS data/cache folders (`viewer/Data` + `cache` or `work/assets/every`, using UmaViewer's direct UnityFS bundle loader and `_face00_` animation controller face sync — no FBX/GLB export required), plus CGSSViewer `.glb` exports.
 - **Genshin Impact, Star Rail, ZZZ, Wuthering Waves, Silver Palace (direct on-demand or cached GMDL v1):** With local readers staged under `tools/model_import/.local/`, point **Game Data** at each game's installation folder (and **Assets** at the folder containing `catalog.json` for Star Rail, WuWa and Silver Palace; Genshin and ZZZ use their staged primary-avatar index automatically). Selecting a character runs the viewer's own local reader and caches the decoded GMDL v1 package under `cache/models/<Game>/` (dev/Editor) or `Application.persistentDataPath/models/<Game>/` (release) with no external viewer running. Uses UmaViewer's game-specific `DynamicBone` spring chains, parked combat-gear filtering, Star Rail weighted lip-bone mouth driver, and Genshin/ZZZ/WuWa/Silver Palace blendshape facial drivers.
+
+#### Runtime Cast portraits
+
+Opening **WuWa** in Cast asks the configured local model reader for the game's own roster illustrations and skin metadata. This runs in the background once per package revision, not once per character. The reader must be staged locally and have access to those assets. No screenshots, manual export, network or game-folder writes are needed. Existing previews remain usable while it runs.
+
+On Windows, projects can share `%LOCALAPPDATA%\gamersindo1223\LiveCache\models\<Game>\` (`WuWa`, `StarRail`, `Genshin`, `SilverPalace`, `ZZZ`). The original WuWa PNGs and role metadata live in `roster-v1-<revision>/icons/`. The cache also contains Unity-ready 128×128 RGBA32 thumbnails, bottom row first: `portraits-v2/<key>.rgba` (`portraits/` for ZZZ). The key is the first 12 SHA-256 bytes of the exact UTF-8 catalog ID, uppercase hex. Named samples also use the hash of `local_<gameKey>_<folder>`. Other viewers must read this root to share the files; existing UmaViewer installations use their own root by default.
+
+Cast prioritizes native art, then previously cached portraits, including older project-local `portraits-v3/`, `portraits-v2/` and `portraits/` folders. For missing art it can render the character’s model in a temporary folder without assigning a dancer. An outfit without its own image can use another outfit’s portrait from that character group. Switching tabs, importing a dancer or starting playback cancels background work. Missing data, incomplete models or low memory/disk space may leave a row without an image.
+
+To prepare all configured games ahead of time, run `ProSekViewer.exe -batchmode --cache-portraits all -logFile portraits.log` with graphics enabled (do not use `-nographics`). Replace `all` with `GI`, `WuWa`, `HSR`, `SP` or `ZZZ` for one game. Add `--cached-only` to skip all package reads, or `--native-only` to allow roster extraction but skip new 3D renders. The log reports decoded portraits per character group. Exit codes: `0` complete, `1` missing portraits or no groups, `2` interrupted by a resource limit or error.
+
+For optional overrides, put loose PNGs (up to 4 MiB each) in `icons/` in the game's model cache, configured Assets or Data folder, or beside its catalog. Use **Save & Load** to rescan. No artwork is bundled or downloaded.
+
+- **Genshin:** use `UI_AvatarIcon_<key>.png`. A costume-specific icon wins; if absent, Cast checks the base character.
+- **WuWa:** place a readable `db_role.db` under `icons/` alongside `IconRoleHead256/`, `IconRoleHead175/`, `IconRoleHead150/`, `IconRoleHeadCircle256/` or `IconRoleHead80/`. The `roleskin` rows match the model directory to the corresponding PNG, including skins. Mapped skin icons take priority over name-based overrides.
+- **Star Rail:** put `AvatarConfig.json` and `AvatarRoundIcon/` or `AvatarIcon/` under `icons/`. The reader uses `AvatarPrefabPath` or `AvatarVOPrefix` and the icon path or avatar ID. `SpriteOutput/` subfolders also work.
+- **All five games:** a PNG named for the exact catalog ID, variant, or character also works. Catalog row numbers are not game IDs.
 
 The original character skeleton drives each replacement. A catalog slot may not have a playable actor track in the local timeline. Vowels follow the original face curves, not an audio recognizer. CGSS U/E and bone-only mouths are estimates. Hair, tails and clothing use authored joint markers where available, otherwise name matching. The spring solver does not reproduce source cloth or collision. Shaders approximate the source materials; imported motion is for playback, not baked animation export.
 
@@ -308,8 +327,9 @@ python -m unittest discover -s tests -t . -v
 
 ## Documentation
 
-- [PLAN.md](PLAN.md) — architecture rules and workflow
-- [STATUS.md](STATUS.md) — feature status summary
-- [PROGRESS.md](PROGRESS.md) — engineering log
-- [docs/decisions.md](docs/decisions.md) — design decisions
-- [docs/formats/](docs/formats/) — reverse-engineered format specs (bundles, manifest, master data, models, textures, animations, audio, Live2D/USM)
+- [ai-docs/PLAN.md](ai-docs/PLAN.md) — architecture rules and workflow
+- [ai-docs/STATUS.md](ai-docs/STATUS.md) — feature status summary
+- [ai-docs/PROGRESS.md](ai-docs/PROGRESS.md) — engineering log
+- [ai-docs/decisions.md](ai-docs/decisions.md) — design decisions
+- [ai-docs/formats/](ai-docs/formats/) — reverse-engineered format specs (bundles, manifest, master data, models, textures, animations, audio, Live2D/USM)
+- [ai-docs/reports/](ai-docs/reports/) — benchmark and client update assessment reports

@@ -51,6 +51,7 @@ namespace ProSek.Viewer
         private PjskAssetBrowser _assetBrowser;
         private PjskRecorder _recorder;
         private PreviewCapture _preview;
+        private bool _portraitBatch;
 
         private Mode _mode = Mode.Songs;
 
@@ -248,6 +249,14 @@ namespace ProSek.Viewer
 
         public void Awake()
         {
+            var args = Environment.GetCommandLineArgs();
+            int portraitArg = Array.IndexOf(args, "--cache-portraits");
+            if (Application.isBatchMode && portraitArg >= 0 && portraitArg + 1 < args.Length)
+            {
+                _portraitBatch = true;
+                StartCoroutine(_cast.CachePortraits(args[portraitArg + 1], Array.IndexOf(args, "--cached-only") >= 0));
+                return;
+            }
             try
             {
                 _master = PjskMaster.Load();
@@ -341,11 +350,14 @@ namespace ProSek.Viewer
                 float instant = 1f / Time.unscaledDeltaTime;
                 _fps = _fps <= 0f ? instant : Mathf.Lerp(_fps, instant, 0.1f);
             }
-            if (_preview != null)
+            if (_preview != null || _portraitBatch)
             {
                 return;
             }
 
+            _cast.TickPortraits(_showCast && _mode == Mode.Songs && !_uiHidden && _selected != null &&
+                !(_player && _player.IsPlaying) && !(_video && _video.IsPlaying) &&
+                !(_recorder && (_recorder.IsRecording || _recorder.IsFinalizing)));
             if (_showCast && _cast.IsModalOpen)
             {
                 if (Input.GetKeyDown(KeyCode.Escape)) _cast.CloseModal();
@@ -533,7 +545,7 @@ namespace ProSek.Viewer
             }
         }
 
-        private void StopRecordingNow()
+        private async void StopRecordingNow()
         {
             if (_recorder == null || !_recorder.IsRecording)
             {
@@ -541,36 +553,40 @@ namespace ProSek.Viewer
             }
             if (_audio != null) _audio.Muted = false;
             _status = "Finalizing MP4 recording...";
-            _recorder.StopRecordingAsync(savedPath =>
+            string savedPath = await _recorder.StopRecordingAsync();
+            if (this == null) return;
+            if (string.IsNullOrEmpty(savedPath))
             {
-                if (string.IsNullOrEmpty(savedPath))
-                {
-                    _status = "Recording failed: " + _recorder.LastError;
-                    return;
-                }
-                _status = "Saved recording: " + Path.GetFileName(savedPath);
-                RevealInExplorer(savedPath);
-            });
+                _status = "Recording failed: " + _recorder.LastError;
+                return;
+            }
+            _status = "Saved recording: " + Path.GetFileName(savedPath);
+            RevealRecording(savedPath);
         }
 
-        private static void RevealInExplorer(string path)
+        internal static void RevealRecording(string path)
         {
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
+            if (Application.isBatchMode || string.IsNullOrEmpty(path)) return;
             try
             {
                 string full = Path.GetFullPath(path).Replace('/', '\\');
-                if (File.Exists(full))
+                // No ffmpeg: open the frames folder instead of selecting a nonexistent MP4.
+                bool folder = Directory.Exists(full);
+                if (!folder && !File.Exists(full)) return;
+                string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                string args = folder ? $"\"{full}\"" : $"/select,\"{full}\"";
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer, args)
                 {
-                    System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + full + "\"");
-                }
-                else if (Directory.Exists(full))
-                {
-                    System.Diagnostics.Process.Start("explorer.exe", "\"" + full + "\"");
-                }
+                    UseShellExecute = false
+                })?.Dispose();
+                Debug.Log("[ProSek] Revealing recording in Explorer: " + full);
             }
             catch (Exception ex)
             {
-                Debug.LogWarning("[ProSek] RevealInExplorer failed: " + ex.Message);
+                Debug.LogWarning("[ProSek] Could not reveal recording: " + ex.Message);
             }
+#endif
         }
 
         private void HandleFreeCamera()
@@ -663,7 +679,7 @@ namespace ProSek.Viewer
 
         private void OnGUI()
         {
-            if (_preview != null)
+            if (_preview != null || _portraitBatch)
             {
                 return;
             }

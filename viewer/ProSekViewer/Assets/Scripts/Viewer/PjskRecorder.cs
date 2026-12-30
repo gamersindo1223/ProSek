@@ -115,6 +115,7 @@ namespace ProSek.Viewer
             }
 
             LastError = null;
+            LastOutputPath = null;
             Width = Mathf.Max(160, width & ~1);
             Height = Mathf.Max(90, height & ~1);
             Fps = Mathf.Clamp(fps, 15, 120);
@@ -287,116 +288,60 @@ namespace ProSek.Viewer
             }
         }
 
-        public string StopRecordingBlocking()
-        {
-            if (!IsRecording)
-            {
-                return LastOutputPath;
-            }
+        public string StopRecordingBlocking() => StopRecordingAsync(background: false).GetAwaiter().GetResult();
 
-            if (SystemInfo.supportsAsyncGPUReadback)
-            {
-                AsyncGPUReadback.WaitAllRequests();
-            }
+        public async Task<string> StopRecordingAsync(bool background = true)
+        {
+            if (!IsRecording) return null;
+            if (SystemInfo.supportsAsyncGPUReadback) AsyncGPUReadback.WaitAllRequests();
 
             IsRecording = false;
             IsFinalizing = true;
             RestoreFramerate();
-
             try
             {
-                _frameQueue?.CompleteAdding();
-                _writerTask?.Wait(30000);
-                if (_usingFfmpeg && _ffmpegProc != null)
-                {
-                    if (!_ffmpegProc.WaitForExit(30000))
-                    {
-                        try { _ffmpegProc.Kill(); } catch (Exception) { }
-                    }
-                    _ffmpegProc.Dispose();
-                    _ffmpegProc = null;
-
-                    FinalizeMp4Mux(_tempVideoPath, _finalOutputPath, _audioFilePath, _audioStartSec, RecordedSeconds);
-                }
-                LastOutputPath = _finalOutputPath;
+                // Only encoding runs on the worker. Publish the result on Unity's main thread.
+                if (background) await Task.Run(FinishOutput);
+                else FinishOutput();
+                return LastOutputPath = _finalOutputPath;
             }
             catch (Exception e)
             {
-                LastError = e.Message;
+                LastError = e.GetBaseException().Message;
                 Debug.LogError($"[ProSek] recorder stop error: {e}");
+                return null;
             }
             finally
             {
+                _ffmpegProc?.Dispose();
+                _ffmpegProc = null;
                 _frameQueue?.Dispose();
                 _frameQueue = null;
                 _bufferPool = null;
                 _writerTask = null;
                 IsFinalizing = false;
             }
-
-            return LastOutputPath;
         }
 
-        public void StopRecordingAsync(Action<string> onFinished = null)
+        private void FinishOutput()
         {
-            if (!IsRecording)
+            _frameQueue.CompleteAdding();
+            if (!_writerTask.Wait(30000) || (_usingFfmpeg && !_ffmpegProc.WaitForExit(30000)))
             {
-                onFinished?.Invoke(LastOutputPath);
+                try { _ffmpegProc?.Kill(); } catch (Exception) { }
+                throw new TimeoutException("Timed out finishing recording.");
+            }
+            if (!string.IsNullOrEmpty(LastError)) throw new IOException(LastError);
+            if (!_usingFfmpeg)
+            {
+                if (!File.Exists(Path.Combine(_finalOutputPath, "frame_00001.rgb24")))
+                    throw new IOException("No frames were saved.");
                 return;
             }
-
-            if (SystemInfo.supportsAsyncGPUReadback)
-            {
-                AsyncGPUReadback.WaitAllRequests();
-            }
-
-            IsRecording = false;
-            IsFinalizing = true;
-            RestoreFramerate();
-
-            BlockingCollection<byte[]> queue = _frameQueue;
-            Task writer = _writerTask;
-            Process proc = _ffmpegProc;
-            bool usedFfmpeg = _usingFfmpeg;
-            string tmpVideo = _tempVideoPath;
-            string finalOut = _finalOutputPath;
-            string audioFile = _audioFilePath;
-            float audioStart = _audioStartSec;
-            float durSec = RecordedSeconds;
-
-            _frameQueue = null;
-            _bufferPool = null;
-            _writerTask = null;
-            _ffmpegProc = null;
-
-            Task.Run(() =>
-            {
-                try
-                {
-                    queue?.CompleteAdding();
-                    writer?.Wait(30000);
-                    if (usedFfmpeg && proc != null)
-                    {
-                        if (!proc.WaitForExit(30000))
-                        {
-                            try { proc.Kill(); } catch (Exception) { }
-                        }
-                        proc.Dispose();
-                        FinalizeMp4Mux(tmpVideo, finalOut, audioFile, audioStart, durSec);
-                    }
-                    LastOutputPath = finalOut;
-                }
-                catch (Exception e)
-                {
-                    LastError = e.Message;
-                }
-                finally
-                {
-                    queue?.Dispose();
-                    IsFinalizing = false;
-                    onFinished?.Invoke(finalOut);
-                }
-            });
+            if (_ffmpegProc.ExitCode != 0 || RecordedFrames == 0)
+                throw new IOException($"No video saved (ffmpeg exit {_ffmpegProc.ExitCode}, {RecordedFrames} frames).");
+            FinalizeMp4Mux(_tempVideoPath, _finalOutputPath, _audioFilePath, _audioStartSec, RecordedSeconds);
+            if (new FileInfo(_finalOutputPath).Length == 0) throw new IOException("The recording is empty.");
         }
 
         private static void FinalizeMp4Mux(
@@ -406,10 +351,8 @@ namespace ProSek.Viewer
             float audioStartSec,
             float durationSec)
         {
-            if (!File.Exists(tempVideoPath))
-            {
-                return;
-            }
+            if (!File.Exists(tempVideoPath) || new FileInfo(tempVideoPath).Length == 0)
+                throw new IOException("ffmpeg did not produce a video.");
 
             bool hasAudio = !string.IsNullOrEmpty(audioFilePath) && File.Exists(audioFilePath) && durationSec > 0.08f;
             if (hasAudio)
@@ -437,7 +380,11 @@ namespace ProSek.Viewer
                         if (mux != null)
                         {
                             Task<string> errTask = mux.StandardError.ReadToEndAsync();
-                            mux.WaitForExit(30000);
+                            if (!mux.WaitForExit(30000))
+                            {
+                                mux.Kill();
+                                mux.WaitForExit();
+                            }
                             Task.WaitAll(new Task[] { errTask }, 1000);
                             if (mux.ExitCode == 0 && File.Exists(finalOutputPath) && new FileInfo(finalOutputPath).Length > 512)
                             {

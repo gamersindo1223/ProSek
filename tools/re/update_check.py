@@ -322,7 +322,7 @@ def write_update_report(result: dict[str, Any], report_path: Path) -> None:
         f"- **Auto-Promoted to `games/{result['game_id']}.yaml`**: **`False`** (manual review required)",
         "",
         "## Impacted Formats & Parsers",
-        f"- **Impacted Format Specs**: {', '.join(f'`docs/formats/{f}.md`' for f in impact['impacted_formats']) or 'None'}",
+        f"- **Impacted Format Specs**: {', '.join(f'`ai-docs/formats/{f}.md`' for f in impact['impacted_formats']) or 'None'}",
         f"- **Impacted Parser Classes**: {', '.join(f'`{p}`' for p in impact['impacted_parsers']) or 'None'}",
     ]
     if impact["breaking_reasons"]:
@@ -425,7 +425,7 @@ def write_update_report(result: dict[str, Any], report_path: Path) -> None:
             "",
             "## Promotion Checklist (Manual)",
             "1. Review breaking schema and format signal diffs above.",
-            "2. Update `docs/formats/*.md` and config parameters in `games/pjsekai.yaml` if protocol flags changed.",
+            "2. Update `ai-docs/formats/*.md` and config parameters in `games/pjsekai.yaml` if protocol flags changed.",
             "3. Re-run `python tools/re/run.py --game pjsekai` to promote `/generated/` types.",
             "4. Run `python -m unittest discover -s tests -t . -v` and confirm all tests pass before committing.",
             "",
@@ -553,8 +553,8 @@ def check_for_update(
         candidate_bundle=candidate_bundle,
     )
 
-    # 6. Write `reports/update-<version>.md` without auto-promoting config or /generated/
-    rdir = report_dir or (cfg.root / "reports")
+    # 6. Write `ai-docs/reports/update-<version>.md` without auto-promoting config or /generated/
+    rdir = report_dir or (cfg.root / "ai-docs" / "reports")
     report_path = rdir / f"update-{eff_ver}.md"
     staging_display = (
         staging_dir.relative_to(cfg.root).as_posix()

@@ -387,7 +387,16 @@ namespace ProSek.Viewer
                     yield return null;
                     recorder.CaptureFrame(_player, null, null);
                 }
-                string savedMp4 = recorder.StopRecordingBlocking();
+                var finish = recorder.StopRecordingAsync();
+                yield return new WaitUntil(() => finish.IsCompleted);
+                string savedMp4 = finish.GetAwaiter().GetResult();
+                if (string.IsNullOrEmpty(savedMp4))
+                {
+                    Debug.LogError("[ProSek] Recording failed: " + recorder.LastError);
+                    Application.Quit(1);
+                    yield break;
+                }
+                ViewerBootstrap.RevealRecording(savedMp4);
                 long mp4Bytes = (!string.IsNullOrEmpty(savedMp4) && File.Exists(savedMp4)) ? new FileInfo(savedMp4).Length : 0L;
                 Debug.Log($"[ProSek] recorded {savedMp4} frames={recorder.RecordedFrames} fps={recFps} audio={!string.IsNullOrEmpty(audioFile)} bytes={mp4Bytes}");
             }

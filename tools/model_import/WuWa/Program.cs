@@ -6,12 +6,15 @@ using CUE4Parse.Encryption.Aes;
 using CUE4Parse.FileProvider;
 using CUE4Parse.MappingsProvider.Usmap;
 using CUE4Parse.UE4.Assets.Exports.SkeletalMesh;
+using CUE4Parse.UE4.Assets.Exports.Texture;
+using CUE4Parse_Conversion.Options;
+using CUE4Parse_Conversion.Textures;
 using CUE4Parse.UE4.Objects.Core.Misc;
 using CUE4Parse.UE4.Versions;
 using OodleDotNet;
 using UmaViewer.Import.WuWa;
 
-const string Usage = "--game-dir <dir> --catalog <catalog.json> --extract <exact character ID> --out <new directory> [--keys <file>] [--usmap <file>] [--oodle <file>]";
+const string Usage = "--game-dir <dir> (--catalog <catalog.json> --extract <exact character ID> | --portraits roster) --out <new directory> [--keys <file>] [--usmap <file>] [--oodle <file>]";
 var error = Usage;
 try
 {
@@ -19,17 +22,17 @@ try
     for (int i = 0; i < args.Length; i += 2)
     {
         if (i + 1 >= args.Length || string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--", StringComparison.Ordinal) ||
-            args[i] is not ("--game-dir" or "--catalog" or "--extract" or "--out" or "--keys" or "--usmap" or "--oodle") ||
+            args[i] is not ("--game-dir" or "--catalog" or "--extract" or "--portraits" or "--out" or "--keys" or "--usmap" or "--oodle") ||
             !options.TryAdd(args[i], args[i + 1]))
             throw new ArgumentException();
     }
-    var id = options["--extract"];
+    bool portraits = options.TryGetValue("--portraits", out var mode);
+    if (portraits && (mode != "roster" || options.ContainsKey("--extract") || options.ContainsKey("--catalog"))) throw new ArgumentException();
+    var id = portraits ? "" : options["--extract"];
     var output = LocalPath(options["--out"]);
     var game = new DirectoryInfo(LocalPath(options["--game-dir"]));
-    var catalog = LocalPath(options["--catalog"]);
-
     error = "Expected exactly one matching character SkeletalMesh ID in the WuWa v1 catalog.";
-    var (name, package, vfs) = SelectCharacter(catalog, id);
+    var (name, package, vfs) = portraits ? ("", "", "") : SelectCharacter(LocalPath(options["--catalog"]), id);
 
     error = "Expected a local game root with Client/Content/Paks or a Paks directory.";
     var paks = game.EnumerateFiles("*.pak").Any() ? game : new DirectoryInfo(Path.Combine(game.FullName, "Client", "Content", "Paks"));
@@ -60,6 +63,12 @@ try
     provider.Initialize();
     provider.Mount();
     if (keys != null) provider.SubmitKeys(keys);
+    if (portraits)
+    {
+        error = "WuWa roster art unavailable in the configured local reader.";
+        ExportRoster(provider, output);
+        return 0;
+    }
     if (!provider.Files.TryGetValue(vfs, out var file) || file.Path != vfs) throw new FileNotFoundException();
 
     error = "Expected one named SkeletalMesh export matching the catalog.";
@@ -74,6 +83,48 @@ catch (Exception ex)
     // Reader and JSON exceptions can contain configuration values. Never echo their messages.
     Console.Error.WriteLine($"{error} ({ex.GetType().Name})");
     return 1;
+}
+
+// One mount per installation revision. Only the fixed role table and square head icons.
+static void ExportRoster(DefaultFileProvider provider, string output)
+{
+    const string table = "Client/Content/Aki/ConfigDB/db_role.db";
+    const string folder = "Client/Content/Aki/UI/UIResources/Common/Image/IconRoleHead256/";
+    if (!provider.Files.TryGetValue(table, out var db) || db.Size is <= 0 or > (64 << 20) ||
+        !provider.TrySaveAsset(table, out var bytes) || bytes == null || !bytes.AsSpan().StartsWith("SQLite format 3\0"u8))
+        throw new InvalidDataException("Missing role table.");
+    string icons = Path.Combine(output, "icons");
+    Directory.CreateDirectory(icons);
+    using (var file = File.Open(Path.Combine(icons, "db_role.db"), FileMode.CreateNew, FileAccess.Write)) file.Write(bytes);
+    var options = new ExportOptions(textureFormat: ETextureFormat.Png);
+    int count = 0, failed = 0;
+    foreach (var (path, asset) in provider.Files)
+    {
+        if (!path.StartsWith(folder, StringComparison.OrdinalIgnoreCase) || !path.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)) continue;
+        string name = path[folder.Length..^7];
+        if (!name.StartsWith("T_IconRoleHead256_", StringComparison.OrdinalIgnoreCase) || name.Length > 100 ||
+            name.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '_')) continue;
+        if (count + failed >= 1024) throw new InvalidDataException("Unexpected roster size.");
+        byte[] png;
+        try
+        {
+            var tex = provider.LoadPackage(asset).GetExports().OfType<UTexture2D>().Single(t => t.Name == name);
+            var image = tex.Decode(options);
+            if (image == null || image.Width != image.Height || image.Width is < 32 or > 1024) throw new InvalidDataException();
+            png = image.Encode(options, out _);
+            if (png.Length is <= 0 or > (4 << 20)) throw new InvalidDataException();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException && e is not UnauthorizedAccessException)
+        {
+            if (++failed == 1) Console.Error.WriteLine($"Skipped invalid head texture ({e.GetType().Name}).");
+            continue;
+        }
+        using var file = File.Open(Path.Combine(icons, name + ".png"), FileMode.CreateNew, FileAccess.Write);
+        file.Write(png);
+        count++;
+    }
+    Console.WriteLine($"WuWa: {count} roster icons, {failed} skipped.");
+    if (count == 0) throw new InvalidDataException("No head icons.");
 }
 
 static string LocalPath(string value)

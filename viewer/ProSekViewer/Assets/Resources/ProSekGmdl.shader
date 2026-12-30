@@ -26,6 +26,7 @@ Shader "ProSek/GMDL"
         _Cutoff ("Cutout", Range(0,1)) = 0
         _Opacity ("Opacity", Float) = 1
         _Flat ("Unlit", Float) = 0
+        [HideInInspector] _Portrait ("Portrait cutout", Float) = 0
         _StageTint ("Stage light blend", Range(0,1)) = 0.55
         _OutlineWidth ("Outline width", Float) = 0.0012
         _IsFace ("Is Face", Float) = 0
@@ -72,7 +73,7 @@ Shader "ProSek/GMDL"
             float4 _Color, _BackColor, _ShadowColor, _Ramp_TexelSize;
             float _LightMode, _Bands, _GenshinRamp, _UseLightMapAO, _UseVertexAO, _RampRow, _RampOffset, _RampStrength;
             float _Threshold, _Width, _Shadows, _ViewUV, _Intensity;
-            float _Cutoff, _Opacity, _Transparent, _Modulate, _ShadowOverlay, _Flat, _StageTint, _IsFace;
+            float _Cutoff, _Opacity, _Transparent, _Modulate, _ShadowOverlay, _Flat, _StageTint, _IsFace, _Portrait;
             float4 _FaceHeadRight, _FaceHeadForward;
             half4 _ActorAmbient, _PartsAmbientColor, _ProSekCharAmbient;
             float4 _ActorRimDir, _ActorRimFactor, _SekaiDirectionalLight;
@@ -242,6 +243,8 @@ Shader "ProSek/GMDL"
 
                 float alpha = _Transparent > 0 ? coverage : 1;
                 float4 outCol = float4(rgb * alpha, alpha);
+                // Portrait PNGs need coverage alpha, not the stage's reflection mask.
+                if (_Portrait > 0.5) return outCol;
                 UNITY_APPLY_FOG(i.fogCoord, outCol);
                 if (_Transparent <= 0)
                     outCol.a = (_SekaiRenderingReflectionPass > 0.5) ? 1.0 : 0.0;

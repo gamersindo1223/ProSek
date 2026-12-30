@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure ProSek performance against `games/pjsekai.yaml` targets and write `reports/perf.md`."""
+"""Measure ProSek performance against `games/pjsekai.yaml` targets and write `ai-docs/reports/perf.md`."""
 
 from __future__ import annotations
 
@@ -459,7 +459,7 @@ def write_perf_report(summary: dict[str, Any], out_path: Path) -> None:
 def main() -> int:
     cfg = load_game_config()
     summary = run_benchmarks(cfg)
-    report_path = cfg.root / "reports" / "perf.md"
+    report_path = cfg.root / "ai-docs" / "reports" / "perf.md"
     write_perf_report(summary, report_path)
     print(json.dumps({"all_passed": summary["all_passed"], "checks": summary["checks"], "report": str(report_path)}, indent=2))
     if not summary["all_passed"]:

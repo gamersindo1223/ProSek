@@ -254,7 +254,7 @@ namespace ProSek.Viewer
         }
 
         // ---- Read-only SQLite wrapper supporting plain winsqlite3 + encrypted sqlite3mc_x64 ----
-        sealed class Db : IDisposable
+        internal sealed class Db : IDisposable
         {
             const CallingConvention C = CallingConvention.Cdecl;
 
@@ -267,6 +267,8 @@ namespace ProSek.Viewer
             [DllImport(WinDll, CallingConvention = C, EntryPoint = "sqlite3_step")] static extern int w_step(IntPtr stmt);
             [DllImport(WinDll, CallingConvention = C, EntryPoint = "sqlite3_column_text")] static extern IntPtr w_text(IntPtr stmt, int col);
             [DllImport(WinDll, CallingConvention = C, EntryPoint = "sqlite3_column_int64")] static extern long w_int64(IntPtr stmt, int col);
+            [DllImport(WinDll, CallingConvention = C, EntryPoint = "sqlite3_column_blob")] static extern IntPtr w_blob(IntPtr stmt, int col);
+            [DllImport(WinDll, CallingConvention = C, EntryPoint = "sqlite3_column_bytes")] static extern int w_bytes(IntPtr stmt, int col);
             [DllImport(WinDll, CallingConvention = C, EntryPoint = "sqlite3_finalize")] static extern int w_finalize(IntPtr stmt);
             [DllImport(WinDll, CallingConvention = C, EntryPoint = "sqlite3_errmsg")] static extern IntPtr w_errmsg(IntPtr db);
 
@@ -385,6 +387,17 @@ namespace ProSek.Viewer
 
             public string Text(IntPtr row, int col) => Marshal.PtrToStringUTF8(_mc ? m_text(row, col) : w_text(row, col)) ?? "";
             public long Int64(IntPtr row, int col) => _mc ? m_int64(row, col) : w_int64(row, col);
+
+            internal byte[] PlainBlob(IntPtr row, int col)
+            {
+                if (_mc) throw new InvalidOperationException("Expected plain SQLite.");
+                IntPtr bytes = w_blob(row, col);
+                int size = w_bytes(row, col);
+                if (bytes == IntPtr.Zero || size <= 0 || size > 65536) return Array.Empty<byte>();
+                var result = new byte[size];
+                Marshal.Copy(bytes, result, 0, size);
+                return result;
+            }
 
             public void Dispose()
             {
