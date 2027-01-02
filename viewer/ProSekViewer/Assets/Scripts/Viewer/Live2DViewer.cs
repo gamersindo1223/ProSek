@@ -9,21 +9,10 @@ using ProSek.Generated;
 namespace ProSek.Viewer
 {
     /// <summary>
-    /// Renders one Live2D model from the game's bundles.
-    ///
-    /// The Cubism Core does the deformation: <see cref="Live2DModel"/> hands back
-    /// a vertex position and UV array per drawable, and each drawable becomes a
-    /// Unity mesh with its own material, texture, blend mode and sorting order.
-    /// There is no skeleton and no skinning — Live2D is a stack of deformed
-    /// quads, so updating the vertices every frame is the whole animation.
-    ///
-    /// v1 does not implement Cubism's stencil masks. Masked drawables (blush,
-    /// clothing patterns, pupils clipped by eyelids) are drawn unmasked; the
-    /// count is reported so a model that looks wrong can be diagnosed. Eye
-    /// closing still works because the eyelid drawable covers the iris in render
-    /// order, which is how these models are built.
+    /// Renders one local model. Authored inputs drive Core deformation; the same
+    /// deformed meshes feed both the clipping atlas and the visible renderers.
     /// </summary>
-    public class Live2DViewer : MonoBehaviour
+    public partial class Live2DViewer : MonoBehaviour
     {
         /// <summary>World-space height the model is normalized to.</summary>
         public float TargetHeight = 2.2f;
@@ -43,10 +32,12 @@ namespace ProSek.Viewer
             public Material Material;
             public Vector3[] Positions;
             public float[] Scratch;
+            public bool MaskSource;
         }
 
-        // model3.json, only the parts this viewer reads. JsonUtility ignores the
-        // rest (physics, layout, hit areas).
+        // JsonUtility handles fixed model3 fields. Optional motion group names
+        // are dynamic and are read separately for embedded preview timing.
+#pragma warning disable CS0649
         [Serializable]
         private class Model3File
         {
@@ -66,10 +57,13 @@ namespace ProSek.Viewer
         [Serializable]
         private class Group
         {
+            public string Target;
             public string Name;
             public string Id;
             public string[] Ids;
         }
+
+#pragma warning restore CS0649
 
         private enum Blend
         {
@@ -83,6 +77,7 @@ namespace ProSek.Viewer
         private Texture2D[] _textures;
         private Transform _root;
         private readonly List<Layer> _layers = new List<Layer>();
+        private readonly Dictionary<Texture2D, (TextureWrapMode u, TextureWrapMode v)> _wrapModes = new();
         private string _bundleName;
         private string _lastError;
         private Vector2 _center;
@@ -120,18 +115,21 @@ namespace ProSek.Viewer
                 TextAsset mocAsset = null;
                 TextAsset modelAsset = null;
                 var textures = new List<Texture2D>();
+                var previews = new List<TextAsset>();
                 foreach (UnityEngine.Object asset in bundle.LoadAllAssets())
                 {
                     if (asset is TextAsset text)
                     {
-                        if (text.name.EndsWith(PjskGeneratedConfig.Live2DMocExtension, StringComparison.OrdinalIgnoreCase))
+                        string stem = DataStem(text.name);
+                        if (stem.EndsWith(PjskGeneratedConfig.Live2DMocExtension, StringComparison.OrdinalIgnoreCase))
                         {
                             mocAsset = text;
                         }
-                        else if (text.name.EndsWith(PjskGeneratedConfig.Live2DModelExtension, StringComparison.OrdinalIgnoreCase))
+                        else if (stem.EndsWith(PjskGeneratedConfig.Live2DModelExtension, StringComparison.OrdinalIgnoreCase))
                         {
                             modelAsset = text;
                         }
+                        else if (IsPreview(stem)) previews.Add(text);
                     }
                     else if (asset is Texture2D texture)
                     {
@@ -150,11 +148,15 @@ namespace ProSek.Viewer
                 {
                     try
                     {
-                        model3 = JsonUtility.FromJson<Model3File>(modelAsset.text);
+                        string text = modelAsset.text;
+                        model3 = JsonUtility.FromJson<Model3File>(text);
+                        if (previews.Count > 0 && modelAsset.dataSize <= MaxJson && text.Contains("\"Motions\""))
+                            _motionFiles = ReadMotionFiles(text);
                     }
                     catch (Exception e)
                     {
-                        Debug.LogWarning($"[ProSek] {bundleName}: model3 unreadable: {e.Message}");
+                        string section = model3 == null ? "model3" : "model3 motion settings";
+                        Debug.LogWarning($"[ProSek] {bundleName}: {section} unreadable: {e.Message}");
                     }
                 }
                 ReadGroups(model3);
@@ -172,7 +174,8 @@ namespace ProSek.Viewer
                     return false;
                 }
 
-                _model = new Live2DModel(mocAsset.bytes);
+                _model = PjskLive2DCore.CreateWithHandle(() => new Live2DModel(mocAsset.bytes), out _nativeModel);
+                if (_nativeModel == IntPtr.Zero) throw new InvalidOperationException("Core model unavailable");
                 if (!_model.TryGetBounds(out Vector2 min, out Vector2 max))
                 {
                     _lastError = "model has no vertices";
@@ -186,6 +189,9 @@ namespace ProSek.Viewer
                 _root = new GameObject("Live2D_" + bundleName).transform;
                 _root.SetParent(transform, false);
                 BuildLayers();
+                BuildMasks();
+                InitPreview(previews, model3?.FileReferences?.Physics);
+                UpdateLayers();
                 Debug.Log($"[ProSek] live2d {bundleName}: {_layers.Count} drawables, " +
                           $"{_textures.Length} textures, {_maskedDrawables} masked, " +
                           $"{_model.ParameterCount} parameters, canvas {_model.CanvasSize.X:F0}x{_model.CanvasSize.Y:F0}");
@@ -203,6 +209,11 @@ namespace ProSek.Viewer
         /// <summary>Drop the model, its meshes, materials and root object.</summary>
         public void Clear()
         {
+            if (_root != null) _root.gameObject.SetActive(false);
+            ReleasePreview();
+            ReleaseMasks();
+            MaskWarning = null;
+            _nativeModel = IntPtr.Zero;
             foreach (Layer layer in _layers)
             {
                 if (layer.Material != null)
@@ -225,6 +236,13 @@ namespace ProSek.Viewer
                 _model.Dispose();
                 _model = null;
             }
+            foreach (var item in _wrapModes)
+            {
+                if (item.Key == null) continue;
+                item.Key.wrapModeU = item.Value.u;
+                item.Key.wrapModeV = item.Value.v;
+            }
+            _wrapModes.Clear();
             _textures = null;
             _maskedDrawables = 0;
         }
@@ -232,7 +250,9 @@ namespace ProSek.Viewer
         /// <summary>Mouth opening for lip sync, 0..1. Decays back to closed.</summary>
         public void SetMouthOpen(float value)
         {
+            if (!Finite(value)) return;
             _mouthTarget = Mathf.Clamp01(value);
+            _mouthFresh = true;
         }
 
         private void OnDestroy()
@@ -248,7 +268,8 @@ namespace ProSek.Viewer
             {
                 foreach (Group group in model3.Groups)
                 {
-                    if (group == null || string.IsNullOrEmpty(group.Name))
+                    if (group == null || string.IsNullOrEmpty(group.Name) ||
+                        (!string.IsNullOrEmpty(group.Target) && group.Target != "Parameter"))
                     {
                         continue;
                     }
@@ -271,6 +292,8 @@ namespace ProSek.Viewer
                     }
                 }
             }
+            if (eye.Count == 0) eye.AddRange(new[] { "ParamEyeLOpen", "ParamEyeROpen" });
+            if (lip.Count == 0) lip.AddRange(new[] { "ParamMouthOpenY", "PARAM_MOUTH_OPEN_Y" });
             _eyeBlinkIds = eye.ToArray();
             _lipSyncIds = lip.ToArray();
         }
@@ -288,22 +311,15 @@ namespace ProSek.Viewer
             var ordered = new Texture2D[names.Length];
             for (int i = 0; i < names.Length; i++)
             {
-                string file = names[i];
-                string stem = Path.GetFileNameWithoutExtension(file);
-                Texture2D match = null;
-                foreach (Texture2D texture in textures)
-                {
-                    if (texture.name == stem || texture.name == file)
-                    {
-                        match = texture;
-                        break;
-                    }
-                }
-                // A missing texture would leave that drawable untextured; the
-                // first texture is at least a stable, visible fallback.
-                ordered[i] = match != null
-                    ? match
-                    : (textures.Count > 0 ? textures[0] : null);
+                string file = names[i]?.Replace('\\', '/');
+                if (string.IsNullOrWhiteSpace(file)) continue;
+                string leaf = Path.GetFileName(file), stem = Path.GetFileNameWithoutExtension(leaf);
+                // An incorrect texture slot changes both the artwork and all masks
+                // sourced from it. Never silently substitute the first texture.
+                ordered[i] = textures.Find(t => t.name == file) ?? textures.Find(t => t.name == leaf) ??
+                    textures.Find(t => t.name == stem) ?? textures.Find(t =>
+                        string.Equals(t.name, leaf, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(t.name, stem, StringComparison.OrdinalIgnoreCase));
             }
             return ordered;
         }
@@ -323,6 +339,10 @@ namespace ProSek.Viewer
                     continue;
                 }
 
+                int textureIndex = _model.TextureIndices[i];
+                Texture2D texture = (uint)textureIndex < _textures.Length ? _textures[textureIndex] : null;
+                if (!DebugFlat && texture == null)
+                    throw new InvalidDataException($"Missing texture slot {textureIndex} for drawable {i}.");
                 float[] raw = _model.GetVertices(i);
                 var positions = new Vector3[vertexCount];
                 for (int v = 0; v < vertexCount; v++)
@@ -348,26 +368,22 @@ namespace ProSek.Viewer
                 mesh.vertices = positions;
                 mesh.uv = uvs;
                 mesh.triangles = _model.IndicesOf(i);
-                // Vertices move every frame; keep the mesh CPU-side and give it a
-                // generous bound so frustum culling never drops a deformed layer.
+                // SetVertices updates these tight bounds for mask projection, too.
                 mesh.MarkDynamic();
-                mesh.bounds = new Bounds(Vector3.zero, new Vector3(TargetHeight * 4f, TargetHeight * 4f, 0.1f));
 
                 var material = new Material(_shader)
                 {
                     name = $"live2d_{i:000}_{_model.DrawableIds[i]}",
                 };
-                int textureIndex = _model.TextureIndices[i];
-                if (_textures != null && _textures.Length > 0)
+                if (!DebugFlat)
                 {
-                    Texture2D texture = _textures[Mathf.Clamp(textureIndex, 0, _textures.Length - 1)];
-                    if (texture != null)
+                    // Wrapping would smear neighbouring parts along UV edges.
+                    if (!_wrapModes.ContainsKey(texture))
                     {
-                        // Cubism models are UV-mapped inside one image; wrapping
-                        // would smear neighbouring parts along the edges.
-                        texture.wrapMode = TextureWrapMode.Clamp;
-                        material.mainTexture = texture;
+                        _wrapModes.Add(texture, (texture.wrapModeU, texture.wrapModeV));
+                        texture.wrapModeU = texture.wrapModeV = TextureWrapMode.Clamp;
                     }
+                    material.mainTexture = texture;
                 }
                 material.SetColor("_MultiplyColor", Color.white);
                 material.SetColor("_ScreenColor", Color.black);
@@ -496,9 +512,15 @@ namespace ProSek.Viewer
             {
                 return;
             }
-            AnimateIdle(Time.unscaledDeltaTime);
+            EvaluatePreview(Time.unscaledDeltaTime);
             _model.Refresh();
+            System.Runtime.InteropServices.Marshal.Copy(PjskLive2DCore.csmGetRenderOrders(_nativeModel),
+                _model.RenderOrders, 0, _model.DrawableCount);
+            UpdateLayers();
+        }
 
+        private void UpdateLayers()
+        {
             float[] opacities = _model.Opacities;
             int[] flags = _model.DynamicFlags;
             PjskLive2DCore.Vector4[] multiply = _model.MultiplyColors;
@@ -512,10 +534,9 @@ namespace ProSek.Viewer
                 {
                     layer.Renderer.enabled = visible;
                 }
-                if (!visible)
-                {
-                    continue;
-                }
+                if (!visible && !layer.MaskSource) continue;
+                if (layer.Renderer.sortingOrder != _model.RenderOrders[i])
+                    layer.Renderer.sortingOrder = _model.RenderOrders[i];
 
                 _model.CopyVertices(i, layer.Scratch);
                 int vertexCount = layer.Positions.Length;
@@ -529,7 +550,7 @@ namespace ProSek.Viewer
                 {
                     continue;
                 }
-                layer.Material.SetFloat("_Opacity", opacities[i]);
+                layer.Material.SetFloat("_Opacity", opacities[i] * _pose.Opacity);
                 // The multiply colour's alpha and the screen colour's alpha are
                 // not used by the Core's own renderer (it forces 1 and 0), and
                 // using them here would double-apply the drawable opacity.
@@ -538,13 +559,10 @@ namespace ProSek.Viewer
                 layer.Material.SetColor("_ScreenColor",
                     new Color(screen[i].X, screen[i].Y, screen[i].Z, 0f));
             }
+            RenderMasks();
         }
 
-        /// <summary>
-        /// A light idle: breathing, head sway, blinking. The game drives these
-        /// from its own motion data, which is not part of the model bundle, so
-        /// without this a loaded model stands perfectly still and looks broken.
-        /// </summary>
+        /// <summary>Optional fallback only, never layered over a selected motion.</summary>
         private void AnimateIdle(float deltaTime)
         {
             _time += deltaTime;
@@ -562,7 +580,7 @@ namespace ProSek.Viewer
             if (t >= _nextBlink)
             {
                 _blinkStart = t;
-                _nextBlink = t + UnityEngine.Random.Range(3.0f, 5.5f);
+                _nextBlink = t + 4.25f + 1.25f * Mathf.Sin(t * 2.7f);
             }
             float open = 1f;
             if (_blinkStart >= 0f)
@@ -582,20 +600,11 @@ namespace ProSek.Viewer
             {
                 Set(id, open);
             }
-
-            // Lip sync is a target that falls back to closed; a caller feeding
-            // audio calls SetMouthOpen every frame.
-            _mouthOpen = Mathf.MoveTowards(_mouthOpen, _mouthTarget, deltaTime * 8f);
-            _mouthTarget = Mathf.MoveTowards(_mouthTarget, 0f, deltaTime * 6f);
-            foreach (string id in _lipSyncIds)
-            {
-                Set(id, _mouthOpen);
-            }
         }
 
         private void Set(string parameter, float value)
         {
-            _model.SetParameter(parameter, value);
+            _pose.Set(parameter, value);
         }
     }
 }

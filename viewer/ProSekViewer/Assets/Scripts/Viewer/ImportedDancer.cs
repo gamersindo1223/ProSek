@@ -25,6 +25,8 @@ namespace ProSek.Viewer
         StarRailMouthDriver _starRailMouth;
         ImportedRigPhysics _physics;
         GameObject _model;
+        // Session identity for rebinding poses when another cast slot is changed.
+        internal ModelCast.Pick Source { get; private set; }
         UmaInstall _uma;
         CgssDirectAssets _cgssDirect;
         bool _cgssGlb;
@@ -64,6 +66,7 @@ namespace ProSek.Viewer
             {
                 var driver = holder.AddComponent<ImportedDancer>();
                 driver.Bind(actor, original, cast, pick);
+                driver.Source = pick;
 
                 foreach (var r in original)
                 {

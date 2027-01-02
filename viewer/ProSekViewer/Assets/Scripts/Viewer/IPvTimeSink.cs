@@ -10,11 +10,13 @@ namespace ProSek.Viewer
         void Sample(float time);
     }
 
-    /// <summary>
-    /// A sink that also needs to know when the transport starts, stops or jumps.
-    /// Audio is the reason this exists: it must not be re-seeked every frame, but
-    /// it does have to start, pause and re-cue with the clock.
-    /// </summary>
+    /// <summary>Receives speed changes without changing the Unity time scale.</summary>
+    public interface IPvRateSink
+    {
+        float PlaybackRate { get; set; }
+    }
+
+    /// <summary>Re-cue an audio source on transport events, not every frame.</summary>
     public interface IPvTransportSink
     {
         void OnTransportChanged(bool playing, float time);

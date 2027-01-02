@@ -9,13 +9,27 @@ import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from src.core.config import GameConfig, load_game_config  # noqa: E402
+
+
+def device_paths(cfg: GameConfig) -> tuple[PurePosixPath, PurePosixPath]:
+    """Game bundle and master locations share a files root, not a cache namespace."""
+    import re
+    from generated.pjsekai_types import MasterDataConstants
+
+    package = cfg.raw['game']['package_id']
+    subdir = cfg.raw['paths']['device_game_store_subdir']
+    parts = [package, *subdir.split('/'), MasterDataConstants.sizeoffs]
+    if not all(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', item) for item in parts):
+        raise ValueError('Invalid app storage path')
+    store = PurePosixPath('/sdcard/Android/data') / package / subdir
+    return store, store.parent / MasterDataConstants.sizeoffs
 
 
 def _adb_exe(cfg: GameConfig | None = None) -> str:
@@ -91,9 +105,8 @@ def main(argv: list[str] | None = None) -> int:
     cfg: GameConfig = load_game_config()
     adb_bin = _adb_exe(cfg)
     serial = cfg.env_get("PROSEK_ADB_SERIAL") or ""
-    pkg = cfg.raw["game"]["package_id"]
-    sub = cfg.raw["paths"]["device_game_store_subdir"]
-    remote_store = f"/sdcard/Android/data/{pkg}/{sub}"
+    store, remote_master_dir = device_paths(cfg)
+    remote_store = str(store)
     local_root = cfg.store_root
 
     ap = argparse.ArgumentParser(description=__doc__)
@@ -137,17 +150,16 @@ def main(argv: list[str] | None = None) -> int:
         if failed:
             return 1
 
-    if args.master:
+    if args.master and not args.dry_run:
         from generated.pjsekai_types import MasterDataConstants
 
         archive_rel = cfg.resolve_path(cfg.raw["formats"]["master_data"]["archive_relpath"])
         archive_rel.parent.mkdir(parents=True, exist_ok=True)
-        remote_master_dir = f"/sdcard/Android/data/{pkg}/files/p6FeKw3CVfhD2S5E"
         for fname in (str(MasterDataConstants.temp), str(MasterDataConstants.VERSION_DATA_NAME)):
             proc = _adb(args.serial, "pull", f"{remote_master_dir}/{fname}", str(archive_rel.parent / fname), adb_bin=args.adb)
             print(f"master pull {fname}: rc={proc.returncode}", file=sys.stderr)
 
-    if args.index:
+    if args.index and not args.dry_run:
         out_jsonl = cfg.resolve_path(cfg.raw["paths"]["bundles_index_jsonl"])
         subprocess.run(
             [sys.executable, "-I", str(ROOT / "tools" / "index_bundles.py"), "--out", str(out_jsonl), "--resume"],

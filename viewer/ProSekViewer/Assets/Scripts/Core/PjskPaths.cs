@@ -9,6 +9,9 @@ namespace ProSek.Core
     {
         private static string Tmpl(string key) => PjskGeneratedConfig.BundleTemplates[key];
 
+        /// <summary>Literal part up to the first variable, for cached manifest lookups.</summary>
+        internal static string Prefix(string key) => Tmpl(key).Split('{')[0];
+
         public static string MvData(int musicId) =>
             Tmpl("mv_data").Replace("{music_id:04d}", $"{musicId:0000}");
 

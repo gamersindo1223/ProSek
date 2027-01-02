@@ -13,7 +13,7 @@ namespace ProSek.Core
     /// with manifest dependency graph resolution, a config-sized in-memory LRU cache,
     /// and background decryption support.
     /// </summary>
-    public class PjskBundleLoader
+    public partial class PjskBundleLoader
     {
         [Serializable]
         private class ManifestDepsEntry
@@ -25,6 +25,7 @@ namespace ProSek.Core
         [Serializable]
         private class ManifestDepsDocument
         {
+            public string version;
             public ManifestDepsEntry[] bundles;
         }
 
@@ -111,6 +112,11 @@ namespace ProSek.Core
                     {
                         _dependencies[entry.name] = entry.deps;
                     }
+                }
+                foreach (var row in LocalMvIndex.Read(_store, doc.version, _manifestNames))
+                {
+                    _manifestNames.Add(row.name);
+                    if (row.deps?.Length > 0) _dependencies.Add(row.name, row.deps);
                 }
                 Debug.Log($"[ProSek] loaded manifest dependency graph: {_manifestNames.Count} bundles, {_dependencies.Count} with deps");
             }
@@ -499,6 +505,7 @@ namespace ProSek.Core
 
         public void UnloadAll(bool unloadAllLoadedObjects = false)
         {
+            ClearSetups();
             foreach (AssetBundle bundle in _loaded.Values)
             {
                 if (bundle != null)

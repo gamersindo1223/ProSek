@@ -16,7 +16,7 @@ namespace LibMMD.Reader
             var model = new RawMMDModel();
             var context = new PmdReadContext();
             var meta = ReadMeta(reader);
-            if (!"Pmd".Equals(meta.Magic) || Math.Abs(meta.Version - 1.0f) > 0.0001f)
+            if (!"Pmd".Equals(meta.Magic) || float.IsNaN(meta.Version) || Math.Abs(meta.Version - 1.0f) > 0.0001f)
             {
                 throw new MMDFileParseException("File is not a PMD 1.0 file");
             }
@@ -331,15 +331,10 @@ namespace LibMMD.Reader
                     centerBoneIndex = i;
                 }
                 bone.Position = rawBone.Position;
-                // TODO - workaround here, need fix, see [1].
-                if (i != rawBone.ParentId)
-                {
-                    bone.ParentIndex = rawBone.ParentId;
-                }
-                else
-                {
-                    bone.ParentIndex = 0; //TODO mmdlib里是nil
-                }
+                // Normalize PMD's unsigned no-parent sentinel to the same root as PMX.
+                bone.ParentIndex = rawBone.ParentId == ushort.MaxValue ? -1 : rawBone.ParentId;
+                if (bone.ParentIndex >= boneNum || bone.ParentIndex == i)
+                    throw new MMDFileParseException("Invalid PMD bone parent.");
                 bone.TransformLevel = 0;
                 bone.ChildBoneVal.ChildUseId = true;
                 bone.ChildBoneVal.Index = rawBone.ChildId;
@@ -381,7 +376,7 @@ namespace LibMMD.Reader
                 if (bone.RotAxisFixed)
                 {
                     var childId = rawBone.ChildId;
-                    if (childId > boneNum)
+                    if (childId >= boneNum)
                     {
                         childId = 0;
                     }
@@ -469,31 +464,16 @@ namespace LibMMD.Reader
 
             model.Bones = boneList.ToArray();
 
-            // TODO - need verification
-
-            for (var i = 0; i < boneNum; ++i)
+            // Walk every ancestor once per bone. A cycle must not hang the reader
+            // before the viewer gets a chance to validate the hierarchy.
+            foreach (var bone in model.Bones)
             {
-                var stable = true;
-                for (var j = 0; j < boneNum; ++j)
+                int depth = 1;
+                for (int p = bone.ParentIndex; p >= 0; p = model.Bones[p].ParentIndex)
                 {
-                    var bone = model.Bones[j];
-                    var transformLevel = bone.TransformLevel;
-                    var parentId = bone.ParentIndex;
-                    while (parentId < boneNum)
-                    {
-                        var parentTransformLevel = model.Bones[parentId].TransformLevel;
-                        if (transformLevel < parentTransformLevel)
-                        {
-                            transformLevel = parentTransformLevel;
-                            stable = false;
-                        }
-                        parentId = model.Bones[parentId].ParentIndex;
-                    }
-                    bone.TransformLevel = transformLevel;
-                }
-                if (stable)
-                {
-                    break;
+                    if (++depth > 128 || depth > model.Bones.Length)
+                        throw new MMDFileParseException("Deep or cyclic PMD skeleton.");
+                    bone.TransformLevel = Math.Max(bone.TransformLevel, model.Bones[p].TransformLevel);
                 }
             }
             context.CenterBoneIndex = centerBoneIndex;
@@ -502,6 +482,8 @@ namespace LibMMD.Reader
         private static void ReadParts(BinaryReader reader, RawMMDModel model, List<int> tooTextureIds)
         {
             var partNum = reader.ReadInt32();
+            if (partNum < 0 || partNum > (reader.BaseStream.Length - reader.BaseStream.Position) / 70)
+                throw new MMDFileParseException("Invalid PMD material count.");
             var partBaseShift = 0;
             model.Parts = new Part[partNum];
             for (var i = 0; i < partNum; ++i)
@@ -514,6 +496,8 @@ namespace LibMMD.Reader
                 var toonId = reader.ReadByte();
                 var edgeFlag = reader.ReadSByte();
                 var vertexNum = reader.ReadInt32();
+                if (vertexNum < 0 || vertexNum % 3 != 0 || vertexNum > model.TriangleIndexes.Length - partBaseShift)
+                    throw new MMDFileParseException("Invalid PMD material range.");
                 var textureName = MMDReaderWriteUtil.ReadStringFixedLength(reader, 20, Tools.JapaneseEncoding);
                 material.DrawDoubleFace = material.DiffuseColor.a < 0.9999f;
                 material.DrawGroundShadow = edgeFlag != 0;
@@ -584,11 +568,15 @@ namespace LibMMD.Reader
                 partBaseShift += vertexNum;
                 model.Parts[i] = part;
             }
+            if (partBaseShift != model.TriangleIndexes.Length)
+                throw new MMDFileParseException("Incomplete PMD material ranges.");
         }
 
         private static void ReadTriangles(BinaryReader reader, RawMMDModel model)
         {
             var triangleIndexCount = reader.ReadInt32();
+            if (triangleIndexCount < 0 || triangleIndexCount > (reader.BaseStream.Length - reader.BaseStream.Position) / sizeof(ushort))
+                throw new MMDFileParseException("Invalid PMD triangle count.");
             model.TriangleIndexes = new int[triangleIndexCount];
             if (triangleIndexCount % 3 != 0)
             {
@@ -597,12 +585,16 @@ namespace LibMMD.Reader
             for (var i = 0; i < triangleIndexCount; ++i)
             {
                 model.TriangleIndexes[i] = reader.ReadUInt16();
+                if (model.TriangleIndexes[i] >= model.Vertices.Length)
+                    throw new MMDFileParseException("Invalid PMD triangle index.");
             }
         }
 
         private static void ReadVertices(BinaryReader reader, RawMMDModel model)
         {
             var vertexNum = reader.ReadInt32();
+            if (vertexNum < 0 || vertexNum > (reader.BaseStream.Length - reader.BaseStream.Position) / 38)
+                throw new MMDFileParseException("Invalid PMD vertex count.");
             model.Vertices = new Vertex[vertexNum];
             for (var i = 0; i < vertexNum; ++i)
             {

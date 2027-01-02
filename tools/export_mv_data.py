@@ -27,7 +27,18 @@ def simplify(tree: dict) -> dict:
             "body": info.get("body") or "",
             "colorVariation": info.get("colorVariation") or "",
             "prefabType": info.get("prefabType", 0),
-            "isHeelOffset": info.get("isHeelOffset", 0),
+            "isHeelOffset": int(bool(info.get("isHeelOffset"))),
+            "useHairShadow": bool(info.get("useHairShadow")),
+            "disinheritCharacterInfo": bool(info.get("disinheritCharacterInfo")),
+            "isUseSpringBoneController": bool(info.get("isUseSpringBoneController")),
+            "motionInfo": {
+                "motionType": (info.get("motionInfo") or {}).get("motionType", 0),
+                "uniqueCharacterIds": (info.get("motionInfo") or {}).get("uniqueCharacterIds") or [],
+            },
+            "musicItemInfos": [
+                {"id": int(mi["id"]), "useNonDefaultShader": bool(mi.get("useNonDefaultShader"))}
+                for mi in (info.get("musicItemInfos") or []) if isinstance(mi, dict) and mi.get("id")
+            ],
             "defaultHeelOffset": info.get("defaultHeelOffset", 0.0),
             "isLoadInActive": bool(info.get("isLoadInActive", 0)),
             "isInsertCharacter": bool(info.get("isInsertCharacter", 0)),
@@ -42,17 +53,34 @@ def simplify(tree: dict) -> dict:
     stage = tree.get("stageInfo") or {}
     camera = tree.get("cameraInfo") or {}
     deco_ids = [
-        int(d["id"])
+        int(d.get("id") or 0) if isinstance(d, dict) else 0
         for d in (stage.get("stageDecorationInfos") or [])
-        if isinstance(d, dict) and d.get("id")
     ]
     add_deco_ids = [
-        int(d["id"])
+        int(d.get("id") or 0) if isinstance(d, dict) else 0
         for d in (stage.get("additionalStageDecorationInfos") or [])
-        if isinstance(d, dict) and d.get("id")
     ]
     return {
+        "version": 2,
         "id": tree.get("id"),
+        "cutinInfo": {
+            "ParentId": (tree.get("cutinInfo") or {}).get("ParentId", 0),
+            "ChildIds": (tree.get("cutinInfo") or {}).get("ChildIds") or [],
+        },
+        "postEffectInfo": {
+            "enableMeshFlarePara": bool((tree.get("postEffectInfo") or {}).get("enableMeshFlarePara")),
+            "SaturationBlurType": (tree.get("postEffectInfo") or {}).get("SaturationBlurType", 0),
+        },
+        "inheritStage": bool(stage.get("inheritStage")),
+        "enableWaterCaustics": bool(stage.get("enableWaterCaustics")),
+        "enableEffectDistortion": bool(stage.get("enableEffectDistortion")),
+        "enablePlanarReflectionSorting": bool(stage.get("enablePlanarReflectionSorting")),
+        "additionalOverrideTextureMusicVideoIds": stage.get("additionalOverrideTextureMusicVideoIds") or [],
+        "overrideAdditionalStageTexture": bool(stage.get("overrideAdditionalStageTexture")),
+        "isRenderManyCharacter": bool(camera.get("isRenderManyCharacter")),
+        "subCameraResolution": camera.get("subCameraResolution", 0),
+        "propCameraFovType": camera.get("propCameraFovType", 0),
+        "propCameraFixedFov": camera.get("propCameraFixedFov", 0.0),
         "name": tree.get("name"),
         "characters": characters,
         "stageId": stage.get("id", 0),
@@ -109,19 +137,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ERROR [{bundle}]: {exc}", file=sys.stderr)
             continue
 
-        tree = None
-        for obj in env.objects:
-            if obj.type.name == "MonoBehaviour":
-                cand = obj.read_typetree()
-                if "characterInfos" in cand:
-                    tree = cand
-                    break
-        if tree is None:
+        try:
+            records = (obj.read_typetree() for obj in env.objects if obj.type.name == "MonoBehaviour")
+            matching = [r for r in records if r.get("id") == song_id and r.get("characterInfos")]
+            if len(matching) != 1:
+                raise ValueError(f"expected one matching setup; found {len(matching)}")
+            data = simplify(matching[0])
+        except Exception as exc:
             errors += 1
-            print(f"WARN [{bundle}]: no mv_data MonoBehaviour found", file=sys.stderr)
+            print(f"WARN [{bundle}]: {exc}", file=sys.stderr)
             continue
-
-        data = simplify(tree)
         target = out_dir / f"{song_id:04d}.json"
         target.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         written += 1

@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -7,46 +6,41 @@ using System.Threading.Tasks;
 using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Video;
 using ProSek.Core;
 using Debug = UnityEngine.Debug;
 
 namespace ProSek.Viewer
 {
-    /// <summary>
-    /// Clean UI-free screenshot capture and 60 FPS H.264 MP4 (+ synced AAC song audio) video recorder.
-    /// Captures directly from the active 3D MV, 2D MV, or free-orbit camera <see cref="RenderTexture"/>
-    /// so IMGUI overlays never appear in captured screenshots or recorded videos.
-    /// </summary>
+    /// <summary>Record only the scene camera or movie texture, never the IMGUI backbuffer.</summary>
     public class PjskRecorder : MonoBehaviour
     {
         private RenderTexture _captureRt;
-        private RenderTexture[] _captureRing;
-        private int _ringIndex;
         private Texture2D _readbackTex;
-        private BlockingCollection<byte[]> _frameQueue;
-        private ConcurrentBag<byte[]> _bufferPool;
-        private Task _writerTask;
-        private Process _ffmpegProc;
-
-        private string _tempVideoPath;
-        private string _finalOutputPath;
-        private string _fallbackFramesDir;
+        private AsyncGPUReadbackRequest _readback;
+        private bool _pendingReadback;
+        private FrameSequence _output;
         private string _audioFilePath;
         private float _audioStartSec;
-        private bool _usingFfmpeg;
-        private bool _savedCaptureFramerateApplied;
-        private int _prevCaptureFramerate;
+        private float? _prevCaptureDelta;
+        private LivePvPlayer _clock;
+        private double _startTime;
+        private VideoPlayer _movie;
+        private VideoTimeUpdateMode _movieClock;
 
+        internal Action Interrupted { private get; set; }
         public bool IsRecording { get; private set; }
         public bool IsFinalizing { get; private set; }
         public int RecordedFrames { get; private set; }
+        public int FrameLimit { get; private set; }
         public int Fps { get; private set; } = 60;
         public int Width { get; private set; } = 1280;
         public int Height { get; private set; } = 720;
+        public RecordingFormat Format { get; private set; }
         public string LastOutputPath { get; private set; }
         public string LastError { get; private set; }
-
-        public float RecordedSeconds => Fps > 0 ? (float)RecordedFrames / Fps : 0f;
+        public bool ShouldStop => LastError != null || (FrameLimit > 0 && RecordedFrames >= FrameLimit);
+        public float RecordedSeconds => (float)RecordedFrames / Fps;
 
         public static string DefaultRecordingsDirectory()
         {
@@ -81,22 +75,24 @@ namespace ProSek.Viewer
             string safeTag = SanitizeFileStem(tag);
             string outPath = Path.Combine(dir, $"ProSek_{safeTag}_{DateTime.Now:yyyyMMdd_HHmmss_fff}.png");
 
-            RenderTexture rt = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGBHalf);
-            RenderSourceToTarget(rt, pvPlayer, freeCamera, videoTexture);
-
-            RenderTexture prev = RenderTexture.active;
-            RenderTexture.active = rt;
-            var tex = new Texture2D(width, height, TextureFormat.RGB24, false);
-            tex.ReadPixels(new Rect(0, 0, width, height), 0, 0);
-            tex.Apply();
-            RenderTexture.active = prev;
-            RenderTexture.ReleaseTemporary(rt);
-
-            byte[] png = tex.EncodeToPNG();
-            Destroy(tex);
-            File.WriteAllBytes(outPath, png);
-            LastOutputPath = outPath;
-            return outPath;
+            var prev = RenderTexture.active;
+            var rt = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGBHalf);
+            Texture2D tex = null;
+            try
+            {
+                RenderSourceToTarget(rt, pvPlayer, freeCamera, videoTexture);
+                RenderTexture.active = rt;
+                tex = new Texture2D(width, height, TextureFormat.RGB24, false);
+                tex.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+                File.WriteAllBytes(outPath, tex.EncodeToPNG());
+                return LastOutputPath = outPath;
+            }
+            finally
+            {
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+                if (tex) ReleaseObject(tex);
+            }
         }
 
         public bool StartRecording(
@@ -107,244 +103,183 @@ namespace ProSek.Viewer
             int height = 720,
             int fps = 60,
             string explicitOutPath = null,
-            bool lockFramerate = true)
+            bool lockFramerate = true,
+            RecordingFormat format = RecordingFormat.MP4,
+            int frameLimit = 0,
+            LivePvPlayer player = null,
+            VideoPlayer movie = null)
         {
-            if (IsRecording || IsFinalizing)
-            {
-                return false;
-            }
-
-            LastError = null;
-            LastOutputPath = null;
+            if (IsRecording || IsFinalizing) return false;
+            LastError = LastOutputPath = null;
+            RecordedFrames = 0;
+            FrameLimit = Math.Max(0, frameLimit);
             Width = Mathf.Max(160, width & ~1);
             Height = Mathf.Max(90, height & ~1);
-            Fps = Mathf.Clamp(fps, 15, 120);
-            RecordedFrames = 0;
+            Fps = Mathf.Clamp(fps, format == RecordingFormat.MP4 ? 15 : 1, 120);
             _audioFilePath = audioFilePath;
             _audioStartSec = Mathf.Max(0f, audioStartSec);
-
-            string outDir = !string.IsNullOrEmpty(explicitOutPath)
-                ? Path.GetDirectoryName(explicitOutPath)
-                : DefaultRecordingsDirectory();
-            if (!string.IsNullOrEmpty(outDir))
-            {
-                Directory.CreateDirectory(outDir);
-            }
-
-            string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
-            string safeTag = SanitizeFileStem(tag);
-            _finalOutputPath = !string.IsNullOrEmpty(explicitOutPath)
-                ? explicitOutPath
-                : Path.Combine(outDir ?? ".", $"ProSek_{safeTag}_{stamp}.mp4");
-            _tempVideoPath = _finalOutputPath + ".part.mp4";
-
-            EnsureBuffers(Width, Height);
-            _ringIndex = 0;
-            _frameQueue = new BlockingCollection<byte[]>(48);
-            _bufferPool = new ConcurrentBag<byte[]>();
-            _usingFfmpeg = TryStartFfmpegPipe(Width, Height, Fps, _tempVideoPath, out _ffmpegProc);
-
-            if (_usingFfmpeg)
-            {
-                Process proc = _ffmpegProc;
-                BlockingCollection<byte[]> queue = _frameQueue;
-                ConcurrentBag<byte[]> pool = _bufferPool;
-                _writerTask = Task.Run(() =>
-                {
-                    try
-                    {
-                        Stream stdin = proc.StandardInput.BaseStream;
-                        foreach (byte[] frame in queue.GetConsumingEnumerable())
-                        {
-                            stdin.Write(frame, 0, frame.Length);
-                            if (pool != null && pool.Count < 48)
-                            {
-                                pool.Add(frame);
-                            }
-                        }
-                        stdin.Flush();
-                        stdin.Close();
-                    }
-                    catch (Exception e)
-                    {
-                        LastError = "ffmpeg write error: " + e.Message;
-                    }
-                });
-            }
-            else
-            {
-                _fallbackFramesDir = Path.Combine(outDir ?? ".", $"ProSek_{safeTag}_{stamp}_frames");
-                Directory.CreateDirectory(_fallbackFramesDir);
-                _finalOutputPath = _fallbackFramesDir;
-                BlockingCollection<byte[]> queue = _frameQueue;
-                ConcurrentBag<byte[]> pool = _bufferPool;
-                int fw = Width;
-                int fh = Height;
-                string fdir = _fallbackFramesDir;
-                _writerTask = Task.Run(() =>
-                {
-                    int idx = 0;
-                    foreach (byte[] raw in queue.GetConsumingEnumerable())
-                    {
-                        idx++;
-                        File.WriteAllBytes(Path.Combine(fdir, $"frame_{idx:00000}.rgb24"), raw);
-                        if (pool != null && pool.Count < 48)
-                        {
-                            pool.Add(raw);
-                        }
-                    }
-                });
-            }
-
-            if (lockFramerate)
-            {
-                _prevCaptureFramerate = Time.captureFramerate;
-                Time.captureFramerate = Fps;
-                _savedCaptureFramerateApplied = true;
-            }
-            else
-            {
-                _savedCaptureFramerateApplied = false;
-            }
-
-            IsRecording = true;
-            return true;
-        }
-
-        public void SetLateAudioSource(string audioFilePath, float audioStartSec)
-        {
-            if (IsRecording && string.IsNullOrEmpty(_audioFilePath) && !string.IsNullOrEmpty(audioFilePath))
-            {
-                _audioFilePath = audioFilePath;
-                _audioStartSec = Mathf.Max(0f, audioStartSec);
-            }
-        }
-
-        private static byte[] RentBuffer(ConcurrentBag<byte[]> pool, int length)
-        {
-            if (pool != null && pool.TryTake(out byte[] buf) && buf != null && buf.Length == length)
-            {
-                return buf;
-            }
-            return new byte[length];
-        }
-
-        public void CaptureFrame(LivePvPlayer pvPlayer, Camera freeCamera, Texture videoTexture)
-        {
-            if (!IsRecording || _frameQueue == null || _frameQueue.IsAddingCompleted)
-            {
-                return;
-            }
-
-            EnsureBuffers(Width, Height);
-
-            if (SystemInfo.supportsAsyncGPUReadback && _captureRing != null && _captureRing.Length > 0)
-            {
-                RenderTexture rt = _captureRing[_ringIndex % _captureRing.Length];
-                _ringIndex++;
-                RenderSourceToTarget(rt, pvPlayer, freeCamera, videoTexture);
-
-                BlockingCollection<byte[]> queue = _frameQueue;
-                ConcurrentBag<byte[]> pool = _bufferPool;
-                RecordedFrames++;
-                AsyncGPUReadback.Request(rt, 0, TextureFormat.RGBA32, req =>
-                {
-                    if (req.hasError || queue == null || queue.IsAddingCompleted)
-                    {
-                        return;
-                    }
-                    try
-                    {
-                        NativeArray<byte> data = req.GetData<byte>();
-                        byte[] frameBytes = RentBuffer(pool, data.Length);
-                        NativeArray<byte>.Copy(data, frameBytes, frameBytes.Length);
-                        queue.Add(frameBytes);
-                    }
-                    catch (Exception)
-                    {
-                    }
-                });
-                return;
-            }
-
-            RenderSourceToTarget(_captureRt, pvPlayer, freeCamera, videoTexture);
-
-            RenderTexture prev = RenderTexture.active;
-            RenderTexture.active = _captureRt;
-            _readbackTex.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
-            RenderTexture.active = prev;
-
-            NativeArray<byte> native = _readbackTex.GetRawTextureData<byte>();
-            byte[] syncBytes = RentBuffer(_bufferPool, native.Length);
-            NativeArray<byte>.Copy(native, syncBytes, syncBytes.Length);
-
             try
             {
-                _frameQueue.Add(syncBytes);
-                RecordedFrames++;
-            }
-            catch (Exception)
-            {
-            }
-        }
+                if (Application.isPlaying && !isActiveAndEnabled) throw new InvalidOperationException("Recorder is disabled.");
+                if (format == RecordingFormat.GIF && (Fps > 50 || 100 % Fps != 0))
+                    throw new ArgumentException("GIF requires a whole centisecond delay (try 10, 20 or 25 fps).");
+                if (Width > SystemInfo.maxTextureSize || Height > SystemInfo.maxTextureSize || (long)Width * Height > 3840 * 2160)
+                    throw new ArgumentException("Output exceeds the supported texture size.");
+                if (string.IsNullOrEmpty(explicitOutPath)) explicitOutPath = null;
+                else if (File.Exists(explicitOutPath) || Directory.Exists(explicitOutPath))
+                    throw new IOException("Recording destination exists. Choose a new output name.");
+                string dir = explicitOutPath == null ? DefaultRecordingsDirectory() : Path.GetDirectoryName(Path.GetFullPath(explicitOutPath));
+                Directory.CreateDirectory(dir);
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
+                string stem = Path.Combine(dir, $"ProSek_{SanitizeFileStem(tag)}_{stamp}");
 
-        public string StopRecordingBlocking() => StopRecordingAsync(background: false).GetAwaiter().GetResult();
-
-        public async Task<string> StopRecordingAsync(bool background = true)
-        {
-            if (!IsRecording) return null;
-            if (SystemInfo.supportsAsyncGPUReadback) AsyncGPUReadback.WaitAllRequests();
-
-            IsRecording = false;
-            IsFinalizing = true;
-            RestoreFramerate();
-            try
-            {
-                // Only encoding runs on the worker. Publish the result on Unity's main thread.
-                if (background) await Task.Run(FinishOutput);
-                else FinishOutput();
-                return LastOutputPath = _finalOutputPath;
+                _captureRt = new RenderTexture(Width, Height, 24, RenderTextureFormat.ARGB32);
+                if (!_captureRt.Create() || _captureRt.width != Width || _captureRt.height != Height)
+                    throw new IOException("Cannot allocate recording texture. Try a smaller size.");
+                if (!SystemInfo.supportsAsyncGPUReadback || !Application.isPlaying)
+                    _readbackTex = new Texture2D(Width, Height, TextureFormat.RGBA32, false);
+                _output = new FrameSequence(stem, explicitOutPath, format, Width, Height, Fps, !Application.isMobilePlatform);
+                Format = _output.Format;
+                if (lockFramerate)
+                {
+                    _prevCaptureDelta = Time.captureDeltaTime;
+                    Time.captureFramerate = Fps;
+                    if (movie)
+                    {
+                        _movie = movie;
+                        _movieClock = movie.timeUpdateMode;
+                        if (_movieClock != VideoTimeUpdateMode.GameTime) movie.timeUpdateMode = VideoTimeUpdateMode.GameTime;
+                    }
+                    else if (player && player.IsLoaded && player.enabled)
+                    {
+                        // Own Tick until stop. Otherwise the UI and shortcut take different
+                        // first samples depending on whether Update already ran this frame.
+                        _clock = player;
+                        player.enabled = false;
+                    }
+                }
+                IsRecording = true;
+                return true;
             }
             catch (Exception e)
             {
                 LastError = e.GetBaseException().Message;
-                Debug.LogError($"[ProSek] recorder stop error: {e}");
+                try { ReleaseCapture(); }
+                catch (Exception cleanup) { Debug.LogWarning(cleanup.Message); }
+                _output?.Finish(0, null, 0f, true);
+                _output = null;
+                return false;
+            }
+        }
+
+        public void SetLateAudioSource(string audioFilePath)
+        {
+            if (IsRecording && Format == RecordingFormat.MP4 && string.IsNullOrEmpty(_audioFilePath) && !string.IsNullOrEmpty(audioFilePath))
+            {
+                // Preserve the start time of the first frame, not the time decoding finished.
+                _audioFilePath = audioFilePath;
+            }
+        }
+
+        private void AdvanceClock()
+        {
+            if (!_clock) return;
+            if (RecordedFrames == 0)
+            {
+                // BeginCaptureTransport has now applied any requested start seek.
+                _startTime = _clock.CameraTime;
+                int remaining = FrameSequence.FrameCount(_clock.CameraDuration - _startTime, Fps);
+                if (FrameLimit == 0 || FrameLimit > remaining) FrameLimit = remaining;
+            }
+            else
+            {
+                double at = _startTime + (double)RecordedFrames / Fps;
+                _clock.Tick((float)(at - _clock.CameraTime));
+            }
+        }
+
+        public void CaptureFrame(LivePvPlayer pvPlayer, Camera freeCamera, Texture videoTexture)
+        {
+            if (!IsRecording || ShouldStop) return;
+            var prev = RenderTexture.active;
+            try
+            {
+                if (_output.Error is string error) throw new IOException(error);
+                AdvanceClock();
+                // One request in flight. Drain it before reusing its RT, including on
+                // the last frame. No out-of-order callbacks or global WaitAllRequests.
+                FlushReadback();
+                RenderSourceToTarget(_captureRt, pvPlayer, freeCamera, videoTexture);
+                if (_readbackTex)
+                {
+                    RenderTexture.active = _captureRt;
+                    _readbackTex.ReadPixels(new Rect(0, 0, Width, Height), 0, 0, false);
+                    Submit(_readbackTex.GetRawTextureData<byte>());
+                }
+                else
+                {
+                    _readback = AsyncGPUReadback.Request(_captureRt, 0, TextureFormat.RGBA32);
+                    _pendingReadback = true;
+                }
+                ++RecordedFrames;
+            }
+            catch (Exception e) { LastError = e.GetBaseException().Message; }
+            finally { RenderTexture.active = prev; }
+        }
+
+        private void FlushReadback(bool discard = false)
+        {
+            if (!_pendingReadback) return;
+            _pendingReadback = false;
+            if (!_readback.done) _readback.WaitForCompletion();
+            if (discard) return;
+            if (_readback.hasError) throw new IOException("GPU readback failed. Try a smaller output size.");
+            Submit(_readback.GetData<byte>());
+        }
+
+        private void Submit(NativeArray<byte> data)
+        {
+            byte[] pixels = _output.Rent();
+            if (data.Length != pixels.Length) throw new IOException("Unexpected recording frame size.");
+            NativeArray<byte>.Copy(data, pixels, data.Length);
+            _output.Submit(pixels);
+        }
+
+        public string StopRecordingBlocking() => StopRecordingAsync(background: false).GetAwaiter().GetResult();
+
+        public async Task<string> StopRecordingAsync(bool background = true, bool cancel = false)
+        {
+            if (!IsRecording) return null;
+            IsRecording = false;
+            IsFinalizing = true;
+            Interrupted = null;
+            try
+            {
+                try { FlushReadback(cancel || LastError != null); }
+                catch (Exception e) { LastError = e.GetBaseException().Message; }
+                try { ReleaseCapture(); }
+                catch (Exception e) { LastError = e.GetBaseException().Message; }
+                bool discard = cancel || LastError != null;
+                void Finish() => _output.Finish(RecordedFrames, _audioFilePath, _audioStartSec, discard);
+                if (background) await Task.Run(Finish);
+                else Finish();
+                if (discard) return null;
+                return LastOutputPath = _output.OutputPath;
+            }
+            catch (Exception e)
+            {
+                LastError = e.GetBaseException().Message;
+                Debug.LogWarning($"[ProSek] recorder stop error: {e}");
                 return null;
             }
             finally
             {
-                _ffmpegProc?.Dispose();
-                _ffmpegProc = null;
-                _frameQueue?.Dispose();
-                _frameQueue = null;
-                _bufferPool = null;
-                _writerTask = null;
+                _output = null;
                 IsFinalizing = false;
             }
         }
 
-        private void FinishOutput()
-        {
-            _frameQueue.CompleteAdding();
-            if (!_writerTask.Wait(30000) || (_usingFfmpeg && !_ffmpegProc.WaitForExit(30000)))
-            {
-                try { _ffmpegProc?.Kill(); } catch (Exception) { }
-                throw new TimeoutException("Timed out finishing recording.");
-            }
-            if (!string.IsNullOrEmpty(LastError)) throw new IOException(LastError);
-            if (!_usingFfmpeg)
-            {
-                if (!File.Exists(Path.Combine(_finalOutputPath, "frame_00001.rgb24")))
-                    throw new IOException("No frames were saved.");
-                return;
-            }
-            if (_ffmpegProc.ExitCode != 0 || RecordedFrames == 0)
-                throw new IOException($"No video saved (ffmpeg exit {_ffmpegProc.ExitCode}, {RecordedFrames} frames).");
-            FinalizeMp4Mux(_tempVideoPath, _finalOutputPath, _audioFilePath, _audioStartSec, RecordedSeconds);
-            if (new FileInfo(_finalOutputPath).Length == 0) throw new IOException("The recording is empty.");
-        }
-
-        private static void FinalizeMp4Mux(
+        internal static void FinalizeMp4Mux(
             string tempVideoPath,
             string finalOutputPath,
             string audioFilePath,
@@ -357,15 +292,18 @@ namespace ProSek.Viewer
             bool hasAudio = !string.IsNullOrEmpty(audioFilePath) && File.Exists(audioFilePath) && durationSec > 0.08f;
             if (hasAudio)
             {
+                // Mux to our own path. File.Move below never overwrites a destination
+                // created by another process while the recording was in progress.
+                string muxPath = tempVideoPath + ".mux.mp4";
                 CultureInfo inv = CultureInfo.InvariantCulture;
                 string args = string.Format(
                     inv,
-                    "-y -i \"{0}\" -ss {1:F3} -i \"{2}\" -t {3:F3} -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -movflags +faststart \"{4}\"",
+                    "-n -i \"{0}\" -ss {1:F3} -i \"{2}\" -t {3:F3} -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -movflags +faststart \"{4}\"",
                     tempVideoPath,
                     Mathf.Max(0f, audioStartSec),
                     audioFilePath,
                     durationSec,
-                    finalOutputPath);
+                    muxPath);
                 try
                 {
                     var psi = new ProcessStartInfo("ffmpeg", args)
@@ -386,61 +324,21 @@ namespace ProSek.Viewer
                                 mux.WaitForExit();
                             }
                             Task.WaitAll(new Task[] { errTask }, 1000);
-                            if (mux.ExitCode == 0 && File.Exists(finalOutputPath) && new FileInfo(finalOutputPath).Length > 512)
+                            if (mux.ExitCode == 0 && File.Exists(muxPath) && new FileInfo(muxPath).Length > 512)
                             {
-                                try { File.Delete(tempVideoPath); } catch (Exception) { }
+                                File.Move(muxPath, finalOutputPath);
                                 return;
                             }
                         }
                     }
                 }
-                catch (Exception)
+                catch (Exception) when (!File.Exists(finalOutputPath)) { /* Fall back to the silent video. */ }
+                finally
                 {
+                    try { File.Delete(muxPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
-            }
-
-            if (File.Exists(finalOutputPath))
-            {
-                try { File.Delete(finalOutputPath); } catch (Exception) { }
             }
             File.Move(tempVideoPath, finalOutputPath);
-        }
-
-        private static bool TryStartFfmpegPipe(int w, int h, int fps, string outVideoPath, out Process proc)
-        {
-            proc = null;
-            if (Application.isMobilePlatform)
-            {
-                return false;
-            }
-            string args = string.Format(
-                CultureInfo.InvariantCulture,
-                "-y -f rawvideo -pix_fmt rgba -s {0}x{1} -r {2} -i - -vf vflip -c:v libx264 -preset superfast -crf 18 -pix_fmt yuv420p -movflags +faststart \"{3}\"",
-                w, h, fps, outVideoPath);
-            try
-            {
-                var psi = new ProcessStartInfo("ffmpeg", args)
-                {
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardInput = true,
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                };
-                proc = Process.Start(psi);
-                if (proc == null)
-                {
-                    return false;
-                }
-                // Consume stderr asynchronously so pipe buffer never blocks on long MV recordings
-                _ = proc.StandardError.ReadToEndAsync();
-                return true;
-            }
-            catch (Exception)
-            {
-                proc = null;
-                return false;
-            }
         }
 
         private static void RenderSourceToTarget(
@@ -456,72 +354,43 @@ namespace ProSek.Viewer
             }
             if (pvPlayer != null && pvPlayer.IsLoaded)
             {
+                if (!pvPlayer.ActiveCamera) throw new InvalidOperationException("No active recording camera.");
                 pvPlayer.RenderFrameToTexture(target);
                 return;
             }
-            if (freeCamera != null)
+            if (!freeCamera) throw new InvalidOperationException("No camera or movie to record.");
+            RenderTexture prevTarget = freeCamera.targetTexture;
+            try
             {
-                RenderTexture prevTarget = freeCamera.targetTexture;
-                bool prevEnabled = freeCamera.enabled;
                 freeCamera.targetTexture = target;
                 freeCamera.Render();
-                freeCamera.targetTexture = prevTarget;
-                freeCamera.enabled = prevEnabled;
             }
+            finally { freeCamera.targetTexture = prevTarget; }
         }
 
-        private void EnsureBuffers(int w, int h)
+        private void ReleaseCapture()
         {
-            if (_captureRt != null && (_captureRt.width != w || _captureRt.height != h))
+            if (_prevCaptureDelta.HasValue) Time.captureDeltaTime = _prevCaptureDelta.Value;
+            _prevCaptureDelta = null;
+            if (_clock) _clock.enabled = true;
+            _clock = null;
+            if (_captureRt)
             {
                 _captureRt.Release();
-                Destroy(_captureRt);
+                ReleaseObject(_captureRt);
                 _captureRt = null;
             }
-            if (_captureRt == null)
-            {
-                _captureRt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
-                _captureRt.Create();
-            }
-            if (_captureRing != null && (_captureRing.Length == 0 || _captureRing[0] == null || _captureRing[0].width != w || _captureRing[0].height != h))
-            {
-                for (int i = 0; i < _captureRing.Length; i++)
-                {
-                    if (_captureRing[i] != null)
-                    {
-                        _captureRing[i].Release();
-                        Destroy(_captureRing[i]);
-                    }
-                }
-                _captureRing = null;
-            }
-            if (_captureRing == null)
-            {
-                _captureRing = new RenderTexture[3];
-                for (int i = 0; i < _captureRing.Length; i++)
-                {
-                    _captureRing[i] = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
-                    _captureRing[i].Create();
-                }
-            }
-            if (_readbackTex != null && (_readbackTex.width != w || _readbackTex.height != h))
-            {
-                Destroy(_readbackTex);
-                _readbackTex = null;
-            }
-            if (_readbackTex == null)
-            {
-                _readbackTex = new Texture2D(w, h, TextureFormat.RGBA32, false);
-            }
+            if (_readbackTex) ReleaseObject(_readbackTex);
+            _readbackTex = null;
+            var movie = _movie;
+            _movie = null;
+            if (movie && movie.timeUpdateMode != _movieClock) movie.timeUpdateMode = _movieClock;
         }
 
-        private void RestoreFramerate()
+        private static void ReleaseObject(UnityEngine.Object obj)
         {
-            if (_savedCaptureFramerateApplied)
-            {
-                Time.captureFramerate = _prevCaptureFramerate;
-                _savedCaptureFramerateApplied = false;
-            }
+            if (Application.isPlaying) Destroy(obj);
+            else DestroyImmediate(obj);
         }
 
         private static string SanitizeFileStem(string raw)
@@ -543,36 +412,11 @@ namespace ProSek.Viewer
             return s.Length > 40 ? s.Substring(0, 40) : s;
         }
 
-        private void OnDestroy()
+        private void OnDisable()
         {
-            if (IsRecording)
-            {
-                StopRecordingBlocking();
-            }
-            RestoreFramerate();
-            if (_captureRt != null)
-            {
-                _captureRt.Release();
-                Destroy(_captureRt);
-                _captureRt = null;
-            }
-            if (_captureRing != null)
-            {
-                for (int i = 0; i < _captureRing.Length; i++)
-                {
-                    if (_captureRing[i] != null)
-                    {
-                        _captureRing[i].Release();
-                        Destroy(_captureRing[i]);
-                    }
-                }
-                _captureRing = null;
-            }
-            if (_readbackTex != null)
-            {
-                Destroy(_readbackTex);
-                _readbackTex = null;
-            }
+            if (!IsRecording) return;
+            try { Interrupted?.Invoke(); }
+            finally { StopRecordingBlocking(); }
         }
     }
 }

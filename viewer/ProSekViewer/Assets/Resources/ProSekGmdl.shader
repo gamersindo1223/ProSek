@@ -4,6 +4,8 @@ Shader "ProSek/GMDL"
     {
         _MainTex ("Albedo", 2D) = "white" {}
         _Color ("Tint", Color) = (1,1,1,1)
+        _EmissionMap ("glTF emission (sRGB)", 2D) = "white" {}
+        _EmissionFactor ("glTF emission (linear RGB)", Vector) = (0,0,0,0)
         _BackColor ("Back tint", Color) = (1,1,1,1)
         _ShadowColor ("Shade", Color) = (0.86,0.82,0.88,1)
         _LightMap ("Packed light data", 2D) = "gray" {}
@@ -69,7 +71,8 @@ Shader "ProSek/GMDL"
             #pragma multi_compile_fog
             #include "UnityCG.cginc"
 
-            sampler2D _MainTex, _LightMap, _FaceSdf, _EyeMask, _Ramp;
+            sampler2D _MainTex, _LightMap, _FaceSdf, _EyeMask, _Ramp, _EmissionMap;
+            float4 _EmissionFactor;
             float4 _Color, _BackColor, _ShadowColor, _Ramp_TexelSize;
             float _LightMode, _Bands, _GenshinRamp, _UseLightMapAO, _UseVertexAO, _RampRow, _RampOffset, _RampStrength;
             float _Threshold, _Width, _Shadows, _ViewUV, _Intensity;
@@ -241,6 +244,20 @@ Shader "ProSek/GMDL"
                 half3 staged = StageTintColor(rgb, ambRgb, ambInt, allInt, _StageTint);
                 rgb = lerp(staged, saturate(rgb), _Flat);
 
+                // glTF emission is additive radiance, not surface tint. It bypasses
+                // ramp/shadow/stage lighting but shares coverage, fog and blending.
+                if (any(_EmissionFactor.rgb > 0))
+                {
+                    float3 e = tex2D(_EmissionMap, i.uv).rgb;
+                    #if defined(UNITY_COLORSPACE_GAMMA)
+                        e = float3(GammaToLinearSpaceExact(e.r), GammaToLinearSpaceExact(e.g), GammaToLinearSpaceExact(e.b));
+                        rgb = float3(GammaToLinearSpaceExact(rgb.r), GammaToLinearSpaceExact(rgb.g), GammaToLinearSpaceExact(rgb.b));
+                    #endif
+                    rgb += e * _EmissionFactor.rgb;
+                    #if defined(UNITY_COLORSPACE_GAMMA)
+                        rgb = float3(LinearToGammaSpaceExact(rgb.r), LinearToGammaSpaceExact(rgb.g), LinearToGammaSpaceExact(rgb.b));
+                    #endif
+                }
                 float alpha = _Transparent > 0 ? coverage : 1;
                 float4 outCol = float4(rgb * alpha, alpha);
                 // Portrait PNGs need coverage alpha, not the stage's reflection mask.

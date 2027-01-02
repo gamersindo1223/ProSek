@@ -47,20 +47,18 @@ namespace AnimeStudio
 
         public override long Seek(long offset, SeekOrigin origin)
         {
-            if (offset > _baseStream.Length)
+            // Compute in view coordinates and translate to the underlying stream once.
+            long basis = origin switch
             {
-                throw new IOException("Unable to seek beyond stream bound");
-            }
-
-            var target = origin switch
-            {
-                SeekOrigin.Begin => offset + _offset,
-                SeekOrigin.Current => offset + Position,
-                SeekOrigin.End => offset + _baseStream.Length,
-                _ => throw new NotSupportedException()
+                SeekOrigin.Begin => 0,
+                SeekOrigin.Current => Position,
+                SeekOrigin.End => Length,
+                _ => throw new ArgumentOutOfRangeException(nameof(origin))
             };
+            if (offset < -basis || offset > Length - basis)
+                throw new IOException("Unable to seek outside the offset stream");
 
-            _baseStream.Seek(target, SeekOrigin.Begin);
+            _baseStream.Seek(_offset + basis + offset, SeekOrigin.Begin);
             return Position;
         }
         public override int Read(byte[] buffer, int offset, int count) => _baseStream.Read(buffer, offset, count);

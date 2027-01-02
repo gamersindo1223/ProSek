@@ -356,6 +356,7 @@ namespace ProSek.Viewer
             var cts = new CancellationTokenSource();
             _previewJob?.Cancel();
             _importCts = cts;
+            int requestedSong = _song;
             _importLabel = $"Importing [{pick.GameTag}] {pick.ShortLabel}...";
             _notice = _importLabel;
             Task.Run(() =>
@@ -382,7 +383,12 @@ namespace ProSek.Viewer
                         cts.Dispose();
                         if (error == null)
                         {
-                            _slots[slotIndex] = pick;
+                            if (_song != requestedSong)
+                            {
+                                _notice = "Import complete. Song changed; select a slot to assign it.";
+                                return;
+                            }
+                            SetImported(slotIndex, pick);
                             if (slotIndex == _slot && _slot + 1 < slotCount && Get(_slot + 1) == null) _slot++;
                             _notice = $"Imported & assigned [{pick.GameTag}] {pick.ShortLabel} to Slot {slotIndex + 1}";
                         }
@@ -417,6 +423,7 @@ namespace ProSek.Viewer
         {
             if (song == _song) return;
             _slots.Clear();
+            _formation = null;
             _song = song;
             _slot = 0;
         }
@@ -756,7 +763,14 @@ namespace ProSek.Viewer
 
         void EnsureInitialized(bool loadGames = true)
         {
-            if (_initialized) return;
+            if (_initialized)
+            {
+                // Song restore only scanned the catalogues needed by saved slots.
+                if (loadGames && _byGame.Count < Games.Length)
+                    foreach (var spec in Games)
+                        if (!_byGame.ContainsKey(spec.Key)) RefreshGame(spec);
+                return;
+            }
             _initialized = true;
 
             StageTint = PlayerPrefs.GetFloat(VisualStageTintPref, 0.55f);
@@ -854,6 +868,21 @@ namespace ProSek.Viewer
         }
 
         void RefreshGame(GameSpec spec)
+        {
+            IndexGame(spec);
+            // A folder may have been moved or become unavailable since selection.
+            // Never keep a stale Pick pointing at the previous configuration.
+            if (_formation == null) return;
+            for (int i = 0; i < _formation.slots.Length; i++)
+            {
+                var look = SlotLook(i);
+                if (look?.game != spec.Key || !look.HasImport) continue;
+                _slots.Remove(i);
+                ResolveImported(i, look);
+            }
+        }
+
+        void IndexGame(GameSpec spec)
         {
             _previewJob?.Cancel();
             _visibleMissing = null;
@@ -1542,7 +1571,8 @@ namespace ProSek.Viewer
                 string nativeName = slotNames != null && i < slotNames.Length && !string.IsNullOrEmpty(slotNames[i])
                     ? slotNames[i] : $"Slot {i + 1}";
                 string shortLbl = $"{i + 1}" + (hasCustom ? "•" : "");
-                string tip = hasCustom ? $"Slot {i + 1} ({nativeName}): [{p.GameTag}] {p.ShortLabel}" : $"Slot {i + 1}: {nativeName} (Original)";
+                nativeName = NativeSlotName(i, nativeName);
+                string tip = hasCustom ? $"Slot {i + 1} ({nativeName}): [{p.GameTag}] {p.ShortLabel}" : $"Slot {i + 1}: {nativeName}";
                 var st = i == _slot ? _btnActiveStyle : (hasCustom ? _pinkBtnStyle : _btnStyle);
                 if (GUILayout.Button(new GUIContent(shortLbl, tip), st, GUILayout.Height(23)))
                     _slot = i;
@@ -1555,13 +1585,13 @@ namespace ProSek.Viewer
                 ? slotNames[_slot] : $"Dancer {_slot + 1}";
             string summary = currentPick != null
                 ? $"Slot {_slot + 1}: [{currentPick.GameTag}] {currentPick.ShortLabel}"
-                : $"Slot {_slot + 1}: {curNative} (Original)";
+                : $"Slot {_slot + 1}: {NativeSlotName(_slot, curNative)}";
             GUILayout.BeginHorizontal();
             GUILayout.Label(new GUIContent(summary, summary), _sectionStyle, GUILayout.ExpandWidth(true));
             if (currentPick != null && GUILayout.Button("×", _btnStyle, GUILayout.Width(24), GUILayout.Height(21)))
-                _slots.Remove(_slot);
+                SetImported(_slot, null);
             if (_slots.Count > 0 && GUILayout.Button("Clear", _btnStyle, GUILayout.Width(46), GUILayout.Height(21)))
-                _slots.Clear();
+                ClearImported();
             GUILayout.EndHorizontal();
 
             // 5. Compact Visual & Motion Controls Row
@@ -1614,7 +1644,7 @@ namespace ProSek.Viewer
             // 7. Bottom Play CTA
             string applyText = _slots.Count > 0
                 ? $"Apply Cast & Play 3D MV ({_slots.Count} custom)"
-                : "Play 3D MV (Original Cast)";
+                : "Apply formation & play 3D MV";
             if (GUILayout.Button(applyText, _primaryBtnStyle, GUILayout.Height(30)))
             {
                 SavePreferences();
@@ -1646,7 +1676,7 @@ namespace ProSek.Viewer
                 StartImportAndAssign(pick, _slot, slotCount);
                 return;
             }
-            _slots[_slot] = pick;
+            SetImported(_slot, pick);
             if (_slot + 1 < slotCount && Get(_slot + 1) == null) _slot++;
         }
 

@@ -1,5 +1,7 @@
 # ProSek
 
+[Windows x64 releases](https://github.com/gamersindo1223/ProSek/releases/latest) · [Changelog](CHANGELOG.md) · [Viewer controls](ai-docs/viewer-controls.md)
+
 Desktop asset viewer, reverse-engineering pipeline, and 3D model exporter (glTF 2.0 `.glb` / Binary FBX `7400`) for **Project Sekai: Colorful Stage! feat. Hatsune Miku** (`com.sega.pjsekai`, currently pinned to client `7.1.0` / data `7.1.0.92` in [games/pjsekai.yaml](games/pjsekai.yaml)).
 
 > **No game assets, APKs, IL2CPP dumps, or decryption keys are included in this repository.** All downloaded assets and local secrets are gitignored and must be obtained from your own installation of the official Android client.
@@ -221,7 +223,9 @@ decoded/
 
 ### Build & run the Windows viewer
 
-Open `viewer/ProSekViewer` in Unity `2022.3.62f3`, or build headless:
+**Prebuilt player:** Download the Windows x64 ZIP and `SHA256SUMS.txt` from [Releases](https://github.com/gamersindo1223/ProSek/releases/latest). Check the ZIP with `Get-FileHash -Algorithm SHA256` in PowerShell, then extract the entire archive into a clean folder. Keep `ProSekViewer_Data`, `MonoBleedingEdge` and the runtime files beside `ProSekViewer.exe`. The ZIP omits local catalogs and game data. Set `PROSEK_STORE` to your prepared store containing `prosek/songs.json` and `prosek/manifest_index.json`, or use the store in this checkout as described below.
+
+**Build from source:** Open `viewer/ProSekViewer` in Unity `2022.3.62f3`, or build headless:
 
 ```bash
 Unity -batchmode -quit -projectPath viewer/ProSekViewer -executeMethod ProSek.EditorTools.ProSekTools.BuildWindows

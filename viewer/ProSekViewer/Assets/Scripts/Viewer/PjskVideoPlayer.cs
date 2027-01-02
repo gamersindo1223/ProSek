@@ -22,7 +22,58 @@ namespace ProSek.Viewer
         private string _path;
         private int _extractGeneration;
 
+        private AudioSource _embedded;
+        private bool _paused;
+        private PjskAudio _syncedAudio;
+        public event Action<string> PlaybackFailed;
+        private long _pendingFrame = -1;
+        public bool IsOpen => _player != null;
+        public bool IsReady => IsOpen && _player.isPrepared;
         public bool IsPlaying => _player != null && _player.isPlaying;
+        public bool Paused => _paused;
+        public bool CanSeek => IsReady && _player.canSetTime;
+        public bool CanChangeRate => IsReady && _player.canSetPlaybackSpeed;
+        public float Rate => IsReady ? _player.playbackSpeed : 1f;
+        public bool Loop { get => IsOpen && _player.isLooping; set { if (IsOpen) _player.isLooping = value; } }
+        public long Frame => _pendingFrame >= 0 ? _pendingFrame : IsReady ? _player.frame : 0;
+        public void SetRate(float rate)
+        {
+            if (CanChangeRate) _player.playbackSpeed = Mathf.Clamp(rate, 0.25f, 2f);
+        }
+
+        public void Seek(double seconds)
+        {
+            if (!CanSeek) return;
+            _pendingFrame = -1;
+            _player.time = Math.Max(0d, Math.Min(seconds, Length));
+        }
+
+        public void StepFrame(int delta)
+        {
+            if (!CanSeek || _player.frameCount == 0) return;
+            Pause();
+            _pendingFrame = Math.Max(0, Math.Min(Frame + delta, (long)_player.frameCount - 1));
+            _player.frame = _pendingFrame;
+        }
+
+        public void SyncAudio(PjskAudio audio)
+        {
+            if (!IsOpen || !audio) return;
+            _syncedAudio = audio;
+            if (_embedded)
+            {
+                _embedded.volume = audio.Volume;
+                _embedded.mute = audio.IsReady || audio.Muted;
+            }
+            float time = (float)Math.Max(0d, Time);
+            bool play = !_paused && IsPlaying;
+            if (!Mathf.Approximately(audio.PlaybackRate, Rate)) audio.PlaybackRate = Rate;
+            // The audio load may have been replaced even if the movie never paused.
+            if (play != audio.WantsPlayback || (!play && Mathf.Abs(audio.RequestedTime - time) > .0001f) ||
+                (play && audio.IsReady && !audio.IsPlaying && time < audio.Length - 0.05f))
+                audio.OnTransportChanged(play, time);
+            else audio.Sample(time);
+        }
         public bool IsExtracting { get; private set; }
         public Texture Image => _texture;
         public string LastError { get; private set; }
@@ -46,7 +97,7 @@ namespace ProSek.Viewer
             }
         }
 
-        public static HashSet<int> Scan(string root)
+        public static HashSet<int> Scan(string root, string variant = null)
         {
             var ids = new HashSet<int>();
             if (string.IsNullOrEmpty(root))
@@ -63,7 +114,8 @@ namespace ProSek.Viewer
                 string name = System.IO.Path.GetFileNameWithoutExtension(file);
                 int cut = name.IndexOf('_');
                 int id;
-                if (cut > 0 && int.TryParse(name.Substring(0, cut), out id))
+                if (cut > 0 && (variant == null || name.Substring(cut + 1).Equals(variant, StringComparison.OrdinalIgnoreCase)) &&
+                    int.TryParse(name.Substring(0, cut), out id))
                 {
                     ids.Add(id);
                 }
@@ -113,6 +165,7 @@ namespace ProSek.Viewer
             Action<bool> onComplete)
         {
             Stop();
+            LastError = null;
             int gen = ++_extractGeneration;
             string path = FindAcrossStores(store, musicId, variant);
 
@@ -154,11 +207,11 @@ namespace ProSek.Viewer
                     {
                         yield return null;
                     }
-                    IsExtracting = false;
                     if (gen != _extractGeneration)
                     {
                         yield break;
                     }
+                    IsExtracting = false;
                     path = FindAcrossStores(store, musicId, variant);
                     if (string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(errText))
                     {
@@ -205,7 +258,22 @@ namespace ProSek.Viewer
                 _player.source = VideoSource.Url;
                 _player.url = new Uri(path).AbsoluteUri;
                 _player.audioOutputMode = VideoAudioOutputMode.AudioSource;
-                _player.SetTargetAudioSource(0, gameObject.AddComponent<AudioSource>());
+                _embedded = gameObject.AddComponent<AudioSource>();
+                _player.SetTargetAudioSource(0, _embedded);
+                _player.errorReceived += (p, message) =>
+                {
+                    if (p != _player) return;
+                    LastError = message;
+                    Stop();
+                    PlaybackFailed?.Invoke(message);
+                };
+                _player.loopPointReached += p => { if (p == _player && !p.isLooping) _paused = true; };
+                _player.seekCompleted += p =>
+                {
+                    if (p != _player) return;
+                    if (p.frame == _pendingFrame) _pendingFrame = -1;
+                    if (_syncedAudio) _syncedAudio.OnTransportChanged(!_paused && p.isPlaying, (float)Math.Max(0d, p.time));
+                };
                 _player.Play();
                 return true;
             }
@@ -219,6 +287,7 @@ namespace ProSek.Viewer
 
         public void Pause()
         {
+            _paused = true;
             if (_player != null && _player.isPlaying)
             {
                 _player.Pause();
@@ -227,8 +296,11 @@ namespace ProSek.Viewer
 
         public void Resume()
         {
+            _paused = false;
+            _pendingFrame = -1;
             if (_player != null && !_player.isPlaying)
             {
+                if (IsReady && Length > 0 && Time >= Length - 0.05) Seek(0d);
                 _player.Play();
             }
         }
@@ -236,7 +308,16 @@ namespace ProSek.Viewer
         public void Stop()
         {
             _extractGeneration++;
+            if (_syncedAudio) _syncedAudio.OnTransportChanged(false, 0f);
+            _syncedAudio = null;
+            _paused = false;
+            _pendingFrame = -1;
             IsExtracting = false;
+            if (_embedded != null)
+            {
+                Destroy(_embedded);
+                _embedded = null;
+            }
             if (_player != null)
             {
                 _player.Stop();

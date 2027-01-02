@@ -48,8 +48,15 @@ namespace ProSek.Core
         public bool audioCached;
         public VocalInfo[] vocals;
 
-        /// <summary>Everything needed to render the 3D MV is present in the local store.</summary>
-        public bool MvPlayable => hasMv && stageCached && cameraCached;
+        // Availability is not a promise that a cached file will load or that optional effects exist.
+        [NonSerialized] public string supplementVersion, missingScenery;
+        [NonSerialized] public int releaseConditionId;
+        public bool NeedsSetup => !string.IsNullOrEmpty(supplementVersion) && !setupVerified;
+        public bool MvPlayable => hasMv && stageCached && cameraCached && characterCached && !NeedsSetup && string.IsNullOrEmpty(missingScenery);
+        public int DefaultStageChoice => skipBaseStage || NeedsSetup ? 0 : ResolvedStageId;
+        [NonSerialized] public bool setupVerified, setupJson, setupChecked;
+        [NonSerialized] public string setupIssue, missingExtras;
+        public bool HasSetup => setupVerified || (!setupChecked && mvDataCached);
 
         /// <summary>True if a 2D MV or Original MV bundle is cached locally.</summary>
         public bool Any2dVideoPlayable => sekaiMvCached || originalMvCached;
@@ -148,6 +155,7 @@ namespace ProSek.Core
         public string source;
         public MasterCounts counts;
         public SongInfo[] songs;
+        public MvSetupRecord[] setupRecords;
         public CharacterInfo[] characters;
         public CharacterUnitInfo[] characterUnits;
         public StageInfo[] stages;
@@ -165,6 +173,7 @@ namespace ProSek.Core
     public class PjskMaster
     {
         public MasterData Data { get; private set; }
+        private bool _readLocalSongs;
 
         public SongInfo[] Songs => Data.songs;
         public CharacterInfo[] Characters => Data.characters;
@@ -286,6 +295,11 @@ namespace ProSek.Core
             if (store == null)
             {
                 return;
+            }
+            if (!_readLocalSongs)
+            {
+                LocalMvSongs.Append(Data, store);
+                _readLocalSongs = true;
             }
             if (Data.songs != null)
             {

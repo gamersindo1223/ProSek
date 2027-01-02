@@ -736,6 +736,29 @@ namespace ProSek.EditorTools
             }
         }
 
+        // Mono resolves CP932 by name. With managed stripping disabled the Windows
+        // player skips the linker, so link.xml cannot add these runtime dependencies.
+        [UnityEditor.Callbacks.PostProcessBuild]
+        static void IncludeMmdCodePages(BuildTarget target, string playerPath)
+        {
+            if ((target != BuildTarget.StandaloneWindows64 && target != BuildTarget.StandaloneWindows) ||
+                PlayerSettings.GetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Standalone) != ScriptingImplementation.Mono2x)
+                return;
+
+            string managed = Path.Combine(Path.GetDirectoryName(playerPath),
+                Path.GetFileNameWithoutExtension(playerPath) + "_Data", "Managed");
+            string profile = Path.Combine(EditorApplication.applicationContentsPath,
+                "MonoBleedingEdge", "lib", "mono", "unityjit-win32");
+            foreach (string name in new[] { "I18N.dll", "I18N.CJK.dll" })
+            {
+                string source = Path.Combine(profile, name);
+                if (!File.Exists(source))
+                    throw new UnityEditor.Build.BuildFailedException("Missing Unity Mono CP932 dependency: " + source);
+                File.Copy(source, Path.Combine(managed, name), true);
+            }
+            Debug.Log("[ProSek MMD] Included Mono CP932 assemblies for PMD and VMD");
+        }
+
         /// <summary>
         /// Build the same viewer as a Windows standalone. The bundles are the
         /// Android ones and the substitute shaders compile for D3D11 as well as

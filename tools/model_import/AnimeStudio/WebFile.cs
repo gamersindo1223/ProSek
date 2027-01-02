@@ -29,21 +29,28 @@ namespace AnimeStudio
             reader.Endian = EndianType.LittleEndian;
             var signature = reader.ReadStringToNull();
             var headLength = reader.ReadInt32();
+            if (signature != "UnityWebData1.0" || headLength < reader.Position || headLength > reader.Length)
+                throw new InvalidDataException("Invalid UnityWebData header.");
             var dataList = new List<WebData>();
             Logger.Verbose($"Header size: 0x{headLength:X8}");
             while (reader.BaseStream.Position < headLength)
             {
+                if (headLength - reader.Position < 3 * sizeof(int))
+                    throw new InvalidDataException("Incomplete UnityWebData entry.");
                 var data = new WebData();
                 data.dataOffset = reader.ReadInt32();
                 data.dataLength = reader.ReadInt32();
                 var pathLength = reader.ReadInt32();
+                if (pathLength < 0 || pathLength > headLength - reader.Position ||
+                    data.dataOffset < headLength || data.dataLength < 0 || data.dataLength > reader.Length - data.dataOffset)
+                    throw new InvalidDataException("Invalid UnityWebData entry range.");
                 Logger.Verbose($"Path length: {pathLength}");
                 data.path = Encoding.UTF8.GetString(reader.ReadBytes(pathLength));
                 Logger.Verbose($"Web data Info: {data}");
                 dataList.Add(data);
             }
             Logger.Verbose("Writing files to streams...");
-            fileList = new List<StreamFile>();
+            fileList = new List<StreamFile>(dataList.Count);
             for (int i = 0; i < dataList.Count; i++)
             {
                 var data = dataList[i];
@@ -52,7 +59,7 @@ namespace AnimeStudio
                 file.fileName = Path.GetFileName(data.path);
                 reader.BaseStream.Position = data.dataOffset;
                 file.stream = new MemoryStream(reader.ReadBytes(data.dataLength));
-                fileList[i] = file;
+                fileList.Add(file);
             }
         }
     }

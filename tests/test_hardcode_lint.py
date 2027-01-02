@@ -14,7 +14,7 @@ REPO_ROOT = find_repo_root()
 
 # Patterns forbidden across ALL tracked code/config files (including config & generated)
 GLOBAL_FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("http_url", re.compile(r"https?://(?!unity3d\.com)", re.IGNORECASE)),
+    ("http_url", re.compile(r"https?://", re.IGNORECASE)),
     ("windows_drive_path", re.compile(r"\b[CDFGH]:[/\\]", re.IGNORECASE)),
     ("user_home_path", re.compile(r"[/\\]Users[/\\][A-Za-z0-9_.-]+")),
 ]
@@ -51,8 +51,18 @@ HANDWRITTEN_CODE_FORBIDDEN: list[tuple[str, re.Pattern[str]]] = [
     ("hardcoded_adb_loopback", re.compile(r'"127\.0\.0\.1:\d+"')),
 ]
 
-SCANNED_EXTENSIONS = {".py", ".cs", ".shader", ".yaml", ".yml", ".c", ".h", ".md", ".html", ".json"}
-CODE_CONFIG_EXTENSIONS = {".py", ".cs", ".shader", ".yaml", ".yml", ".c", ".h"}
+CODE_CONFIG_EXTENSIONS = {".py", ".cs", ".csproj", ".shader", ".cginc", ".yaml", ".yml", ".c", ".h"}
+SCANNED_EXTENSIONS = CODE_CONFIG_EXTENSIONS | {".md", ".html", ".json"}
+
+_ANIME = "tools/model_import/AnimeStudio/"
+_MMD = "viewer/ProSekViewer/Assets/Scripts/ExternalModels/UnityPMXRuntimeLoader/"
+# Only these exact upstream texts contain non-comment URLs: Brotli dictionary
+# bytes and the updater excluded from the local build. Review changes on upgrade.
+# Hash UTF-8 text without BOM, with universal newlines, not platform file bytes.
+_PINNED_URL_SOURCES = {
+    _ANIME + "Brotli/Dictionary.cs": "d06917bc9f70dbc2d760ddfd91bd80e432bc1a3d4c27f2394ae9ef3d39d03009",
+    _ANIME + "AIVersionManager.cs": "66d8dc5021a72e22e6076a6407ceb113b11674b926f44a2d11a0d8cf04c07176",
+}
 
 
 def _dotenv_secret_fragments() -> list[tuple[str, str]]:
@@ -108,48 +118,87 @@ def _tracked_files() -> list[Path]:
     return files
 
 
+def _without_header(text: str, suffix: str) -> list[str]:
+    """Return only the header lines, minus the comment, for URL checks alone."""
+    if suffix == ".csproj":
+        header = re.match(r"\s*<Project\b[^>]*>\s*(<!--.*?-->)", text, re.DOTALL)
+    else:
+        # Unity sometimes prepends // Upgrade NOTE before the license.
+        header = re.match(r"(?:[ \t]*(?://[^\n]*)?\n)*[ \t]*(/\*.*?\*/)", text, re.DOTALL)
+    if not header:
+        return []
+    start, end = header.span(1)
+    # Preserve attributes before the opening delimiter, code after the closing
+    # delimiter and the original line numbers. Other rules see the whole text.
+    last = text.find("\n", end)
+    tail = text[end:last if last >= 0 else None]
+    return (text[:start] + "\n" * text.count("\n", start, end) + tail).split("\n")
+
+
+def _scan_text(rel: str, text: str, env_fragments: list[tuple[str, str]]) -> list[str]:
+    """Scan one repo-relative path. Never include matched text in diagnostics."""
+    path = Path(rel)
+    text = text.removeprefix("\ufeff")
+    is_generated = rel.startswith("generated/") or "/Generated/" in rel
+    is_code = path.suffix.lower() in CODE_CONFIG_EXTENSIONS or path.name.startswith(".env")
+    is_vendor = rel.startswith((_ANIME, _MMD)) and path.suffix in (".cs", ".shader", ".cginc", ".csproj")
+    pinned = _PINNED_URL_SOURCES.get(rel)
+    unchanged = pinned is not None and hashlib.sha256(text.encode("utf-8")).hexdigest() == pinned
+    header_lines = _without_header(text, path.suffix) if is_vendor else []
+    allow_line_comment = is_vendor and path.suffix != ".csproj"
+
+    violations = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        def report(rule: str) -> None:
+            violations.append(f"{rel}:{lineno} [{rule}] <redacted>")
+
+        joined = _STR_CONCAT.sub("", line)
+        joined_low = joined.lower()
+        for frag_name, frag in env_fragments:
+            if frag in joined_low:
+                report("dotenv_" + frag_name)
+        for token in (_TOKEN_32_HEX, _TOKEN_16_WORD):
+            for match in token.finditer(joined):
+                value = match.group(0).lower() if token is _TOKEN_32_HEX else match.group(0)
+                digest = hashlib.sha256(value.encode("ascii")).hexdigest()
+                if digest in FORBIDDEN_SECRET_SHA256:
+                    report(FORBIDDEN_SECRET_SHA256[digest])
+
+        if rel == "tests/test_hardcode_lint.py":
+            continue
+        for rule_name, rx in SECRET_PATTERNS:
+            if rx.search(line):
+                report(rule_name)
+        if not is_code:
+            continue
+        # A line that starts with // can be data inside a verbatim or raw C#
+        # string. Stop granting line-comment exceptions at ambiguous literals.
+        if allow_line_comment and path.suffix == ".cs" and re.search(r'@\$?"|"{3}', line):
+            allow_line_comment = False
+        for rule_name, rx in GLOBAL_FORBIDDEN_PATTERNS:
+            if not rx.search(line):
+                continue
+            if rule_name == "http_url" and is_vendor:
+                if unchanged or (allow_line_comment and line.lstrip().startswith("//")):
+                    continue
+                if lineno <= len(header_lines) and not rx.search(header_lines[lineno - 1]):
+                    continue
+            report(rule_name)
+        if not is_generated and path.suffix in (".py", ".cs"):
+            for rule_name, rx in HANDWRITTEN_CODE_FORBIDDEN:
+                if rx.search(line):
+                    report(rule_name)
+    return violations
+
+
 class HardcodeLintTest(unittest.TestCase):
     def test_no_forbidden_literals_in_tracked_files(self) -> None:
         violations: list[str] = []
-        this_file = Path(__file__).resolve()
         env_fragments = _dotenv_secret_fragments()
-
         for path in _tracked_files():
             rel = path.relative_to(REPO_ROOT).as_posix()
             text = path.read_text(encoding="utf-8", errors="replace")
-            is_generated = rel.startswith("generated/") or "/Generated/" in rel
-            is_code_or_cfg = path.suffix.lower() in CODE_CONFIG_EXTENSIONS or path.name.startswith(".env")
-            is_self = path.resolve() == this_file
-
-            for lineno, line in enumerate(text.splitlines(), 1):
-                joined = _STR_CONCAT.sub("", line)
-                joined_low = joined.lower()
-                for frag_name, frag in env_fragments:
-                    if frag in joined_low:
-                        violations.append(f"{rel}:{lineno} [dotenv_{frag_name}] <redacted>")
-                for m in _TOKEN_32_HEX.finditer(joined):
-                    digest = hashlib.sha256(m.group(0).lower().encode("ascii")).hexdigest()
-                    if digest in FORBIDDEN_SECRET_SHA256:
-                        violations.append(f"{rel}:{lineno} [{FORBIDDEN_SECRET_SHA256[digest]}] <redacted>")
-                for m in _TOKEN_16_WORD.finditer(joined):
-                    digest = hashlib.sha256(m.group(0).encode("ascii")).hexdigest()
-                    if digest in FORBIDDEN_SECRET_SHA256:
-                        violations.append(f"{rel}:{lineno} [{FORBIDDEN_SECRET_SHA256[digest]}] <redacted>")
-
-                if is_self:
-                    continue
-                for rule_name, rx in SECRET_PATTERNS:
-                    if rx.search(line):
-                        violations.append(f"{rel}:{lineno} [{rule_name}] <redacted>")
-                if not is_code_or_cfg:
-                    continue
-                for rule_name, rx in GLOBAL_FORBIDDEN_PATTERNS:
-                    if rx.search(line):
-                        violations.append(f"{rel}:{lineno} [{rule_name}] <redacted>")
-                if not is_generated and path.suffix in (".py", ".cs"):
-                    for rule_name, rx in HANDWRITTEN_CODE_FORBIDDEN:
-                        if rx.search(line):
-                            violations.append(f"{rel}:{lineno} [{rule_name}] <redacted>")
+            violations.extend(_scan_text(rel, text, env_fragments))
 
         self.assertEqual(
             violations,

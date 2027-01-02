@@ -157,6 +157,17 @@ def song_bundles(music_id: str, cfg: GameConfig) -> list[str]:
     return _expand_dependencies(names, cfg)
 
 
+def desktop_texture(texture, mobile_formats: set[int], rgba32: int) -> bool:
+    """Transcode a Texture2D only if its source encoding is targeted by this profile."""
+    if int(texture.m_TextureFormat) not in mobile_formats:
+        return False
+    image = texture.image.convert('RGBA')
+    texture.set_image(image, target_format=rgba32)
+    if int(texture.m_TextureFormat) != rgba32 or len(texture.image_data) != image.width * image.height * 4:
+        raise ValueError('Invalid RGBA32 texture conversion')
+    return True
+
+
 def convert_bundle(
     name: str,
     out_root: Path,
@@ -178,7 +189,13 @@ def convert_bundle(
         return f"MISSING {name}", 0, 0
 
     dest = resolve_store_file(name, cfg, store_root=out_root)
-    if skip_existing and dest.is_file() and dest.stat().st_size > 16 and dest.stat().st_mtime >= src.stat().st_mtime:
+    if src.resolve() == dest.resolve():
+        return f"ERROR {name}: output must be separate from the source store", 0, 0
+    # A newer texture profile invalidates old desktop derivatives even if the input hasn't changed.
+    modified = src.stat().st_mtime_ns
+    if transcode_textures:
+        modified = max(modified, cfg.config_path.stat().st_mtime_ns)
+    if skip_existing and dest.is_file() and dest.stat().st_size > 16 and dest.stat().st_mtime_ns >= modified:
         return f"SKIP {name}", 0, 0
 
     win_platform = int(cfg.raw["formats"]["unity_platforms"]["standalone_windows64"])
@@ -203,9 +220,7 @@ def convert_bundle(
                 if obj.type.name != "Texture2D":
                     continue
                 tex = obj.read()
-                if int(tex.m_TextureFormat) in mobile_formats:
-                    image = tex.image.convert("RGBA")
-                    tex.set_image(image, target_format=rgba32_fmt)
+                if desktop_texture(tex, mobile_formats, rgba32_fmt):
                     obj.save_typetree(tex)
                     changed += 1
 

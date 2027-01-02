@@ -113,7 +113,8 @@ formats:
     standalone_windows64: 19
   textures:
     rgba32_format_id: 4
-    mobile_compressed_format_ids: [25, 26, 27, 28, 29, 36, 37, 38, 39, 40, 41, 42, 43, 44, 47, 48, 50, 51, 52, 53, 54, 55]
+    # Unity TextureFormat IDs (not GraphicsFormat). Include ETC1/2, crunch and all LDR ASTC block sizes.
+    mobile_compressed_format_ids: [25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 64, 65]
 
 bundles:
   shader_preload:

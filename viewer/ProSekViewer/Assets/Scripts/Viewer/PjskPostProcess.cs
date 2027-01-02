@@ -196,7 +196,9 @@ namespace ProSek.Viewer
         /// <summary><c>MusicVideoData.postEffectInfo.SaturationBlurType</c> (<c>0 = V1</c> square-screen max, <c>1 = V2</c> lerp).</summary>
         public int SaturationBlurMode { get; set; }
 
-        public bool IsCameraDecorationPostEffectEnabled => _enablePostFxOnCamDeco;
+        internal Material StageComposite { get; set; }
+        internal bool StageDecorationPostFx { get; set; }
+        public bool IsCameraDecorationPostEffectEnabled => _enablePostFxOnCamDeco || StageDecorationPostFx;
         public float PostPropFadeAdd => _postPropFadeAdd;
         public float PostPropFadeLerp => _postPropFadeLerp;
         public bool HasPostPropFade =>
@@ -645,7 +647,7 @@ namespace ProSek.Viewer
                     fallbackFlareSlot++;
                     AddClips(track, Mathf.Clamp(order, 0, MaxFlareOrders - 1), _flares);
                 }
-                else if (track.GetType().Name.IndexOf("EnablePostEffectToCameraDecoration", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                else if (track is Sekai.Core.Live.EnablePostEffectToCameraDecorationTrack ||
                          (track.name != null && track.name.IndexOf("EnablePostEffectToCameraDecoration", StringComparison.OrdinalIgnoreCase) >= 0))
                 {
                     foreach (TimelineClip tc in track.GetClips())
@@ -981,7 +983,7 @@ namespace ProSek.Viewer
             // 7. EnablePostEffectToCameraDecoration windows (defaults to false -> CameraProp pass runs AFTER UberPost)
             for (int i = 0; i < _camDecoPostFxWindows.Count; i++)
             {
-                if (time >= _camDecoPostFxWindows[i].start && time <= _camDecoPostFxWindows[i].end)
+                if (time >= (float)_camDecoPostFxWindows[i].start && time < (float)_camDecoPostFxWindows[i].end)
                 {
                     _enablePostFxOnCamDeco = true;
                     break;
@@ -1134,6 +1136,23 @@ namespace ProSek.Viewer
         }
 
         private void OnRenderImage(RenderTexture src, RenderTexture dest)
+        {
+            if (StageComposite == null || !_enabledPostFx)
+            {
+                RenderPost(src, dest);
+                return;
+            }
+            // Height fog uses the unwarped scene depth; keep the emissive alpha for bloom.
+            RenderTexture composited = RenderTexture.GetTemporary(src.width, src.height, 0, src.format);
+            try
+            {
+                Graphics.Blit(src, composited, StageComposite);
+                RenderPost(composited, dest);
+            }
+            finally { RenderTexture.ReleaseTemporary(composited); }
+        }
+
+        private void RenderPost(RenderTexture src, RenderTexture dest)
         {
             Material mat = _enabledPostFx ? EnsureMaterial() : null;
             if (mat == null)

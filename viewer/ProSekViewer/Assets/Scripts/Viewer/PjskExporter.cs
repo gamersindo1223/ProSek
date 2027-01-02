@@ -16,7 +16,7 @@ namespace ProSek.Viewer
     /// hierarchy transforms for static stage/prop meshes, 4-bone skinning, embedded PNG textures,
     /// right-handed glTF 2.0 coordinate conversion, and sampled skeletal animations.
     /// </summary>
-    public static class PjskExporter
+    public static partial class PjskExporter
     {
         private const uint GltfMagic = 0x46546C67;
         private const uint GltfVersion = 2;
@@ -37,6 +37,8 @@ namespace ProSek.Viewer
             public int BlendShapeCount;
             public int LightmapCount;
             public bool HasAnimation;
+            public int SampleCount;
+            public int MorphTrackCount;
             public bool ShadowOff;
         }
 
@@ -62,34 +64,42 @@ namespace ProSek.Viewer
                 ? RenderTextureReadWrite.sRGB
                 : RenderTextureReadWrite.Default;
             RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, rw);
-            Graphics.Blit(source, rt);
             RenderTexture prev = RenderTexture.active;
-            RenderTexture.active = rt;
-            var readable = new Texture2D(w, h, TextureFormat.RGBA32, false);
-            readable.ReadPixels(new Rect(0, 0, w, h), 0, 0);
-            if (alphaFromRed)
+            Texture2D readable = null;
+            try
             {
-                Color32[] pixels = readable.GetPixels32();
-                for (int i = 0; i < pixels.Length; i++)
+                Graphics.Blit(source, rt);
+                RenderTexture.active = rt;
+                readable = new Texture2D(w, h, TextureFormat.RGBA32, false);
+                readable.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                if (alphaFromRed)
                 {
-                    Color32 p = pixels[i];
-                    p.a = p.r;
-                    pixels[i] = p;
+                    Color32[] pixels = readable.GetPixels32();
+                    for (int i = 0; i < pixels.Length; i++) pixels[i].a = pixels[i].r;
+                    readable.SetPixels32(pixels);
                 }
-                readable.SetPixels32(pixels);
+                readable.Apply();
+                return readable.EncodeToPNG();
             }
-            readable.Apply();
-            RenderTexture.active = prev;
-            RenderTexture.ReleaseTemporary(rt);
-            byte[] png = readable.EncodeToPNG();
-            UnityEngine.Object.Destroy(readable);
-            return png;
+            finally
+            {
+                RenderTexture.active = prev;
+                RenderTexture.ReleaseTemporary(rt);
+                if (readable)
+                {
+                    if (Application.isPlaying) UnityEngine.Object.Destroy(readable);
+                    else UnityEngine.Object.DestroyImmediate(readable);
+                }
+            }
         }
 
         private sealed class RawBlendShape
         {
             public string Name;
             public float FullWeight = 100f;
+            public Track<float> Weight;
+            public long ChannelId;
+            public float At(int frame) => Weight.At(frame) / FullWeight;
             public int[] Indices;
             public Vector3[] DeltaPos;
             public Vector3[] DeltaNormals;
@@ -167,6 +177,7 @@ namespace ProSek.Viewer
         {
             public string Name;
             public bool PreserveRootTransforms;
+            public Motion Animation;
             public readonly List<int> RootNodeIndices = new List<int>();
             public readonly List<Transform> Transforms = new List<Transform>();
             public readonly Dictionary<Transform, int> NodeIndex = new Dictionary<Transform, int>();
@@ -203,7 +214,8 @@ namespace ProSek.Viewer
                         shared.GetBlendShapeFrameVertices(s, frames - 1, dPos, dNrm, dTan);
                         for (int v = 0; v < vCount; v++)
                         {
-                            if (dPos[v].sqrMagnitude > 1e-12f || dNrm[v].sqrMagnitude > 1e-10f)
+                            // Vector3's == and magnitude cutoffs discard small authored morphs.
+                            if (!dPos[v].Equals(Vector3.zero) || !dNrm[v].Equals(Vector3.zero))
                             {
                                 idxs.Add(v);
                                 posList.Add(dPos[v]);
@@ -753,8 +765,9 @@ namespace ProSek.Viewer
             }
         }
 
-        private static ExtractedScene CaptureScene(IReadOnlyList<GameObject> roots, string sceneName, bool preserveRootTransforms)
+        private static ExtractedScene CaptureScene(IReadOnlyList<GameObject> roots, string sceneName, bool preserveRootTransforms, EnsembleTimeline timeline)
         {
+            roots = DistinctRoots(roots);
             var scene = new ExtractedScene
             {
                 Name = string.IsNullOrEmpty(sceneName) ? "ProSekExport" : sceneName,
@@ -784,6 +797,12 @@ namespace ProSek.Viewer
                     Visit(roots[ri].transform, true);
                 }
             }
+
+            var renderers = new List<RendererState>();
+            foreach (var root in roots)
+                foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+                    if (r is MeshRenderer || r is SkinnedMeshRenderer) renderers.Add(new RendererState(r));
+            scene.Animation = SampleMotion(scene, renderers, timeline);
 
             var texMap = new Dictionary<(Texture tex, bool alphaFromRed), int>();
             var usedTexNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -821,113 +840,56 @@ namespace ProSek.Viewer
                 if (slot.EyelashMaskTexIndex >= 0) lightmapTexIndices.Add(slot.EyelashMaskTexIndex);
             }
 
-            for (int ri = 0; ri < roots.Count; ri++)
+            foreach (var state in renderers)
             {
-                GameObject root = roots[ri];
-                if (root == null) continue;
-
-                foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
+                Renderer r = state.Renderer;
+                if (!state.Visible) continue;
+                if (r.name.IndexOf("lookat_axis", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    if (!r.enabled || !r.gameObject.activeInHierarchy)
-                    {
-                        continue;
-                    }
-                    if (r.name.IndexOf("lookat_axis", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    Mesh shared = null;
-                    Transform[] smrBones = null;
-                    if (r is SkinnedMeshRenderer smr)
+                Mesh shared = null;
+                Transform[] smrBones = null;
+                if (r is SkinnedMeshRenderer smr)
+                {
+                    shared = smr.sharedMesh;
+                    smrBones = smr.bones;
+                }
+                else if (r.TryGetComponent<MeshFilter>(out MeshFilter mf))
+                {
+                    shared = mf.sharedMesh;
+                }
+
+                RawMeshBuffers raw = ReadMeshBuffers(shared, r);
+                if (raw == null || raw.Vertices == null || raw.Vertices.Length == 0)
+                {
+                    continue;
+                }
+
+                int[] boneNodes = null;
+                if (smrBones != null && smrBones.Length > 0 && raw.BoneWeights != null && raw.BoneWeights.Length == raw.Vertices.Length)
+                {
+                    boneNodes = new int[smrBones.Length];
+                    for (int bi = 0; bi < smrBones.Length; bi++)
                     {
-                        shared = smr.sharedMesh;
-                        smrBones = smr.bones;
+                        // Never let an unresolved joint of actor B point at actor A (or the stage).
+                        boneNodes[bi] = smrBones[bi] != null && scene.NodeIndex.TryGetValue(smrBones[bi], out int ni)
+                            ? ni : scene.NodeIndex[r.transform];
                     }
-                    else if (r.TryGetComponent<MeshFilter>(out MeshFilter mf))
-                    {
-                        shared = mf.sharedMesh;
-                    }
+                }
 
-                    RawMeshBuffers raw = ReadMeshBuffers(shared, r);
-                    if (raw == null || raw.Vertices == null || raw.Vertices.Length == 0)
-                    {
-                        continue;
-                    }
+                int ownerNodeIdx = scene.NodeIndex.TryGetValue(r.transform, out int oIdx) ? oIdx : 0;
+                Material[] mats = r.sharedMaterials;
+                int subCount = raw.SubmeshTriangles.Count;
+                bool keepUnified = raw.BlendShapes != null && raw.BlendShapes.Count > 0;
 
-                    int[] boneNodes = null;
-                    if (smrBones != null && smrBones.Length > 0 && raw.BoneWeights != null && raw.BoneWeights.Length == raw.Vertices.Length)
-                    {
-                        boneNodes = new int[smrBones.Length];
-                        for (int bi = 0; bi < smrBones.Length; bi++)
-                        {
-                            boneNodes[bi] = smrBones[bi] != null && scene.NodeIndex.TryGetValue(smrBones[bi], out int ni) ? ni : 0;
-                        }
-                    }
-
-                    int ownerNodeIdx = scene.NodeIndex.TryGetValue(r.transform, out int oIdx) ? oIdx : 0;
-                    Material[] mats = r.sharedMaterials;
-                    int subCount = raw.SubmeshTriangles.Count;
-                    bool keepUnified = raw.BlendShapes != null && raw.BlendShapes.Count > 0;
-
-                    if (keepUnified)
-                    {
-                        var subParts = new List<SubmeshPart>();
-                        int vCount = raw.Vertices.Length;
-                        for (int si = 0; si < subCount; si++)
-                        {
-                            int[] tris = raw.SubmeshTriangles[si];
-                            if (tris == null || tris.Length < 3)
-                            {
-                                continue;
-                            }
-                            var cleanTris = new List<int>(tris.Length);
-                            for (int t = 0; t + 2 < tris.Length; t += 3)
-                            {
-                                int i0 = tris[t];
-                                int i1 = tris[t + 1];
-                                int i2 = tris[t + 2];
-                                if ((uint)i0 < (uint)vCount && (uint)i1 < (uint)vCount && (uint)i2 < (uint)vCount)
-                                {
-                                    cleanTris.Add(i0);
-                                    cleanTris.Add(i1);
-                                    cleanTris.Add(i2);
-                                }
-                            }
-                            if (cleanTris.Count < 3)
-                            {
-                                continue;
-                            }
-                            Material mat = (mats != null && si < mats.Length) ? mats[si] : null;
-                            MaterialSlot slot = ResolveMaterialSlot(mat, RegisterTex, $"{r.name}_mat_{si}");
-                            RecordLightmaps(slot);
-                            subParts.Add(new SubmeshPart
-                            {
-                                Triangles = cleanTris.ToArray(),
-                                Material = slot,
-                            });
-                        }
-
-                        if (subParts.Count > 0)
-                        {
-                            scene.Meshes.Add(new ExtractedMesh
-                            {
-                                Name = r.name,
-                                OwnerNodeIndex = ownerNodeIdx,
-                                Vertices = raw.Vertices,
-                                Normals = raw.Normals,
-                                Uv0 = raw.Uv0,
-                                Uv1 = raw.Uv1,
-                                Submeshes = subParts,
-                                BlendShapes = raw.BlendShapes,
-                                BoneWeights = boneNodes != null ? raw.BoneWeights : null,
-                                Bindposes = boneNodes != null ? raw.Bindposes : null,
-                                BoneNodeIndices = boneNodes,
-                            });
-                        }
-                        continue;
-                    }
-
+                if (keepUnified)
+                {
+                    if (state.Weights != null)
+                        for (int i = 0; i < raw.BlendShapes.Count; i++) raw.BlendShapes[i].Weight = state.Weights[i];
+                    var subParts = new List<SubmeshPart>();
+                    int vCount = raw.Vertices.Length;
                     for (int si = 0; si < subCount; si++)
                     {
                         int[] tris = raw.SubmeshTriangles[si];
@@ -935,53 +897,106 @@ namespace ProSek.Viewer
                         {
                             continue;
                         }
-
-                        CompactSubmesh(
-                            raw.Vertices,
-                            raw.Normals,
-                            raw.Uv0,
-                            raw.Uv1,
-                            boneNodes != null ? raw.BoneWeights : null,
-                            tris,
-                            out Vector3[] cVerts,
-                            out Vector3[] cNorms,
-                            out Vector2[] cUv,
-                            out Vector2[] cUv1,
-                            out BoneWeight[] cBws,
-                            out int[] cTris);
-
-                        if (cVerts.Length == 0 || cTris.Length < 3)
+                        var cleanTris = new List<int>(tris.Length);
+                        for (int t = 0; t + 2 < tris.Length; t += 3)
+                        {
+                            int i0 = tris[t];
+                            int i1 = tris[t + 1];
+                            int i2 = tris[t + 2];
+                            if ((uint)i0 < (uint)vCount && (uint)i1 < (uint)vCount && (uint)i2 < (uint)vCount)
+                            {
+                                cleanTris.Add(i0);
+                                cleanTris.Add(i1);
+                                cleanTris.Add(i2);
+                            }
+                        }
+                        if (cleanTris.Count < 3)
                         {
                             continue;
                         }
-
                         Material mat = (mats != null && si < mats.Length) ? mats[si] : null;
-                        string meshName = subCount > 1 ? $"{r.name}_{si}" : r.name;
-                        MaterialSlot slot = ResolveMaterialSlot(mat, RegisterTex, $"{meshName}_mat");
+                        MaterialSlot slot = ResolveMaterialSlot(mat, RegisterTex, $"{r.name}_mat_{si}");
                         RecordLightmaps(slot);
+                        subParts.Add(new SubmeshPart
+                        {
+                            Triangles = cleanTris.ToArray(),
+                            Material = slot,
+                        });
+                    }
 
+                    if (subParts.Count > 0)
+                    {
                         scene.Meshes.Add(new ExtractedMesh
                         {
-                            Name = meshName,
+                            Name = r.name,
                             OwnerNodeIndex = ownerNodeIdx,
-                            Vertices = cVerts,
-                            Normals = cNorms,
-                            Uv0 = cUv,
-                            Uv1 = cUv1,
-                            Submeshes = new List<SubmeshPart>
-                            {
-                                new SubmeshPart
-                                {
-                                    Triangles = cTris,
-                                    Material = slot,
-                                },
-                            },
-                            BlendShapes = null,
-                            BoneWeights = boneNodes != null ? cBws : null,
+                            Vertices = raw.Vertices,
+                            Normals = raw.Normals,
+                            Uv0 = raw.Uv0,
+                            Uv1 = raw.Uv1,
+                            Submeshes = subParts,
+                            BlendShapes = raw.BlendShapes,
+                            BoneWeights = boneNodes != null ? raw.BoneWeights : null,
                             Bindposes = boneNodes != null ? raw.Bindposes : null,
                             BoneNodeIndices = boneNodes,
                         });
                     }
+                    continue;
+                }
+
+                for (int si = 0; si < subCount; si++)
+                {
+                    int[] tris = raw.SubmeshTriangles[si];
+                    if (tris == null || tris.Length < 3)
+                    {
+                        continue;
+                    }
+
+                    CompactSubmesh(
+                        raw.Vertices,
+                        raw.Normals,
+                        raw.Uv0,
+                        raw.Uv1,
+                        boneNodes != null ? raw.BoneWeights : null,
+                        tris,
+                        out Vector3[] cVerts,
+                        out Vector3[] cNorms,
+                        out Vector2[] cUv,
+                        out Vector2[] cUv1,
+                        out BoneWeight[] cBws,
+                        out int[] cTris);
+
+                    if (cVerts.Length == 0 || cTris.Length < 3)
+                    {
+                        continue;
+                    }
+
+                    Material mat = (mats != null && si < mats.Length) ? mats[si] : null;
+                    string meshName = subCount > 1 ? $"{r.name}_{si}" : r.name;
+                    MaterialSlot slot = ResolveMaterialSlot(mat, RegisterTex, $"{meshName}_mat");
+                    RecordLightmaps(slot);
+
+                    scene.Meshes.Add(new ExtractedMesh
+                    {
+                        Name = meshName,
+                        OwnerNodeIndex = ownerNodeIdx,
+                        Vertices = cVerts,
+                        Normals = cNorms,
+                        Uv0 = cUv,
+                        Uv1 = cUv1,
+                        Submeshes = new List<SubmeshPart>
+                        {
+                            new SubmeshPart
+                            {
+                                Triangles = cTris,
+                                Material = slot,
+                            },
+                        },
+                        BlendShapes = null,
+                        BoneWeights = boneNodes != null ? cBws : null,
+                        Bindposes = boneNodes != null ? raw.Bindposes : null,
+                        BoneNodeIndices = boneNodes,
+                    });
                 }
             }
 
@@ -1167,13 +1182,15 @@ namespace ProSek.Viewer
             bool shadowOff,
             out ExportReport report)
         {
-            ExtractedScene scene = CaptureScene(roots, sceneName, preserveRootTransforms);
-            if (scene.Meshes.Count == 0)
-            {
-                throw new InvalidOperationException("Selected object contains no exportable meshes");
-            }
+            report = ExportEnsemble(roots, sceneName, outPath, true, shadowOff,
+                EnsembleTimeline.ForClip(roots, clip), preserveRootTransforms);
+            return outPath;
+        }
 
-            var bin = new MemoryStream();
+        private static ExportReport WriteGlb(ExtractedScene scene, string outPath, bool shadowOff, Stream output)
+        {
+
+            using var bin = new MemoryStream();
             var bufferViews = new List<string>();
             var accessors = new List<string>();
             CultureInfo inv = CultureInfo.InvariantCulture;
@@ -1201,7 +1218,6 @@ namespace ProSek.Viewer
                 return idx;
             }
 
-            var topRootSet = new HashSet<int>(scene.RootNodeIndices);
             var nodeChildren = new List<int>[scene.Transforms.Count];
             for (int i = 0; i < scene.Transforms.Count; i++)
             {
@@ -1360,7 +1376,7 @@ namespace ProSek.Viewer
                     totalBlendShapes += bsCount;
                     var targetEntries = new List<string>(bsCount);
                     var targetNames = new List<string>(bsCount);
-                    var zeroWeights = new string[bsCount];
+                    var initialWeights = new string[bsCount];
                     for (int s = 0; s < bsCount; s++)
                     {
                         RawBlendShape bs = em.BlendShapes[s];
@@ -1388,10 +1404,10 @@ namespace ProSek.Viewer
                         int dnAcc = AddAccessor(dnBytes, 5126, vCount, "VEC3", 34962);
                         targetEntries.Add($"{{\"POSITION\":{dpAcc},\"NORMAL\":{dnAcc}}}");
                         targetNames.Add($"\"{EscapeJson(bs.Name)}\"");
-                        zeroWeights[s] = "0";
+                        initialWeights[s] = bs.At(0).ToString("R", inv);
                     }
                     targetsField = $",\"targets\":[{string.Join(",", targetEntries)}]";
-                    meshMorphMeta = $",\"weights\":[{string.Join(",", zeroWeights)}],\"extras\":{{\"targetNames\":[{string.Join(",", targetNames)}]}}";
+                    meshMorphMeta = $",\"weights\":[{string.Join(",", initialWeights)}],\"extras\":{{\"targetNames\":[{string.Join(",", targetNames)}]}}";
                 }
 
                 var primsJson = new List<string>(em.Submeshes.Count);
@@ -1435,14 +1451,10 @@ namespace ProSek.Viewer
             for (int i = 0; i < baseNodeCount; i++)
             {
                 Transform t = scene.Transforms[i];
-                bool zeroRoot = !scene.PreserveRootTransforms && topRootSet.Contains(i);
-                Vector3 lp = zeroRoot ? Vector3.zero : (topRootSet.Contains(i) ? t.position : t.localPosition);
-                Quaternion lr = zeroRoot ? Quaternion.identity : (topRootSet.Contains(i) ? t.rotation : t.localRotation);
-                Vector3 ls = zeroRoot ? Vector3.one : (topRootSet.Contains(i) ? t.lossyScale : t.localScale);
-
-                // Convert left-handed Unity transform to right-handed glTF 2.0 (-X, +Y, +Z)
-                Vector3 lpRh = new Vector3(-lp.x, lp.y, lp.z);
-                Quaternion lrRh = new Quaternion(lr.x, -lr.y, -lr.z, lr.w);
+                NodeMotion node = scene.Animation.Nodes[i];
+                Vector3 lpRh = node.Position.First;
+                Quaternion lrRh = node.Rotation.First;
+                Vector3 ls = node.Scale.First;
                 string childrenField = nodeChildren[i].Count > 0 ? $",\"children\":[{string.Join(",", nodeChildren[i])}]" : string.Empty;
                 nodesJson.Add(string.Format(inv,
                     "{{\"name\":\"{0}\",\"translation\":[{1:R},{2:R},{3:R}],\"rotation\":[{4:R},{5:R},{6:R},{7:R}],\"scale\":[{8:R},{9:R},{10:R}]{11}}}",
@@ -1450,14 +1462,13 @@ namespace ProSek.Viewer
             }
             nodesJson.AddRange(extraMeshNodesJson);
 
-            GameObject animTarget = roots.Count > 0 ? roots[0] : null;
-            string animField = BuildSampledGltfAnimation(animTarget, scene, clip, AddAccessor, inv);
+            string animField = BuildSampledGltfAnimation(scene, AddAccessor, inv);
 
             while ((bin.Position % 4) != 0)
             {
                 bin.WriteByte(0);
             }
-            byte[] binArray = bin.ToArray();
+            int binLength = checked((int)bin.Length);
 
             var sb = new StringBuilder();
             sb.Append("{\"asset\":{\"version\":\"2.0\",\"generator\":\"ProSekRuntimeExporter/2.1\"},\"scene\":0,");
@@ -1470,18 +1481,15 @@ namespace ProSek.Viewer
             if (texturesJson.Count > 0) sb.Append($"\"textures\":[{string.Join(",", texturesJson)}],");
             if (imagesJson.Count > 0) sb.Append($"\"images\":[{string.Join(",", imagesJson)}],");
             if (!string.IsNullOrEmpty(animField)) sb.Append(animField).Append(",");
-            sb.Append($"\"buffers\":[{{\"byteLength\":{binArray.Length}}}],");
+            sb.Append($"\"buffers\":[{{\"byteLength\":{binLength}}}],");
             sb.Append($"\"bufferViews\":[{string.Join(",", bufferViews)}],");
             sb.Append($"\"accessors\":[{string.Join(",", accessors)}]}}");
 
             byte[] jsonBytes = Encoding.UTF8.GetBytes(sb.ToString());
             int padJson = (4 - (jsonBytes.Length % 4)) % 4;
-            int totalLen = 12 + 8 + jsonBytes.Length + padJson + 8 + binArray.Length;
+            int totalLen = checked(12 + 8 + jsonBytes.Length + padJson + 8 + binLength);
 
-            string dir = Path.GetDirectoryName(outPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            using (var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write))
-            using (var bw = new BinaryWriter(fs))
+            using (var bw = new BinaryWriter(output, Encoding.UTF8, true))
             {
                 bw.Write(GltfMagic);
                 bw.Write(GltfVersion);
@@ -1490,13 +1498,15 @@ namespace ProSek.Viewer
                 bw.Write(ChunkJson);
                 bw.Write(jsonBytes);
                 for (int p = 0; p < padJson; p++) bw.Write((byte)0x20);
-                bw.Write((uint)binArray.Length);
+                bw.Write((uint)binLength);
                 bw.Write(ChunkBin);
-                bw.Write(binArray);
+                bin.WriteTo(output);
             }
 
-            report = new ExportReport
+            return new ExportReport
             {
+                SampleCount = scene.Animation.Count,
+                MorphTrackCount = scene.Animation.MorphTrackCount,
                 Path = outPath,
                 ByteLength = totalLen,
                 MeshCount = scene.Meshes.Count,
@@ -1510,111 +1520,6 @@ namespace ProSek.Viewer
                 HasAnimation = !string.IsNullOrEmpty(animField),
                 ShadowOff = shadowOff,
             };
-            return outPath;
-        }
-
-        private static string BuildSampledGltfAnimation(
-            GameObject root,
-            ExtractedScene scene,
-            AnimationClip clip,
-            Func<byte[], int, int, string, int?, string, int> addAccessor,
-            CultureInfo inv)
-        {
-            if (root == null || clip == null || clip.length <= 0f)
-            {
-                return null;
-            }
-            const float step = 1f / 30f;
-            int samples = Mathf.Clamp(Mathf.CeilToInt(clip.length / step) + 1, 2, 1800);
-            float dt = clip.length / (samples - 1);
-            byte[] timeBytes = new byte[samples * 4];
-            for (int k = 0; k < samples; k++)
-            {
-                Buffer.BlockCopy(BitConverter.GetBytes(k * dt), 0, timeBytes, k * 4, 4);
-            }
-            string tMinMax = string.Format(inv, "\"min\":[0],\"max\":[{0:R}]", clip.length);
-            int timeAcc = addAccessor(timeBytes, 5126, samples, "SCALAR", null, tMinMax);
-
-            int nodeCount = scene.Transforms.Count;
-            var savedPos = new Vector3[nodeCount];
-            var savedRot = new Quaternion[nodeCount];
-            for (int n = 0; n < nodeCount; n++)
-            {
-                savedPos[n] = scene.Transforms[n].localPosition;
-                savedRot[n] = scene.Transforms[n].localRotation;
-            }
-
-            var posSamples = new Vector3[nodeCount, samples];
-            var rotSamples = new Quaternion[nodeCount, samples];
-            for (int k = 0; k < samples; k++)
-            {
-                clip.SampleAnimation(root, k * dt);
-                for (int n = 0; n < nodeCount; n++)
-                {
-                    posSamples[n, k] = n == 0 ? Vector3.zero : scene.Transforms[n].localPosition;
-                    rotSamples[n, k] = n == 0 ? Quaternion.identity : scene.Transforms[n].localRotation;
-                }
-            }
-
-            for (int n = 0; n < nodeCount; n++)
-            {
-                scene.Transforms[n].localPosition = savedPos[n];
-                scene.Transforms[n].localRotation = savedRot[n];
-            }
-
-            var samplers = new List<string>();
-            var channels = new List<string>();
-            for (int n = 1; n < nodeCount; n++)
-            {
-                bool posMoved = false;
-                bool rotMoved = false;
-                Vector3 p0 = posSamples[n, 0];
-                Quaternion q0 = rotSamples[n, 0];
-                for (int k = 1; k < samples; k++)
-                {
-                    if (!posMoved && (posSamples[n, k] - p0).sqrMagnitude > 1e-8f) posMoved = true;
-                    if (!rotMoved && Mathf.Abs(Quaternion.Dot(rotSamples[n, k], q0)) < 0.999995f) rotMoved = true;
-                    if (posMoved && rotMoved) break;
-                }
-
-                if (posMoved)
-                {
-                    byte[] posBytes = new byte[samples * 12];
-                    for (int k = 0; k < samples; k++)
-                    {
-                        Vector3 p = posSamples[n, k];
-                        WriteFloat3(posBytes, k * 12, new Vector3(-p.x, p.y, p.z));
-                    }
-                    int outAcc = addAccessor(posBytes, 5126, samples, "VEC3", null, null);
-                    int sIdx = samplers.Count;
-                    samplers.Add($"{{\"input\":{timeAcc},\"output\":{outAcc},\"interpolation\":\"LINEAR\"}}");
-                    channels.Add($"{{\"sampler\":{sIdx},\"target\":{{\"node\":{n},\"path\":\"translation\"}}}}");
-                }
-
-                if (rotMoved)
-                {
-                    byte[] rotBytes = new byte[samples * 16];
-                    for (int k = 0; k < samples; k++)
-                    {
-                        Quaternion q = rotSamples[n, k];
-                        Quaternion qRh = new Quaternion(q.x, -q.y, -q.z, q.w);
-                        Buffer.BlockCopy(BitConverter.GetBytes(qRh.x), 0, rotBytes, k * 16, 4);
-                        Buffer.BlockCopy(BitConverter.GetBytes(qRh.y), 0, rotBytes, k * 16 + 4, 4);
-                        Buffer.BlockCopy(BitConverter.GetBytes(qRh.z), 0, rotBytes, k * 16 + 8, 4);
-                        Buffer.BlockCopy(BitConverter.GetBytes(qRh.w), 0, rotBytes, k * 16 + 12, 4);
-                    }
-                    int outAcc = addAccessor(rotBytes, 5126, samples, "VEC4", null, null);
-                    int sIdx = samplers.Count;
-                    samplers.Add($"{{\"input\":{timeAcc},\"output\":{outAcc},\"interpolation\":\"LINEAR\"}}");
-                    channels.Add($"{{\"sampler\":{sIdx},\"target\":{{\"node\":{n},\"path\":\"rotation\"}}}}");
-                }
-            }
-
-            if (channels.Count == 0)
-            {
-                return null;
-            }
-            return $"\"animations\":[{{\"name\":\"{EscapeJson(clip.name)}\",\"samplers\":[{string.Join(",", samplers)}],\"channels\":[{string.Join(",", channels)}]}}]";
         }
 
         private const string FbxCreationTime = "1970-01-01 10:00:00:000";
@@ -1787,7 +1692,7 @@ namespace ProSek.Viewer
             return defs;
         }
 
-        private static void WriteFbxFooter(MemoryStream ms, uint version)
+        private static void WriteFbxFooter(Stream ms, uint version)
         {
             ms.Write(FbxFootId, 0, FbxFootId.Length);
             ms.Write(new byte[4], 0, 4);
@@ -1828,11 +1733,13 @@ namespace ProSek.Viewer
             bool shadowOff,
             out ExportReport report)
         {
-            ExtractedScene scene = CaptureScene(roots, sceneName, preserveRootTransforms);
-            if (scene.Meshes.Count == 0)
-            {
-                throw new InvalidOperationException("Selected object contains no exportable meshes");
-            }
+            report = ExportEnsemble(roots, sceneName, outPath, false, shadowOff,
+                EnsembleTimeline.ForClip(roots, clip), preserveRootTransforms);
+            return outPath;
+        }
+
+        private static ExportReport WriteFbx(ExtractedScene scene, string outPath, bool shadowOff, Stream output)
+        {
 
             long nextId = 100000L;
             long AllocId() => nextId++;
@@ -1857,68 +1764,7 @@ namespace ProSek.Viewer
                 nodeDepth[i] = pIdx >= 0 ? nodeDepth[pIdx] + 1 : 0;
             }
 
-            // Pre-sample animation first so we know which container nodes (e.g. Position) are animated
-            GameObject animTarget = roots.Count > 0 ? roots[0] : null;
-            bool hasClip = animTarget != null && clip != null && clip.length > 0f;
-            long[] sampledTimes = null;
-            Vector3[,] sampledPos = null;
-            Vector3[,] sampledEuler = null;
-            var nodePosMoved = new bool[nodeCount];
-            var nodeRotMoved = new bool[nodeCount];
-            int animSamples = 0;
-            long clipStopTicks = 0L;
-            if (hasClip)
-            {
-                const float step = 1f / 30f;
-                animSamples = Mathf.Clamp(Mathf.CeilToInt(clip.length / step) + 1, 2, 1800);
-                float dt = clip.length / (animSamples - 1);
-                sampledTimes = new long[animSamples];
-                for (int k = 0; k < animSamples; k++)
-                {
-                    sampledTimes[k] = (long)Math.Round(k * dt * FbxTicksPerSecond);
-                }
-                clipStopTicks = (long)Math.Round(clip.length * FbxTicksPerSecond);
-
-                var savedPos = new Vector3[nodeCount];
-                var savedRot = new Quaternion[nodeCount];
-                for (int n = 0; n < nodeCount; n++)
-                {
-                    savedPos[n] = scene.Transforms[n].localPosition;
-                    savedRot[n] = scene.Transforms[n].localRotation;
-                }
-
-                sampledPos = new Vector3[nodeCount, animSamples];
-                sampledEuler = new Vector3[nodeCount, animSamples];
-                for (int k = 0; k < animSamples; k++)
-                {
-                    clip.SampleAnimation(animTarget, k * dt);
-                    for (int n = 1; n < nodeCount; n++)
-                    {
-                        Vector3 lpS = scene.Transforms[n].localPosition;
-                        sampledPos[n, k] = new Vector3(-lpS.x, lpS.y, lpS.z);
-                        Vector3 eS = QuatToFbxEulerDegXyz(ReflectQuatX(scene.Transforms[n].localRotation));
-                        sampledEuler[n, k] = k > 0 ? UnwrapEulerDeg(eS, sampledEuler[n, k - 1]) : eS;
-                    }
-                }
-
-                for (int n = 0; n < nodeCount; n++)
-                {
-                    scene.Transforms[n].localPosition = savedPos[n];
-                    scene.Transforms[n].localRotation = savedRot[n];
-                }
-
-                for (int n = 1; n < nodeCount; n++)
-                {
-                    Vector3 p0 = sampledPos[n, 0];
-                    Vector3 e0 = sampledEuler[n, 0];
-                    for (int k = 1; k < animSamples; k++)
-                    {
-                        if (!nodePosMoved[n] && (sampledPos[n, k] - p0).sqrMagnitude > 1e-8f) nodePosMoved[n] = true;
-                        if (!nodeRotMoved[n] && (sampledEuler[n, k] - e0).sqrMagnitude > 1e-5f) nodeRotMoved[n] = true;
-                        if (nodePosMoved[n] && nodeRotMoved[n]) break;
-                    }
-                }
-            }
+            Motion motion = scene.Animation;
 
             // Identify actual skeleton bones (referenced by a skin cluster OR descendant of a skin bone).
             // Ancestor containers (e.g. root, Position, PositionOffset with height scale) remain Null nodes.
@@ -1943,23 +1789,13 @@ namespace ProSek.Viewer
                 isLimbNode[i] = hasAnySkinned && (boneNodeSet.Contains(i) || (pIdx >= 0 && isLimbNode[pIdx]));
             }
 
-            // Compute baseline right-handed rest local/world transforms (neutralizing animated container offsets)
+            // Non-joint defaults come from sample zero, not the pose at the export click.
             var baseLocalRh = new Matrix4x4[nodeCount];
             var baseWorldRh = new Matrix4x4[nodeCount];
             for (int i = 0; i < nodeCount; i++)
             {
-                Transform t = scene.Transforms[i];
-                bool isTop = topRootSet.Contains(i);
-                bool zeroRoot = !scene.PreserveRootTransforms && isTop;
-                bool neutralizeAnimatedContainer = !isLimbNode[i] && (nodePosMoved[i] || nodeRotMoved[i]);
-
-                Vector3 lp = (zeroRoot || neutralizeAnimatedContainer) ? Vector3.zero : (isTop ? t.position : t.localPosition);
-                Quaternion lr = (zeroRoot || neutralizeAnimatedContainer) ? Quaternion.identity : (isTop ? t.rotation : t.localRotation);
-                Vector3 ls = zeroRoot ? Vector3.one : (isTop ? t.lossyScale : t.localScale);
-
-                Vector3 lpRh = new Vector3(-lp.x, lp.y, lp.z);
-                Quaternion lrRh = ReflectQuatX(lr);
-                baseLocalRh[i] = Matrix4x4.TRS(lpRh, lrRh, ls);
+                NodeMotion node = motion.Nodes[i];
+                baseLocalRh[i] = Matrix4x4.TRS(node.Position.First, node.Rotation.First, node.BindScale);
                 int pIdx = parentIndices[i];
                 baseWorldRh[i] = pIdx >= 0 ? baseWorldRh[pIdx] * baseLocalRh[i] : baseLocalRh[i];
             }
@@ -2062,7 +1898,8 @@ namespace ProSek.Viewer
                 meshClusterTransformMap[em] = xformArr;
             }
 
-            // Build final unified rest world matrices so Model Lcl TRS, BindPose, and Cluster TransformLink agree 1:1
+            // BindPose and Cluster TransformLink use rest matrices even when a static
+            // export needs different Model defaults to represent the current pose.
             var finalWorldRh = new Matrix4x4[nodeCount];
             for (int i = 0; i < nodeCount; i++)
             {
@@ -2090,6 +1927,19 @@ namespace ProSek.Viewer
                 int pIdx = parentIndices[i];
                 Matrix4x4 localFinal = pIdx >= 0 ? InvertMatrixSafe(finalWorldRh[pIdx]) * finalWorldRh[i] : finalWorldRh[i];
                 DecomposeMatrixTrs(localFinal, out Vector3 lpRh, out Quaternion lrRh, out Vector3 lsRh);
+                // Canonical bind transforms need not match the first sampled pose. Key a
+                // constant component too when otherwise a joint would remain in bind pose.
+                NodeMotion pose = motion.Nodes[i];
+                if (motion.Count > 1 && canonicalBoneWorld.ContainsKey(i))
+                {
+                    pose.KeyDifferences(lpRh, lrRh, lsRh, motion);
+                }
+                else
+                {
+                    lpRh = pose.Position.First;
+                    lrRh = pose.Rotation.First;
+                    lsRh = pose.BindScale;
+                }
                 Vector3 eulerRh = QuatToFbxEulerDegXyz(lrRh);
 
                 bool isLimb = isLimbNode[i];
@@ -2473,14 +2323,15 @@ namespace ProSek.Viewer
                         totalBlendShapes++;
                         long chanId = AllocId();
                         long shapeGeomId = AllocId();
-                        double fullW = bs.FullWeight > 0f ? bs.FullWeight : 100.0;
+                        bs.ChannelId = chanId;
+                        double percent = bs.At(0) * 100.0;
 
                         var chanNode = new FbxWriterNode("Deformer", FbxProp.I64(chanId), FbxProp.Str(bs.Name + "\u0000\u0001SubDeformer"), FbxProp.Str("BlendShapeChannel"));
                         chanNode.Children.Add(new FbxWriterNode("Version", FbxProp.I32(100)));
-                        chanNode.Children.Add(new FbxWriterNode("DeformPercent", FbxProp.F64(0.0)));
-                        chanNode.Children.Add(new FbxWriterNode("FullWeights", FbxProp.ArrF64(new[] { fullW })));
+                        chanNode.Children.Add(new FbxWriterNode("DeformPercent", FbxProp.F64(percent)));
+                        chanNode.Children.Add(new FbxWriterNode("FullWeights", FbxProp.ArrF64(new[] { 100.0 })));
                         var chanP70 = new FbxWriterNode("Properties70");
-                        chanP70.Children.Add(FbxP70("DeformPercent", "Number", "", "A", FbxProp.F64(0.0)));
+                        chanP70.Children.Add(FbxP70("DeformPercent", "Number", "", "A", FbxProp.F64(percent)));
                         chanNode.Children.Add(chanP70);
 
                         int sparseCount = bs.Indices != null ? bs.Indices.Length : 0;
@@ -2588,6 +2439,13 @@ namespace ProSek.Viewer
                         int boneNodeIdx = em.BoneNodeIndices[bSlot];
                         if (boneNodeIdx >= 0 && boneNodeIdx < nodeIds.Length)
                         {
+                            // Blender uses the armature's global bind to reparent a world-baked mesh.
+                            // Without this record its fallback is local, losing any outer container TRS.
+                            int rig = parentIndices[boneNodeIdx];
+                            while (rig >= 0 && isLimbNode[rig]) rig = parentIndices[rig];
+                            if (rig >= 0)
+                                cluster.Children.Add(new FbxWriterNode("TransformAssociateModel",
+                                    FbxProp.ArrF64(MatrixToFbxColMajor(finalWorldRh[rig]))));
                             long boneFbxId = nodeIds[boneNodeIdx];
                             ConnectOO(boneFbxId, clusterId);
                             if (!bindPoseNodes.ContainsKey(boneFbxId))
@@ -2623,30 +2481,11 @@ namespace ProSek.Viewer
                 objects.Add(poseNode);
             }
 
-            bool hasAnim = false;
-            long animStopTicks = 0L;
-            string animStackName = string.Empty;
-            if (hasClip)
-            {
-                hasAnim = AppendPreSampledFbxAnimation(
-                    clip.name,
-                    animSamples,
-                    clipStopTicks,
-                    sampledTimes,
-                    sampledPos,
-                    sampledEuler,
-                    nodePosMoved,
-                    nodeRotMoved,
-                    nodeIds,
-                    AllocId,
-                    objects,
-                    connections);
-                if (hasAnim)
-                {
-                    animStopTicks = clipStopTicks;
-                    animStackName = clip.name;
-                }
-            }
+            bool hasAnim = AppendPreSampledFbxAnimation(scene, nodeIds, AllocId, objects, connections);
+            long animStopTicks = hasAnim ? motion.Ticks(motion.Count - 1) : 0;
+            string animStackName = hasAnim ? motion.Name : string.Empty;
+            int frameRate = hasAnim ? motion.Fps : 30;
+            int timeMode = frameRate switch { 24 => 11, 25 => 10, 30 => 6, 50 => 4, 60 => 3, 120 => 1, _ => 14 };
 
             string fileNameOnly = Path.GetFileName(outPath);
             long timeSpanStop = animStopTicks > 0L ? animStopTicks : FbxTicksPerSecond;
@@ -2712,10 +2551,10 @@ namespace ProSek.Viewer
             gsP70.Children.Add(FbxP70("OriginalUnitScaleFactor", "double", "Number", "", FbxProp.F64(100.0)));
             gsP70.Children.Add(FbxP70("AmbientColor", "ColorRGB", "Color", "", FbxProp.F64(0.0), FbxProp.F64(0.0), FbxProp.F64(0.0)));
             gsP70.Children.Add(FbxP70("DefaultCamera", "KString", "", "", FbxProp.Str("Producer Perspective")));
-            gsP70.Children.Add(FbxP70("TimeMode", "enum", "", "", FbxProp.I32(6)));
+            gsP70.Children.Add(FbxP70("TimeMode", "enum", "", "", FbxProp.I32(timeMode)));
             gsP70.Children.Add(FbxP70("TimeSpanStart", "KTime", "Time", "", FbxProp.I64(0)));
             gsP70.Children.Add(FbxP70("TimeSpanStop", "KTime", "Time", "", FbxProp.I64(timeSpanStop)));
-            gsP70.Children.Add(FbxP70("CustomFrameRate", "double", "Number", "", FbxProp.F64(30.0)));
+            gsP70.Children.Add(FbxP70("CustomFrameRate", "double", "Number", "", FbxProp.F64(frameRate)));
             globalSettings.Children.Add(gsP70);
 
             var documents = new FbxWriterNode("Documents");
@@ -2746,46 +2585,23 @@ namespace ProSek.Viewer
                 takes.Children.Add(take);
             }
 
-            string dir = Path.GetDirectoryName(outPath);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            byte[] finalBytes;
-            using (var ms = new MemoryStream())
+            using (var writer = new BinaryWriter(output, Encoding.UTF8, true))
             {
-                byte[] magic = Encoding.ASCII.GetBytes("Kaydara FBX Binary  ");
-                ms.Write(magic, 0, magic.Length);
-                ms.WriteByte(0x00);
-                ms.WriteByte(0x1A);
-                ms.WriteByte(0x00);
-                ms.Write(BitConverter.GetBytes(7400u), 0, 4);
-
-                foreach (FbxWriterNode top in new[]
-                {
-                    headerExt,
-                    fileIdNode,
-                    creationTimeNode,
-                    creatorNode,
-                    globalSettings,
-                    documents,
-                    references,
-                    definitions,
-                    objRoot,
-                    connRoot,
-                    takes,
-                })
-                {
-                    byte[] block = top.Serialize((int)ms.Position);
-                    ms.Write(block, 0, block.Length);
-                }
-                ms.Write(new byte[13], 0, 13);
-                WriteFbxFooter(ms, 7400u);
-                finalBytes = ms.ToArray();
+                writer.Write(Encoding.ASCII.GetBytes("Kaydara FBX Binary  \0\u001a\0"));
+                writer.Write(7400u);
+                foreach (FbxWriterNode top in new[] { headerExt, fileIdNode, creationTimeNode, creatorNode,
+                             globalSettings, documents, references, definitions, objRoot, connRoot, takes })
+                    top.Write(writer);
+                writer.Write(new byte[13]);
+                WriteFbxFooter(output, 7400u);
             }
-            File.WriteAllBytes(outPath, finalBytes);
 
-            report = new ExportReport
+            return new ExportReport
             {
+                SampleCount = scene.Animation.Count,
+                MorphTrackCount = scene.Animation.MorphTrackCount,
                 Path = outPath,
-                ByteLength = finalBytes.Length,
+                ByteLength = output.Position,
                 MeshCount = scene.Meshes.Count,
                 VertexCount = totalVertices,
                 TriangleCount = totalTriangles,
@@ -2797,29 +2613,20 @@ namespace ProSek.Viewer
                 HasAnimation = hasAnim,
                 ShadowOff = shadowOff,
             };
-            return outPath;
         }
 
         private static bool AppendPreSampledFbxAnimation(
-            string clipName,
-            int samples,
-            long stopTicks,
-            long[] kTimes,
-            Vector3[,] posSamples,
-            Vector3[,] eulerSamples,
-            bool[] nodePosMoved,
-            bool[] nodeRotMoved,
-            long[] nodeIds,
-            Func<long> allocId,
-            List<FbxWriterNode> objects,
-            List<FbxWriterNode> connections)
+            ExtractedScene scene, long[] nodeIds, Func<long> allocId,
+            List<FbxWriterNode> objects, List<FbxWriterNode> connections)
         {
-            if (samples < 2 || kTimes == null || posSamples == null || eulerSamples == null)
-            {
-                return false;
-            }
-
-            int nodeCount = nodeIds.Length;
+            Motion motion = scene.Animation;
+            int samples = motion.Count;
+            if (samples < 2) return false;
+            string clipName = motion.Name;
+            var kTimes = new long[samples];
+            for (int i = 0; i < samples; i++) kTimes[i] = motion.Ticks(i);
+            long stopTicks = kTimes[samples - 1];
+            var times = new FbxWriterNode("KeyTime", FbxProp.ArrI64(kTimes));
             int[] keyAttrFlags = { (1 << 2) | (1 << 8) | (1 << 13) | (1 << 14) };
             float[] keyAttrData = { 0f, 0f, 0f, 0f };
             int[] keyAttrRefCount = { samples };
@@ -2838,27 +2645,27 @@ namespace ProSek.Viewer
             string[] axisLabels = { "d|X", "d|Y", "d|Z" };
             var animObjects = new List<FbxWriterNode>();
             var animConns = new List<FbxWriterNode>();
-            int curveCount = 0;
-            for (int n = 1; n < nodeCount; n++)
+            for (int n = 0; n < nodeIds.Length; n++)
             {
-                if (nodePosMoved[n])
+                NodeMotion node = motion.Nodes[n];
+                if (node.Position.Keys != null) AddCurveNode(nodeIds[n], "T", "Lcl Translation", node.Position.Keys);
+                if (node.Rotation.Keys != null)
                 {
-                    int idx = n;
-                    AddVec3CurveNode(nodeIds[idx], "T", "Lcl Translation", k => posSamples[idx, k]);
-                    curveCount++;
+                    var angles = new Vector3[samples];
+                    for (int i = 0; i < samples; i++)
+                    {
+                        Vector3 e = QuatToFbxEulerDegXyz(node.Rotation.Keys[i]);
+                        angles[i] = i == 0 ? e : UnwrapEulerDeg(e, angles[i - 1]);
+                    }
+                    AddCurveNode(nodeIds[n], "R", "Lcl Rotation", angles);
                 }
-                if (nodeRotMoved[n])
-                {
-                    int idx = n;
-                    AddVec3CurveNode(nodeIds[idx], "R", "Lcl Rotation", k => eulerSamples[idx, k]);
-                    curveCount++;
-                }
+                if (node.Scale.Keys != null) AddCurveNode(nodeIds[n], "S", "Lcl Scaling", node.Scale.Keys);
             }
-
-            if (curveCount == 0)
-            {
-                return false;
-            }
+            foreach (ExtractedMesh mesh in scene.Meshes)
+                if (mesh.BlendShapes != null)
+                    foreach (RawBlendShape bs in mesh.BlendShapes)
+                        if (bs.Weight.Keys != null) AddCurveNode(bs.ChannelId, "DeformPercent", "DeformPercent", null, bs);
+            if (animObjects.Count == 0) return false;
 
             objects.Add(stack);
             objects.Add(layer);
@@ -2866,39 +2673,34 @@ namespace ProSek.Viewer
             objects.AddRange(animObjects);
             connections.AddRange(animConns);
 
-            void AddVec3CurveNode(long boneId, string shortTag, string propName, Func<int, Vector3> eval)
+            void AddCurveNode(long target, string tag, string property, Vector3[] vector, RawBlendShape shape = null)
             {
                 long cnId = allocId();
-                Vector3 init = eval(0);
-                var cn = new FbxWriterNode("AnimationCurveNode", FbxProp.I64(cnId), FbxProp.Str(shortTag + "\u0000\u0001AnimCurveNode"), FbxProp.Str(""));
+                var cn = new FbxWriterNode("AnimationCurveNode", FbxProp.I64(cnId), FbxProp.Str(tag + "\u0000\u0001AnimCurveNode"), FbxProp.Str(""));
                 var cnP70 = new FbxWriterNode("Properties70");
-                cnP70.Children.Add(FbxP70("d|X", "Number", "", "A", FbxProp.F64(init.x)));
-                cnP70.Children.Add(FbxP70("d|Y", "Number", "", "A", FbxProp.F64(init.y)));
-                cnP70.Children.Add(FbxP70("d|Z", "Number", "", "A", FbxProp.F64(init.z)));
                 cn.Children.Add(cnP70);
                 animObjects.Add(cn);
                 animConns.Add(new FbxWriterNode("C", FbxProp.Str("OO"), FbxProp.I64(cnId), FbxProp.I64(layerId)));
-                animConns.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cnId), FbxProp.I64(boneId), FbxProp.Str(propName)));
+                animConns.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cnId), FbxProp.I64(target), FbxProp.Str(property)));
 
-                for (int axis = 0; axis < 3; axis++)
+                for (int axis = 0; axis < (shape == null ? 3 : 1); axis++)
                 {
+                    string label = shape == null ? axisLabels[axis] : "d|DeformPercent";
                     long cId = allocId();
                     float[] vals = new float[samples];
                     for (int k = 0; k < samples; k++)
-                    {
-                        Vector3 v = eval(k);
-                        vals[k] = axis == 0 ? v.x : (axis == 1 ? v.y : v.z);
-                    }
+                        vals[k] = shape == null ? vector[k][axis] : shape.At(k) * 100f;
+                    cnP70.Children.Add(FbxP70(label, "Number", "", "A", FbxProp.F64(vals[0])));
                     var curve = new FbxWriterNode("AnimationCurve", FbxProp.I64(cId), FbxProp.Str("\u0000\u0001AnimCurve"), FbxProp.Str(""));
                     curve.Children.Add(new FbxWriterNode("Default", FbxProp.F64(vals[0])));
                     curve.Children.Add(new FbxWriterNode("KeyVer", FbxProp.I32(4008)));
-                    curve.Children.Add(new FbxWriterNode("KeyTime", FbxProp.ArrI64(kTimes)));
+                    curve.Children.Add(times);
                     curve.Children.Add(new FbxWriterNode("KeyValueFloat", FbxProp.ArrF32(vals)));
                     curve.Children.Add(new FbxWriterNode("KeyAttrFlags", FbxProp.ArrI32(keyAttrFlags)));
                     curve.Children.Add(new FbxWriterNode("KeyAttrDataFloat", FbxProp.ArrF32(keyAttrData)));
                     curve.Children.Add(new FbxWriterNode("KeyAttrRefCount", FbxProp.ArrI32(keyAttrRefCount)));
                     animObjects.Add(curve);
-                    animConns.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cId), FbxProp.I64(cnId), FbxProp.Str(axisLabels[axis])));
+                    animConns.Add(new FbxWriterNode("C", FbxProp.Str("OP"), FbxProp.I64(cId), FbxProp.I64(cnId), FbxProp.Str(label)));
                 }
             }
 
@@ -2927,7 +2729,20 @@ namespace ProSek.Viewer
 
         private static string EscapeJson(string s)
         {
-            return (s ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"");
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            StringBuilder escaped = null;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c < ' ' || c == '"' || c == '\\')
+                {
+                    escaped ??= new StringBuilder(s.Length + 6).Append(s, 0, i);
+                    if (c < ' ') escaped.Append("\\u").Append(((int)c).ToString("x4"));
+                    else escaped.Append('\\').Append(c);
+                }
+                else escaped?.Append(c);
+            }
+            return escaped?.ToString() ?? s;
         }
 
         private static class FbxProp
@@ -3002,39 +2817,28 @@ namespace ProSek.Viewer
                 if (props != null) Props.AddRange(props);
             }
 
-            public byte[] Serialize(int baseOffset)
+            // Write nested records directly, backpatching their absolute end offsets. Large
+            // ensembles otherwise duplicate the entire animation at each nesting level.
+            public void Write(BinaryWriter writer)
             {
-                byte[] nameBytes = Encoding.UTF8.GetBytes(Name);
-                int propLen = 0;
-                foreach (byte[] p in Props) propLen += p.Length;
-                int headerLen = 13 + nameBytes.Length;
-                int cur = baseOffset + headerLen + propLen;
-                var childBlobs = new List<byte[]>();
-                foreach (FbxWriterNode ch in Children)
-                {
-                    byte[] cb = ch.Serialize(cur);
-                    childBlobs.Add(cb);
-                    cur += cb.Length;
-                }
-                bool needsSentinel = Children.Count > 0 || Props.Count == 0
-                    || Name == "AnimationStack" || Name == "AnimationLayer";
-                if (needsSentinel)
-                {
-                    childBlobs.Add(new byte[13]);
-                    cur += 13;
-                }
-                using (var ms = new MemoryStream())
-                using (var bw = new BinaryWriter(ms))
-                {
-                    bw.Write((uint)cur);
-                    bw.Write((uint)Props.Count);
-                    bw.Write((uint)propLen);
-                    bw.Write((byte)nameBytes.Length);
-                    bw.Write(nameBytes);
-                    foreach (byte[] p in Props) bw.Write(p);
-                    foreach (byte[] cb in childBlobs) bw.Write(cb);
-                    return ms.ToArray();
-                }
+                Stream stream = writer.BaseStream;
+                long start = stream.Position;
+                byte[] name = Encoding.UTF8.GetBytes(Name);
+                uint size = 0;
+                foreach (byte[] prop in Props) size = checked(size + (uint)prop.Length);
+                writer.Write(0u);
+                writer.Write(Props.Count);
+                writer.Write(size);
+                writer.Write(checked((byte)name.Length));
+                writer.Write(name);
+                foreach (byte[] prop in Props) writer.Write(prop);
+                foreach (FbxWriterNode child in Children) child.Write(writer);
+                if (Children.Count > 0 || Props.Count == 0 || Name == "AnimationStack" || Name == "AnimationLayer")
+                    writer.Write(new byte[13]);
+                long end = stream.Position;
+                stream.Position = start;
+                writer.Write(checked((uint)end));
+                stream.Position = end;
             }
         }
     }

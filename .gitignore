@@ -68,6 +68,11 @@ viewer/ProSekViewer/[Ll]ogs/
 viewer/ProSekViewer/[Uu]ser[Ss]ettings/
 viewer/ProSekViewer/[Mm]emoryCaptures/
 *.csproj
+# Hand-written offline reader and its regression harness, not Unity-generated projects.
+!/tools/model_import/AnimeStudio/AnimeStudio.csproj
+!/tests/AnimeStudioChecks/AnimeStudioChecks.csproj
+/tests/AnimeStudioChecks/bin/
+/tests/AnimeStudioChecks/obj/
 *.sln
 *.suo
 *.tmp

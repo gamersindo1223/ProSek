@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Vendored AnimeStudio (MIT, https://github.com/Escartem/AnimeStudio) reader core.
+       Compiled from source so the model importers do not depend on a prebuilt AnimeStudio.dll.
+       All third-party managed dependencies are referenced as plain assemblies from the
+       private dependency folder (no NuGet feeds, no PackageReference). -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>UmaViewer.AnimeStudio</AssemblyName>
+    <RootNamespace>AnimeStudio</RootNamespace>
+    <UseAppHost>false</UseAppHost>
+    <NuGetAudit>false</NuGetAudit>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>annotations</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <RestoreSources>$(MSBuildThisFileDirectory)../.local/empty</RestoreSources>
+    <LocalDepsDir Condition="'$(LocalDepsDir)' == ''">$(MSBuildThisFileDirectory)../.local/StarRail</LocalDepsDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Keep the upstream source for comparison, but never ship its online index updater. -->
+    <Compile Remove="AIVersionManager.cs" />
+    <Reference Include="$(LocalDepsDir)/K4os.Hash.xxHash.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(LocalDepsDir)/MessagePack.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(LocalDepsDir)/MessagePack.Annotations.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(LocalDepsDir)/Newtonsoft.Json.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(LocalDepsDir)/SkiaSharp.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(LocalDepsDir)/Texture2DDecoderWrapper.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(LocalDepsDir)/ZstdSharp.dll">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="$(LocalDepsDir)/BouncyCastle.Crypto.dll">
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="CNKeys.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(LocalDepsDir)/AnimeStudio.Ooz.dll" CopyToOutputDirectory="PreserveNewest" Link="AnimeStudio.Ooz.dll" />
+    <None Include="LICENSE.AnimeStudio" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -8,6 +8,7 @@ using System.Xml.Linq;
 using LibMMD.Model;
 using LibMMD.Reader;
 using LibMMD.Unity3D;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -44,6 +45,29 @@ namespace ProSek.Viewer
             if (!ok) throw new InvalidDataException(msg);
         }
 
+        // Unity 2022.3 omits a blend-shape entry if all three of its delta
+        // vectors are below its packing epsilon. These position-only meshes have
+        // no tangent stream. Keep the entry alive in that unused delta channel,
+        // leaving the position, normal, 100% frame and playback weights intact.
+        internal static void AddPositionFrame(Mesh mesh, string name, Vector3[] delta, ref Vector3[] retention)
+        {
+            bool needed = false;
+            for (int i = 0; i < delta.Length; ++i)
+            {
+                Vector3 v = delta[i];
+                if (v.Equals(Vector3.zero) || v.sqrMagnitude > 1.01e-10f) continue;
+                if (!needed)
+                {
+                    Require(!mesh.HasVertexAttribute(VertexAttribute.Tangent), "Position-only morph requires an unused tangent channel.");
+                    if (retention == null || retention.Length != delta.Length) retention = new Vector3[delta.Length];
+                    else Array.Clear(retention, 0, retention.Length);
+                    needed = true;
+                }
+                retention[i] = new Vector3(0, 0, 2e-5f);
+            }
+            mesh.AddBlendShapeFrame(name, 100f, delta, null, needed ? retention : null);
+        }
+
         // ── PMX / PMD Loader (via LibMMD) ──────────────────────────────────────────────
         public static GameObject LoadPmx(string path, Transform parent)
         {
@@ -53,12 +77,11 @@ namespace ProSek.Viewer
             string ext = Path.GetExtension(fullPath).ToLowerInvariant();
             Require(ext == ".pmx" || ext == ".pmd", "Expected a .pmx or .pmd file.");
 
-            byte[] bytes = File.ReadAllBytes(fullPath);
-            Require(bytes.Length > 0 && bytes.Length <= (128 << 20), "Invalid PMX/PMD file size.");
-
             RawMMDModel raw;
-            using (var reader = new BinaryReader(new MemoryStream(bytes, false)))
+            using (var reader = new BinaryReader(File.OpenRead(fullPath)))
             {
+                long length = reader.BaseStream.Length;
+                Require(length > 0 && length <= (128 << 20), "Invalid PMX/PMD file size.");
                 var cfg = new ModelConfig();
                 raw = ext == ".pmx" ? new PMXReader().Read(reader, cfg) : new PMDReader().Read(reader, cfg);
             }
@@ -76,8 +99,11 @@ namespace ProSek.Viewer
                 for (int i = 0; i < bones.Length; i++)
                 {
                     int depth = 0;
-                    for (int p = i; p >= 0; p = raw.Bones[p].ParentIndex)
-                        Require(++depth <= 128, "Deep or cyclic PMX skeleton.");
+                    for (int p = i; p != -1; p = raw.Bones[p].ParentIndex)
+                    {
+                        Require((uint)p < (uint)bones.Length, "Invalid PMX/PMD skeleton parent.");
+                        Require(++depth <= 128, "Deep or cyclic PMX/PMD skeleton.");
+                    }
                     var b = raw.Bones[i];
                     var t = bones[i] = new GameObject(string.IsNullOrWhiteSpace(b.Name) ? "Bone_" + i : b.Name).transform;
                     t.SetParent(root.transform, false);
@@ -89,19 +115,17 @@ namespace ProSek.Viewer
                     if (p >= 0 && p < bones.Length) bones[i].SetParent(bones[p], true);
                 }
 
-                // Map standard MMD Japanese bone names -> Unity HumanBodyBones aliases
-                var byExact = new Dictionary<string, Transform>(StringComparer.Ordinal);
-                foreach (var t in bones)
-                    if (!byExact.ContainsKey(t.name)) byExact[t.name] = t;
-                foreach (var kv in MMDModel.Unity_MMDBoneNameDictionary)
+                if (ext != ".pmx" || !PmxHumanoid.Restore(raw.DescriptionEn, bones, owner.Bones))
                 {
-                    if (byExact.TryGetValue(kv.Value, out var tr))
-                        owner.Bones[kv.Key] = tr;
+                    // Unannotated PMX and PMD keep the original Japanese name fallback.
+                    var byExact = new Dictionary<string, Transform>(StringComparer.Ordinal);
+                    foreach (var t in bones) byExact.TryAdd(t.name, t);
+                    foreach (var kv in MMDModel.Unity_MMDBoneNameDictionary)
+                        if (!string.IsNullOrWhiteSpace(kv.Value) && byExact.TryGetValue(kv.Value, out var tr))
+                            owner.Bones[kv.Key] = tr;
+                    if (!owner.Bones.ContainsKey("UpperChest") && byExact.TryGetValue("\u4e0a\u534a\u8eab\uff12", out var uc2))
+                        owner.Bones["UpperChest"] = uc2;
                 }
-                if (!owner.Bones.ContainsKey("UpperChest") && byExact.TryGetValue("\u4e0a\u534a\u8eab\uff12", out var uc2))
-                    owner.Bones["UpperChest"] = uc2;
-                if (!owner.Bones.ContainsKey("Hips") && byExact.TryGetValue("\u30bb\u30f3\u30bf\u30fc", out var center))
-                    owner.Bones["Hips"] = center;
 
                 var weights = new BoneWeight[vertices.Length];
                 int ClampIdx(int idx, float w) => (w > 0f && (uint)idx < (uint)bones.Length) ? idx : 0;
@@ -134,7 +158,7 @@ namespace ProSek.Viewer
                 mesh.normals = norms;
                 mesh.uv = uvs;
                 mesh.bindposes = bones.Select(b => b.worldToLocalMatrix).ToArray();
-                mesh.boneWeights = weights;
+                if (ext != ".pmx" || !PmxSkin.Restore(mesh, raw, weights)) mesh.boneWeights = weights;
                 mesh.subMeshCount = raw.Parts.Length;
                 for (int i = 0; i < raw.Parts.Length; i++)
                 {
@@ -146,6 +170,7 @@ namespace ProSek.Viewer
                 if (raw.Morphs != null)
                 {
                     var delta = new Vector3[vertices.Length];
+                    Vector3[] retention = null;
                     var usedNames = new HashSet<string>(StringComparer.Ordinal);
                     int shapeBudget = 32_000_000;
                     foreach (var shape in raw.Morphs)
@@ -161,7 +186,7 @@ namespace ProSek.Viewer
                             if ((uint)value.VertexIndex < (uint)delta.Length)
                                 delta[value.VertexIndex] = value.Offset;
                         }
-                        mesh.AddBlendShapeFrame(sname, 100f, delta, null, null);
+                        AddPositionFrame(mesh, sname, delta, ref retention);
                     }
                 }
 
@@ -219,6 +244,7 @@ namespace ProSek.Viewer
                 skin.SetParent(root.transform, false);
                 var smr = skin.gameObject.AddComponent<SkinnedMeshRenderer>();
                 smr.bones = bones;
+                smr.quality = SkinQuality.Auto;
                 smr.rootBone = root.transform;
                 smr.sharedMesh = mesh;
                 smr.sharedMaterials = mats;
@@ -228,7 +254,7 @@ namespace ProSek.Viewer
             }
             catch
             {
-                if (Application.isPlaying) Object.Destroy(root); else Object.DestroyImmediate(root);
+                ModelFormatImport.Release(root);
                 throw;
             }
         }
@@ -261,13 +287,17 @@ namespace ProSek.Viewer
 
             var views = doc.Element("bufferViews")?.Elements().ToArray() ?? Array.Empty<XElement>();
             var accessors = doc.Element("accessors")?.Elements().ToArray() ?? Array.Empty<XElement>();
+            var buffers = doc.Element("buffers")?.Elements().ToArray();
+            Require(buffers?.Length == 1 && buffers[0].Element("uri") == null, "Expected one embedded glTF buffer.");
+            var meshData = new GltfMeshData(accessors, views, bin, (int?)buffers[0].Element("byteLength") ?? 0);
             var images = doc.Element("images")?.Elements().ToArray() ?? Array.Empty<XElement>();
             var textures = doc.Element("textures")?.Elements().ToArray() ?? Array.Empty<XElement>();
+            var samplers = doc.Element("samplers")?.Elements().ToArray() ?? Array.Empty<XElement>();
             var materials = doc.Element("materials")?.Elements().ToArray() ?? Array.Empty<XElement>();
             var meshes = doc.Element("meshes")?.Elements().ToArray() ?? Array.Empty<XElement>();
             var nodes = doc.Element("nodes")?.Elements().ToArray() ?? Array.Empty<XElement>();
             var skins = doc.Element("skins")?.Elements().ToArray() ?? Array.Empty<XElement>();
-            Require(nodes.Length > 0 && meshes.Length > 0, "Empty VRM/GLB model.");
+            Require(nodes.Length > 0 && nodes.Length <= 8192 && meshes.Length > 0, "Empty or excessive VRM/GLB model.");
 
             bool isVrm0 = doc.Element("extensions")?.Element("VRM") != null;
             // glTF (+Z forward, right-handed) -> Unity: flip X on positions/normals. VRM 0.x faces -Z in glTF, so flip X & Z.
@@ -286,13 +316,20 @@ namespace ProSek.Viewer
                 return off;
             }
 
-            float[] ReadFloats(int accIdx, int comps, out int count)
+            int vertexBudget = 2000000, jointBudget = 262144, indexBudget = 9000000;
+            float[] ReadFloats(int accIdx, int comps, out int count, int expected = 0)
             {
+                Require((uint)accIdx < accessors.Length, "Missing glTF vertex data.");
                 var acc = accessors[accIdx];
                 count = (int)acc.Element("count");
+                Require(count > 0 && (expected == 0 ? count <= vertexBudget : count == expected) &&
+                    (int?)acc.Element("componentType") == 5126 && (string)acc.Element("type") == "VEC" + comps &&
+                    acc.Element("sparse") == null, "Invalid glTF vertex data.");
                 int accOff = (int?)acc.Element("byteOffset") ?? 0;
-                int vOff = ViewOffset((int)acc.Element("bufferView"), out _, out int stride);
+                int vOff = ViewOffset((int)acc.Element("bufferView"), out int length, out int stride);
                 int elemStride = stride > 0 ? stride : comps * 4;
+                Require(accOff >= 0 && elemStride >= comps * 4 && accOff + (count - 1L) * elemStride + comps * 4 <= length,
+                    "Invalid glTF vertex range.");
                 var result = new float[count * comps];
                 for (int i = 0; i < count; i++)
                 {
@@ -303,26 +340,25 @@ namespace ProSek.Viewer
                 return result;
             }
 
-            int[] ReadInts(int accIdx, int comps, out int count)
+            int[] ReadIndices(int accIdx, int vertices)
             {
+                Require((uint)accIdx < accessors.Length, "Missing glTF triangle data.");
                 var acc = accessors[accIdx];
-                count = (int)acc.Element("count");
+                int count = (int)acc.Element("count");
                 int compType = (int)acc.Element("componentType");
+                Require(count > 0 && count <= indexBudget && count % 3 == 0 && (string)acc.Element("type") == "SCALAR" &&
+                    (compType == 5121 || compType == 5123 || compType == 5125) && acc.Element("sparse") == null, "Invalid glTF indices.");
                 int accOff = (int?)acc.Element("byteOffset") ?? 0;
-                int vOff = ViewOffset((int)acc.Element("bufferView"), out _, out int stride);
+                int vOff = ViewOffset((int)acc.Element("bufferView"), out int length, out int stride);
                 int bpc = compType == 5121 ? 1 : compType == 5123 ? 2 : 4;
-                int elemStride = stride > 0 ? stride : comps * bpc;
-                var result = new int[count * comps];
+                int elemStride = stride > 0 ? stride : bpc;
+                Require(accOff >= 0 && elemStride >= bpc && accOff + (count - 1L) * elemStride + bpc <= length, "Invalid glTF index range.");
+                var result = new int[count];
                 for (int i = 0; i < count; i++)
                 {
                     int p = vOff + accOff + i * elemStride;
-                    for (int c = 0; c < comps; c++)
-                    {
-                        int q = p + c * bpc;
-                        result[i * comps + c] = compType == 5121 ? bin[q]
-                            : compType == 5123 ? BitConverter.ToUInt16(bin, q)
-                            : (int)BitConverter.ToUInt32(bin, q);
-                    }
+                    result[i] = bpc == 1 ? bin[p] : bpc == 2 ? BitConverter.ToUInt16(bin, p) : BitConverter.ToInt32(bin, p);
+                    Require((uint)result[i] < vertices, "Invalid glTF triangle index.");
                 }
                 return result;
             }
@@ -418,6 +454,73 @@ namespace ProSek.Viewer
                     }
                 }
 
+                // Emission maps are sRGB textures; their factor and optional strength
+                // are linear. A white default map also supports factor-only materials.
+                var emissionMaps = new Dictionary<(int source, int sampler), Texture2D>();
+                var colorSources = new HashSet<int>();
+                foreach (var material in materials)
+                {
+                    int t = (int?)material.Element("pbrMetallicRoughness")?.Element("baseColorTexture")?.Element("index") ?? -1;
+                    if ((uint)t < textures.Length && textures[t].Element("source") is XElement image) colorSources.Add((int)image);
+                }
+                long extraPixels = 0;
+                void SetEmission(XElement material, Material mat)
+                {
+                    var factor = material.Element("emissiveFactor");
+                    if (factor == null) return; // glTF defaults to zero even if a texture is present
+                    var rgb = factor.Elements().Take(4).Select(x => (float)x).ToArray();
+                    float strength = (float?)material.Element("extensions")?.Element("KHR_materials_emissive_strength")?.Element("emissiveStrength") ?? 1;
+                    Require(rgb.Length == 3 && rgb.All(c => c >= 0 && c <= 1) && strength >= 0 && float.IsFinite(strength),
+                        "Invalid glTF emissive factor or strength.");
+                    if (strength == 0 || rgb.All(c => c == 0)) return;
+                    mat.SetVector("_EmissionFactor", new Vector4(rgb[0] * strength, rgb[1] * strength, rgb[2] * strength, 0));
+                    if (mat.GetColor("_Color").maxColorComponent == 0) mat.SetFloat("_OutlineWidth", 0);
+                    var info = material.Element("emissiveTexture");
+                    if (info == null) return;
+                    int index = (int?)info.Element("index") ?? -1;
+                    Require((uint)index < textures.Length && ((int?)info.Element("texCoord") ?? 0) == 0 &&
+                        info.Element("extensions")?.Element("KHR_texture_transform") == null, "Expected an embedded glTF emission map on TEXCOORD_0.");
+                    var texture = textures[index];
+                    int source = (int?)texture.Element("source") ?? -1, s = (int?)texture.Element("sampler") ?? -1;
+                    Require((uint)source < loadedImages.Length && loadedImages[source], "Missing glTF emissive image.");
+                    if (!emissionMaps.TryGetValue((source, s), out var image))
+                    {
+                        image = loadedImages[source];
+                        if (texture.Element("sampler") != null)
+                        {
+                            Require((uint)s < samplers.Length, "Invalid glTF emission sampler.");
+                            var sampler = samplers[s];
+                            int min = (int?)sampler.Element("minFilter") ?? 9987;
+                            int mag = (int?)sampler.Element("magFilter") ?? 9729;
+                            Require((mag == 9728 || mag == 9729) && (min == 9728 || min == 9729 || (min >= 9984 && min <= 9987)),
+                                "Invalid glTF emission filter.");
+                            var filter = mag == 9728 ? FilterMode.Point : min == 9987 || min == 9986 ? FilterMode.Trilinear : FilterMode.Bilinear;
+                            var u = Wrap((int?)sampler.Element("wrapS") ?? 10497);
+                            var v = Wrap((int?)sampler.Element("wrapT") ?? 10497);
+                            // A source image can also be used as albedo or by a different sampler.
+                            if (image.filterMode != filter || image.wrapModeU != u || image.wrapModeV != v)
+                            {
+                                if (colorSources.Contains(source) || textures.Any(t => (int?)t.Element("source") == source && ((int?)t.Element("sampler") ?? -1) != s))
+                                {
+                                    extraPixels += (long)image.width * image.height;
+                                    Require(extraPixels <= 64000000, "Excessive glTF emission sampler copies.");
+                                    image = Object.Instantiate(image);
+                                    owner.Owned.Add(image);
+                                }
+                                image.filterMode = filter; image.wrapModeU = u; image.wrapModeV = v;
+                            }
+                        }
+                        emissionMaps.Add((source, s), image);
+                    }
+                    mat.SetTexture("_EmissionMap", image);
+                }
+
+                TextureWrapMode Wrap(int mode) => mode switch
+                {
+                    10497 => TextureWrapMode.Repeat, 33071 => TextureWrapMode.Clamp, 33648 => TextureWrapMode.Mirror,
+                    _ => throw new InvalidDataException("Invalid glTF wrap mode.")
+                };
+
                 // Build materials
                 var loadedMats = new Material[materials.Length];
                 for (int i = 0; i < materials.Length; i++)
@@ -466,10 +569,12 @@ namespace ProSek.Viewer
                         mat.SetFloat("_OutlineWidth", 0.001f);
                         mat.renderQueue = 2000;
                     }
+                    SetEmission(mEl, mat);
                     loadedMats[i] = mat;
                 }
 
-                // Build meshes on nodes
+                // Bound expanded data even for VRMs loaded directly through the cast picker.
+                long morphBudget = 12000000;
                 for (int ni = 0; ni < nodes.Length; ni++)
                 {
                     int? meshIdx = (int?)nodes[ni].Element("mesh");
@@ -482,10 +587,14 @@ namespace ProSek.Viewer
                     var targetNames = meshEl.Element("extras")?.Element("targetNames")?.Elements().Select(x => (string)x).ToArray();
                     Transform[] skinBones = null;
                     Matrix4x4[] bindPoses = null;
-                    if (skinIdx.HasValue && skinIdx.Value >= 0 && skinIdx.Value < skins.Length)
+                    if (skinIdx.HasValue)
                     {
+                        Require((uint)skinIdx.Value < skins.Length, "Invalid glTF skin index.");
                         var sk = skins[skinIdx.Value];
-                        var jIndices = sk.Element("joints")?.Elements().Select(x => (int)x).ToArray() ?? Array.Empty<int>();
+                        var jIndices = sk.Element("joints")?.Elements().Take(2049).Select(x => (int)x).ToArray() ?? Array.Empty<int>();
+                        jointBudget -= jIndices.Length;
+                        Require(jIndices.Length > 0 && jIndices.Length <= 2048 && jointBudget >= 0 && jIndices.All(j => (uint)j < nodes.Length),
+                            "Invalid or excessive glTF skin joints.");
                         skinBones = jIndices.Select(j => transforms[j]).ToArray();
                         bindPoses = skinBones.Select(b => b.worldToLocalMatrix * transforms[ni].localToWorldMatrix).ToArray();
                     }
@@ -493,7 +602,8 @@ namespace ProSek.Viewer
                     var allVerts = new List<Vector3>();
                     var allNorms = new List<Vector3>();
                     var allUvs = new List<Vector2>();
-                    var allWeights = new List<BoneWeight>();
+                    var bonesPerVertex = new List<byte>();
+                    var allWeights = new List<BoneWeight1>();
                     var subTris = new List<int[]>();
                     var subMats = new List<Material>();
                     var primVertexOffsets = new List<(int offset, int count, XElement targets)>();
@@ -505,14 +615,12 @@ namespace ProSek.Viewer
                         int? posAcc = (int?)attrs?.Element("POSITION");
                         if (!posAcc.HasValue) continue;
                         var posF = ReadFloats(posAcc.Value, 3, out int vc);
+                        vertexBudget -= vc;
                         int? normAcc = (int?)attrs.Element("NORMAL");
-                        var normF = normAcc.HasValue ? ReadFloats(normAcc.Value, 3, out _) : null;
+                        var normF = normAcc.HasValue ? ReadFloats(normAcc.Value, 3, out _, vc) : null;
                         int? uvAcc = (int?)attrs.Element("TEXCOORD_0");
-                        var uvF = uvAcc.HasValue ? ReadFloats(uvAcc.Value, 2, out _) : null;
-                        int? jntAcc = (int?)attrs.Element("JOINTS_0");
-                        int? wgtAcc = (int?)attrs.Element("WEIGHTS_0");
-                        var jntI = jntAcc.HasValue ? ReadInts(jntAcc.Value, 4, out _) : null;
-                        var wgtF = wgtAcc.HasValue ? ReadFloats(wgtAcc.Value, 4, out _) : null;
+                        var uvF = uvAcc.HasValue ? ReadFloats(uvAcc.Value, 2, out _, vc) : null;
+                        meshData.ReadSkin(attrs, vc, skinBones?.Length ?? 0, bonesPerVertex, allWeights);
 
                         int vBase = allVerts.Count;
                         for (int i = 0; i < vc; i++)
@@ -520,29 +628,14 @@ namespace ProSek.Viewer
                             allVerts.Add(ConvPos(posF[i * 3], posF[i * 3 + 1], posF[i * 3 + 2]));
                             allNorms.Add(normF != null ? ConvPos(normF[i * 3], normF[i * 3 + 1], normF[i * 3 + 2]).normalized : Vector3.up);
                             allUvs.Add(uvF != null ? new Vector2(uvF[i * 2], 1f - uvF[i * 2 + 1]) : Vector2.zero);
-                            if (skinBones != null)
-                            {
-                                var bw = new BoneWeight();
-                                if (jntI != null && wgtF != null)
-                                {
-                                    bw.boneIndex0 = jntI[i * 4]; bw.weight0 = wgtF[i * 4];
-                                    bw.boneIndex1 = jntI[i * 4 + 1]; bw.weight1 = wgtF[i * 4 + 1];
-                                    bw.boneIndex2 = jntI[i * 4 + 2]; bw.weight2 = wgtF[i * 4 + 2];
-                                    bw.boneIndex3 = jntI[i * 4 + 3]; bw.weight3 = wgtF[i * 4 + 3];
-                                    float s = bw.weight0 + bw.weight1 + bw.weight2 + bw.weight3;
-                                    if (s > 1e-5f) { bw.weight0 /= s; bw.weight1 /= s; bw.weight2 /= s; bw.weight3 /= s; }
-                                    else { bw.boneIndex0 = 0; bw.weight0 = 1f; }
-                                }
-                                else { bw.boneIndex0 = 0; bw.weight0 = 1f; }
-                                allWeights.Add(bw);
-                            }
                         }
 
                         int? idxAcc = (int?)prim.Element("indices");
                         int[] tris;
                         if (idxAcc.HasValue)
                         {
-                            var rawIdx = ReadInts(idxAcc.Value, 1, out int ic);
+                            var rawIdx = ReadIndices(idxAcc.Value, vc);
+                            int ic = rawIdx.Length;
                             tris = new int[ic];
                             for (int i = 0; i + 2 < ic; i += 3)
                             {
@@ -553,6 +646,7 @@ namespace ProSek.Viewer
                         }
                         else
                         {
+                            Require(vc % 3 == 0 && vc <= indexBudget, "Invalid glTF triangle count.");
                             tris = new int[vc];
                             for (int i = 0; i + 2 < vc; i += 3)
                             {
@@ -561,9 +655,16 @@ namespace ProSek.Viewer
                                 tris[i + 2] = vBase + i + 1;
                             }
                         }
+                        indexBudget -= tris.Length;
                         subTris.Add(tris);
                         int? mIdx = (int?)prim.Element("material");
-                        subMats.Add(mIdx.HasValue && mIdx.Value >= 0 && mIdx.Value < loadedMats.Length ? loadedMats[mIdx.Value] : new Material(shader));
+                        if (mIdx.HasValue && (uint)mIdx.Value < loadedMats.Length) subMats.Add(loadedMats[mIdx.Value]);
+                        else
+                        {
+                            var fallback = new Material(shader);
+                            owner.Owned.Add(fallback);
+                            subMats.Add(fallback);
+                        }
 
                         var tgts = prim.Element("targets");
                         if (tgts != null)
@@ -584,14 +685,19 @@ namespace ProSek.Viewer
                     for (int s = 0; s < subTris.Count; s++) uMesh.SetTriangles(subTris[s], s, false);
                     if (skinBones != null)
                     {
-                        uMesh.boneWeights = allWeights.ToArray();
+                        using var counts = new NativeArray<byte>(bonesPerVertex.ToArray(), Allocator.Temp);
+                        using var weights = new NativeArray<BoneWeight1>(allWeights.ToArray(), Allocator.Temp);
                         uMesh.bindposes = bindPoses;
+                        uMesh.SetBoneWeights(counts, weights);
                     }
                     uMesh.RecalculateBounds();
 
                     if (maxTargets > 0)
                     {
+                        morphBudget -= (long)maxTargets * allVerts.Count;
+                        Require(maxTargets <= 512 && morphBudget >= 0, "Excessive glTF morph data.");
                         var delta = new Vector3[allVerts.Count];
+                        Vector3[] retention = null;
                         var used = new HashSet<string>(StringComparer.Ordinal);
                         for (int ti = 0; ti < maxTargets; ti++)
                         {
@@ -601,25 +707,23 @@ namespace ProSek.Viewer
                             {
                                 if (tgts == null) continue;
                                 var tEl = tgts.Elements().ElementAtOrDefault(ti);
-                                int? pAcc = (int?)tEl?.Element("POSITION");
-                                if (!pAcc.HasValue) continue;
-                                var df = ReadFloats(pAcc.Value, 3, out int dc);
-                                int n = Math.Min(vc, dc);
-                                for (int i = 0; i < n; i++)
-                                    delta[vBase + i] = ConvPos(df[i * 3], df[i * 3 + 1], df[i * 3 + 2]);
+                                var position = tEl?.Element("POSITION");
+                                if (position == null) continue;
+                                meshData.ReadMorph(position, vc, (i, x, y, z) => delta[vBase + i] = ConvPos(x, y, z));
                                 any = true;
                             }
                             if (!any) continue;
                             string bname = (targetNames != null && ti < targetNames.Length && !string.IsNullOrWhiteSpace(targetNames[ti]))
                                 ? targetNames[ti] : "Blend_" + ti;
                             while (!used.Add(bname)) bname += "_";
-                            uMesh.AddBlendShapeFrame(bname, 100f, delta, null, null);
+                            AddPositionFrame(uMesh, bname, delta, ref retention);
                         }
                     }
 
                     if (skinBones != null)
                     {
                         var smr = transforms[ni].gameObject.AddComponent<SkinnedMeshRenderer>();
+                        smr.quality = SkinQuality.Auto;
                         smr.bones = skinBones;
                         smr.rootBone = skinBones.Length > 0 ? skinBones[0] : root.transform;
                         smr.sharedMesh = uMesh;
@@ -639,7 +743,7 @@ namespace ProSek.Viewer
             }
             catch
             {
-                if (Application.isPlaying) Object.Destroy(root); else Object.DestroyImmediate(root);
+                ModelFormatImport.Release(root);
                 throw;
             }
         }

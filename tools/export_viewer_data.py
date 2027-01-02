@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
 
 from src.core.config import GameConfig, load_game_config  # noqa: E402
 from src.game.pjsekai import ManifestParser, resolve_store_file  # noqa: E402
+from tools.export_wardrobe import export_wardrobe  # noqa: E402
 
 
 def load_table(master_dir: Path, name: str) -> list:
@@ -45,10 +46,10 @@ def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int, lis
     cached_names: list[str] = []
     for name, el in sorted(info.bundles.items()):
         prefix = name.split("/", 1)[0] if "/" in name else "root"
-        if name.startswith("live_pv/model/") or "/model/" in name or name.startswith(("area/", "area_sd/")):
-            asset_type = "model"
-        elif name.startswith("live2d/model/"):
+        if name.startswith("live2d/model/"):
             asset_type = "live2d"
+        elif name.startswith("live_pv/model/") or "/model/" in name or name.startswith(("area/", "area_sd/")):
+            asset_type = "model"
         elif name.startswith(("music/long/", "music/short/", "sound/")):
             asset_type = "audio"
         elif "/timeline/" in name or "/motion/" in name:
@@ -86,19 +87,57 @@ def export_manifest_index(cfg: GameConfig, out_dir: Path) -> tuple[int, int, lis
     return len(entries), cached_count, cached_names
 
 
+def validate_setup(doc: dict, expected: int) -> None:
+    """Reject mismatches before projecting a stage or including a local setup in the catalog."""
+    def valid_id(value, minimum=1):
+        return type(value) is int and minimum <= value <= 99_999_999
+
+    if not isinstance(doc, dict) or not valid_id(doc.get("id")) or doc["id"] != expected:
+        raise ValueError("wrong setup id")
+    if doc.get("version", 1) not in (1, 2):
+        raise ValueError("unsupported setup version")
+    for key in ("skipBaseStageLoad", "inheritStage"):
+        if type(doc.get(key, False)) is not bool:
+            raise ValueError("invalid stage flag")
+    if not valid_id(doc.get("stageId"), 0 if doc.get("skipBaseStageLoad") or doc.get("inheritStage") else 1):
+        raise ValueError("invalid stage")
+    for key in ("stageDecorationIds", "additionalStageDecorationIds"):
+        ids = doc.get(key, [])
+        if not isinstance(ids, list) or len(ids) > 128 or not all(valid_id(i, 0) for i in ids):
+            raise ValueError("invalid decoration list")
+    group = doc.get("cutinInfo", {})
+    if not isinstance(group, dict):
+        raise ValueError("invalid cut-in group")
+    parent, children = group.get("ParentId", 0), group.get("ChildIds", [])
+    if (not valid_id(parent, 0) or not isinstance(children, list) or len(children) > 128
+            or not all(valid_id(child) and child != expected for child in children)
+            or len(set(children)) != len(children) or (parent == expected and not children)):
+        raise ValueError("invalid cut-in links")
+    actors = doc.get("characters")
+    if not isinstance(actors, list) or not 0 < len(actors) <= 128 or not all(
+        isinstance(a, dict) and valid_id(a.get("id")) for a in actors
+    ) or all(a.get("isInsertCharacter") for a in actors):
+        raise ValueError("invalid principal cast")
+    json.dumps(doc, allow_nan=False)
+
+
 def _load_mv_data_docs(cfg: GameConfig) -> dict[int, dict]:
     """Read exported `catalog/mv_data/*.json` files to resolve authoritative MV metadata per musicId."""
     docs: dict[int, dict] = {}
     mv_dir = cfg.resolve_path(cfg.raw["paths"]["mv_data_dir"])
     if not mv_dir.is_dir():
         return docs
-    for p in mv_dir.glob("*.json"):
-        if not p.stem.isdigit():
+    for p in sorted(mv_dir.glob("*.json")):
+        if not p.stem.isdecimal() or len(p.stem) > 8 or p.stem != f"{int(p.stem):04d}":
             continue
         try:
-            docs[int(p.stem)] = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
-            continue
+            if p.stat().st_size > 256 * 1024:
+                raise ValueError("oversize setup")
+            doc = json.loads(p.read_text(encoding="utf-8-sig"))
+            validate_setup(doc, int(p.stem))
+            docs[int(p.stem)] = doc
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            print(f"Skipping {p.name}: {exc}", file=sys.stderr)
     return docs
 
 
@@ -142,6 +181,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", default=str(default_out))
+    ap.add_argument("--no-mirror", action="store_true", help="Do not update the desktop store")
     args = ap.parse_args(argv)
 
     out_path = Path(args.out)
@@ -176,11 +216,9 @@ def main(argv: list[str] | None = None) -> int:
         cats = music_cats.get(mid, set())
         mv_doc = mv_docs.get(mid) or {}
         mv_stage_id = int(mv_doc.get("stageId") or 0)
-        stage_id = mv_stage_id or int(music.get("liveStageId") or 1)
+        stage_id = mv_stage_id or max(1, int(music.get("liveStageId") or 1))
         skip_base_stage = bool(mv_doc.get("skipBaseStageLoad", False))
-        stage_decos = list(mv_doc.get("stageDecorationIds") or []) + [
-            d for d in (mv_doc.get("additionalStageDecorationIds") or []) if d not in (mv_doc.get("stageDecorationIds") or [])
-        ]
+        stage_decos = list(mv_doc.get("stageDecorationIds") or []) + list(mv_doc.get("additionalStageDecorationIds") or [])
         artist_name = (
             str(artist_obj.get("name") or "").strip()
             or str(music.get("composer") or "").strip()
@@ -229,13 +267,13 @@ def main(argv: list[str] | None = None) -> int:
                 "jacketBundle": jacket_bundle,
                 "jacketCached": jacket_bundle in cached_set if jacket_bundle else False,
                 "cameraBundle": camera_bundle,
-                "cameraCached": camera_bundle in cached_set,
+                "cameraCached": camera_bundle in cached_set or is_cached_in_store(camera_bundle, cfg),
                 "characterBundle": character_bundle,
-                "characterCached": character_bundle in cached_set,
+                "characterCached": character_bundle in cached_set or is_cached_in_store(character_bundle, cfg),
                 "mvDataBundle": mv_data_bundle,
-                "mvDataCached": mv_data_bundle in cached_set,
+                "mvDataCached": mv_data_bundle in cached_set or is_cached_in_store(mv_data_bundle, cfg),
                 "stageBundle": stage_bundle,
-                "stageCached": stage_bundle in cached_set or skip_base_stage,
+                "stageCached": skip_base_stage or stage_bundle in cached_set or is_cached_in_store(stage_bundle, cfg),
                 "stageId": stage_id,
                 "skipBaseStage": skip_base_stage,
                 "stageDecorationIds": stage_decos,
@@ -364,6 +402,10 @@ def main(argv: list[str] | None = None) -> int:
             "live2d": len(out_live2d),
         },
         "songs": out_songs,
+        "setupRecords": [
+            {"id": mid, "json": json.dumps(doc, ensure_ascii=False, separators=(",", ":"))}
+            for mid, doc in sorted(mv_docs.items())
+        ],
         "characters": out_chars,
         "characterUnits": character_units,
         "stages": out_stages,
@@ -375,15 +417,18 @@ def main(argv: list[str] | None = None) -> int:
 
     out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    if cfg.desktop_store_root.is_dir():
+    wardrobe = export_wardrobe(master_dir, out_path.parent) if out_path.name == "songs.json" else None
+    if not args.no_mirror and cfg.desktop_store_root.is_dir() and out_path.parent.resolve() != (cfg.desktop_store_root / "prosek").resolve():
         mirror_dir = cfg.desktop_store_root / "prosek"
         mirror_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(out_path, mirror_dir / out_path.name)
         idx_file = out_path.parent / "manifest_index.json"
         if idx_file.is_file():
             shutil.copy2(idx_file, mirror_dir / idx_file.name)
+        if wardrobe is not None:
+            shutil.copy2(wardrobe, mirror_dir / wardrobe.name)
 
-    mv3d_c = sum(1 for s in out_songs if s["cameraCached"])
+    mv3d_c = sum(1 for s in out_songs if s["hasMv"] and s["cameraCached"] and s["characterCached"] and s["stageCached"])
     mv2d_c = sum(1 for s in out_songs if s["sekaiMvCached"])
     orig_c = sum(1 for s in out_songs if s["originalMvCached"])
     aud_c = sum(1 for s in out_songs if s["audioCached"])

@@ -75,8 +75,33 @@ namespace ProSek.Core
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         public static extern uint csmGetSizeofModel(IntPtr moc);
 
-        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-        public static extern IntPtr csmInitializeModelInPlace(IntPtr moc, IntPtr address, uint size);
+        [DllImport(Library, EntryPoint = "csmInitializeModelInPlace", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr InitializeModel(IntPtr moc, IntPtr address, uint size);
+
+        // Live2DModel owns the allocation and doesn't expose its handle. Borrow the
+        // result of this synchronous construction only; don't keep a global registry
+        // of native pointers or depend on the model's private memory layout.
+        [ThreadStatic] private static Action<IntPtr> _onInitialize;
+
+        internal static T CreateWithHandle<T>(Func<T> create, out IntPtr handle)
+        {
+            IntPtr result = IntPtr.Zero;
+            var previous = _onInitialize;
+            _onInitialize = p => result = p;
+            try { return create(); }
+            finally
+            {
+                _onInitialize = previous;
+                handle = result;
+            }
+        }
+
+        public static IntPtr csmInitializeModelInPlace(IntPtr moc, IntPtr address, uint size)
+        {
+            IntPtr model = InitializeModel(moc, address, size);
+            _onInitialize?.Invoke(model);
+            return model;
+        }
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         public static extern void csmUpdateModel(IntPtr model);

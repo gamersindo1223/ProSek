@@ -161,7 +161,8 @@ namespace ProSek.Viewer
             }
 
             SongInfo song = master != null ? master.Song(musicId) : FindSong(musicId);
-            int stageHint = song != null && song.stageId > 0 ? song.stageId : 1;
+            _loader.RefreshSetup(song);
+            int stageHint = song?.DefaultStageChoice ?? 1;
             GameObject stage = _player.LoadSongStage(musicId, stageHint);
             int accCount = _player.LoadStageAccessories(musicId);
             _player.PlayStageClips(musicId);
@@ -369,7 +370,7 @@ namespace ProSek.Viewer
 
                 string audioFile = ResolveSongAudioFile(song);
                 var recorder = gameObject.AddComponent<PjskRecorder>();
-                recorder.StartRecording(
+                if (!recorder.StartRecording(
                     $"mv_{musicId:0000}",
                     audioFile,
                     recStart,
@@ -377,10 +378,15 @@ namespace ProSek.Viewer
                     720,
                     recFps,
                     recOut,
-                    lockFramerate: false);
+                    lockFramerate: false))
+                {
+                    Debug.LogError("[ProSek] Cannot start recording: " + recorder.LastError);
+                    Application.Quit(1);
+                    yield break;
+                }
 
                 int totalFrames = Mathf.Max(2, Mathf.RoundToInt(recDur * recFps));
-                for (int f = 0; f < totalFrames; f++)
+                for (int f = 0; f < totalFrames && !recorder.ShouldStop; f++)
                 {
                     float simT = recStart + (f / (float)recFps);
                     _player.SampleCamera(simT);

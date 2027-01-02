@@ -29,6 +29,31 @@ namespace ProSek.Viewer
         public string version;
         public int count;
         public ManifestBundleEntry[] bundles;
+
+        // The browser registers its own graph, so it must include the same additions as the loader.
+        internal void IncludeLocalMvs(PjskStore store)
+        {
+            if (bundles == null) return;
+            var rows = LocalMvIndex.Read(store, version, Names());
+            if (rows.Length == 0) return;
+            int offset = bundles.Length;
+            Array.Resize(ref bundles, offset + rows.Length);
+            foreach (var row in rows)
+            {
+                bundles[offset++] = new ManifestBundleEntry
+                {
+                    name = row.name, size = row.size, deps = row.deps, cached = true,
+                    category = "OnDemand", group = row.name.Substring(0, row.name.IndexOf('/')),
+                    type = row.name.Contains("/timeline/") ? "animation" : row.name.Contains("/model/") ? "model" : "bundle"
+                };
+            }
+            count = bundles.Length;
+        }
+
+        IEnumerable<string> Names()
+        {
+            foreach (var entry in bundles) if (entry != null) yield return entry.name;
+        }
     }
 
     /// <summary>
@@ -153,6 +178,7 @@ namespace ProSek.Viewer
                 yield break;
             }
 
+            task.Result.IncludeLocalMvs(_store);
             _all = task.Result.bundles;
             var catSet = new HashSet<string>(StringComparer.Ordinal);
             var names = new List<string>(_all.Length);

@@ -20,7 +20,7 @@ namespace ProSek.Viewer
     ///   <item>Spawned particle &amp; animated mesh effects from <c>live_pv/timeline/{id}/effect</c>.</item>
     /// </list>
     /// </summary>
-    public class LivePvPlayer : MonoBehaviour
+    public partial class LivePvPlayer : MonoBehaviour
     {
         public const float DefaultMvStartTime = 6.0f;
         private const float CameraDecorationDistance = 0.15f;
@@ -36,16 +36,38 @@ namespace ProSek.Viewer
             public double TimeScale;
             public GameObject Instance;
             public GameObject AnimTarget;
-        }
+            public ParticleSystem[] Particles;
+            public float ParticleTime = -1;
 
-        private sealed class TimedAnimClip
-        {
-            public double Start;
-            public double End;
-            public double ClipIn;
-            public double TimeScale;
-            public AnimationClip Clip;
-            public AnimationClipPlayable Playable;
+            public void BindParticles()
+            {
+                var roots = new List<ParticleSystem>();
+                foreach (var ps in Instance.GetComponentsInChildren<ParticleSystem>(true))
+                {
+                    // Don't start descendants twice or accidentally enlist an actor's particle system.
+                    bool root = true;
+                    for (var t = ps.transform.parent; t && t != Instance.transform.parent; t = t.parent)
+                        if (t.GetComponent<ParticleSystem>()) { root = false; break; }
+                    if (root) roots.Add(ps);
+                    ps.Stop(false, ParticleSystemStopBehavior.StopEmittingAndClear);
+                    if (ps.useAutoRandomSeed) ps.randomSeed = (uint)(roots.Count + 1) * 977u;
+                    var settings = ps.main;
+                    settings.playOnAwake = false;
+                    settings.stopAction = ParticleSystemStopAction.None;
+                }
+                Particles = roots.ToArray();
+                ParticleTime = -1;
+            }
+
+            public void SampleParticles(float time)
+            {
+                if (Particles == null || Particles.Length == 0 || time == ParticleTime) return;
+                float delta = time - ParticleTime;
+                bool restart = ParticleTime < 0 || delta < 0 || delta > .25f;
+                foreach (var ps in Particles)
+                    if (ps) ps.Simulate(restart ? time : delta, true, restart, false);
+                ParticleTime = time;
+            }
         }
 
         private sealed class StageTargetBinding
@@ -106,7 +128,6 @@ namespace ProSek.Viewer
         private PlayableGraph _graph;
         private AnimationLayerMixerPlayable _cameraMixer;
         private AnimationClipPlayable _cameraPlayable;
-        private AnimationClipPlayable _cameraAdjustPlayable;
         private AnimationClip _cameraClip;
         private AnimationClip _cameraAdjustClip;
         private Sekai.Core.CameraAdjustment _cameraAdjustment;
@@ -156,7 +177,7 @@ namespace ProSek.Viewer
         public bool Loop { get; set; } = true;
         public bool RemapShaders { get; set; } = true;
 
-        public float CameraDuration => _cameraClip != null ? _cameraClip.length : 0f;
+        public float CameraDuration => _performanceEnd > 0f ? _performanceEnd : _cameraClip ? _cameraClip.length : 0f;
         public double CameraTime { get; private set; }
         public Camera ActiveCamera => _camera;
 
@@ -183,6 +204,7 @@ namespace ProSek.Viewer
             if (sink != null && !_sinks.Contains(sink))
             {
                 _sinks.Add(sink);
+                if (sink is IPvRateSink rate) rate.PlaybackRate = PlaybackRate;
             }
         }
 
@@ -198,28 +220,7 @@ namespace ProSek.Viewer
 
         // ---------------------------------------------------------------- stage
 
-        private Sekai.Core.MusicVideoData LoadMvData(int musicId)
-        {
-            if (musicId <= 0 || _loader == null)
-            {
-                return null;
-            }
-            string bundleName = PjskPaths.MvData(musicId);
-            if (!_loader.Store.Exists(bundleName))
-            {
-                return null;
-            }
-            try
-            {
-                AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                return bundle.LoadAllAssets<Sekai.Core.MusicVideoData>().FirstOrDefault();
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning($"[ProSek] mv_data '{bundleName}' load warning: {e.Message}");
-                return null;
-            }
-        }
+        private Sekai.Core.MusicVideoData LoadMvData(int musicId) => _loader?.LoadMvData(musicId);
 
         /// <summary>
         /// Load the authoritative stage for <paramref name="musicId"/> (honoring
@@ -231,14 +232,14 @@ namespace ProSek.Viewer
             Sekai.Core.MusicVideoData mvData = LoadMvData(musicId);
             if (!forceOverride && mvData != null)
             {
-                if (mvData.stageInfo.skipBaseStageLoad)
+                if (mvData.stageInfo.skipBaseStageLoad || (mvData.stageInfo.inheritStage && stageIdHint == 0))
                 {
                     UnloadStage();
                     _stageRoot = new GameObject($"Stage_SkipBase_{musicId:0000}");
                     LastError = null;
                     return _stageRoot;
                 }
-                if (mvData.stageInfo.id > 0 && _loader.Store.Exists(PjskPaths.Stage(mvData.stageInfo.id)))
+                if (!mvData.stageInfo.inheritStage && mvData.stageInfo.id > 0)
                 {
                     return LoadStage(mvData.stageInfo.id);
                 }
@@ -249,7 +250,7 @@ namespace ProSek.Viewer
 
         public GameObject LoadStage(int stageId)
         {
-            UnloadStage();
+            GameObject candidate = null;
             string bundleName = PjskPaths.Stage(stageId);
             try
             {
@@ -260,13 +261,14 @@ namespace ProSek.Viewer
                     throw new InvalidOperationException($"no prefab in '{bundleName}'");
                 }
 
-                _stageRoot = Instantiate(prefab);
-                _stageRoot.name = "Stage_" + stageId;
-                if (RemapShaders)
-                {
-                    PjskMaterialRemap.Apply(_stageRoot);
-                }
-                PrepareStage(_stageRoot);
+                // A missing or unusable candidate must not destroy the current performance.
+                candidate = Instantiate(prefab);
+                candidate.name = "Stage_" + stageId;
+                if (RemapShaders) PjskMaterialRemap.Apply(candidate);
+                PrepareStage(candidate);
+                UnloadStage();
+                _stageRoot = candidate;
+                candidate = null;
                 if (_planarReflection != null)
                 {
                     _planarReflection.BindStage(_stageRoot);
@@ -277,8 +279,9 @@ namespace ProSek.Viewer
             }
             catch (Exception e)
             {
+                if (candidate) Destroy(candidate);
                 LastError = e.Message;
-                Debug.LogError($"[ProSek] stage load failed: {e}");
+                Debug.LogWarning($"[ProSek] stage load failed: {e}");
                 return null;
             }
         }
@@ -377,7 +380,15 @@ namespace ProSek.Viewer
                 ApplyStageOverrideTextures(overrideTexBundle);
             }
 
-            // 2. Stage decorations (StageDecoration0..N) at world origin so stage timeline paths bind 1:1
+            if (mvData && mvData.stageInfo.overrideAdditionalStageTexture && mvData.stageInfo.additionalOverrideTextureMusicVideoIds != null)
+                foreach (int other in mvData.stageInfo.additionalOverrideTextureMusicVideoIds.Distinct())
+                {
+                    if (other <= 0 || other == musicId) continue;
+                    string path = PjskPaths.StageOverrideTexture(other);
+                    if (_loader.Store.Exists(path)) ApplyStageOverrideTextures(path);
+                }
+
+            // Do not collapse repeated slots or holes: authored timeline targets use the slot, not the bundle ID.
             var decoIds = new List<int>();
             if (mvData != null)
             {
@@ -386,7 +397,7 @@ namespace ProSek.Viewer
                     for (int i = 0; i < mvData.stageInfo.stageDecorationInfos.Length; i++)
                     {
                         int id = mvData.stageInfo.stageDecorationInfos[i].id;
-                        if (id > 0 && !decoIds.Contains(id)) decoIds.Add(id);
+                        decoIds.Add(id);
                     }
                 }
                 if (mvData.stageInfo.additionalStageDecorationInfos != null)
@@ -394,17 +405,18 @@ namespace ProSek.Viewer
                     for (int i = 0; i < mvData.stageInfo.additionalStageDecorationInfos.Length; i++)
                     {
                         int id = mvData.stageInfo.additionalStageDecorationInfos[i].id;
-                        if (id > 0 && !decoIds.Contains(id)) decoIds.Add(id);
+                        decoIds.Add(id);
                     }
                 }
             }
-            if (decoIds.Count == 0)
+            if (mvData == null && decoIds.Count == 0)
             {
                 decoIds.Add(musicId);
             }
 
             for (int i = 0; i < decoIds.Count; i++)
             {
+                if (decoIds[i] <= 0) continue;
                 string bundleName = PjskPaths.StageDecoration(decoIds[i]);
                 if (!_loader.Store.Exists(bundleName))
                 {
@@ -417,7 +429,7 @@ namespace ProSek.Viewer
                     if (prefab == null) continue;
 
                     GameObject inst = Instantiate(prefab);
-                    inst.name = $"StageDecoration{_stageDecorations.Count}";
+                    inst.name = $"StageDecoration{i}";
                     inst.transform.position = Vector3.zero;
                     inst.transform.rotation = Quaternion.identity;
                     inst.transform.localScale = Vector3.one;
@@ -607,22 +619,24 @@ namespace ProSek.Viewer
                 return;
             }
             AttachCameraDecorationToCamera();
-            RenderTexture prevCamRt = _camera.targetTexture;
-            _camera.targetTexture = target;
-            _camera.Render();
-            _camera.targetTexture = prevCamRt;
-
-            if (_propCamera != null && _propCamera.enabled)
+            var previous = RenderTexture.active;
+            void Render(Camera source)
             {
-                RenderTexture prevPropRt = _propCamera.targetTexture;
-                _propCamera.targetTexture = target;
-                _propCamera.Render();
-                _propCamera.targetTexture = prevPropRt;
+                var old = source.targetTexture;
+                try { source.targetTexture = target; source.Render(); }
+                finally { source.targetTexture = old; }
             }
+            try
+            {
+                Render(_camera);
+                if (_propCamera && _propCamera.enabled) Render(_propCamera);
+            }
+            finally { RenderTexture.active = previous; }
         }
 
         public void UnloadStage()
         {
+            ClearPerformance();
             if (_cameraDecoration != null)
             {
                 _cameraDecoration.transform.SetParent(null, false);
@@ -651,14 +665,7 @@ namespace ProSek.Viewer
             }
             _stageAccessories.Clear();
 
-            for (int i = 0; i < _effectClips.Count; i++)
-            {
-                if (_effectClips[i].Instance != null)
-                {
-                    Destroy(_effectClips[i].Instance);
-                }
-            }
-            _effectClips.Clear();
+            ReleaseEffectInstances();
             if (_effectsRoot != null)
             {
                 Destroy(_effectsRoot);
@@ -676,6 +683,7 @@ namespace ProSek.Viewer
                 _lightGraph.Destroy();
             }
             _lightPlayables.Clear();
+            _lightChannels.Clear();
             foreach (GameObject rig in _lightRigs)
             {
                 if (rig != null)
@@ -808,14 +816,10 @@ namespace ProSek.Viewer
             {
                 string rest = trackName.Substring("StageDecoration".Length).Trim();
                 int idx = 0;
-                if (rest.Length > 0 && !int.TryParse(rest, out idx))
-                {
-                    idx = 0;
-                }
-                if (idx >= 0 && idx < _stageDecorations.Count)
-                {
-                    return _stageDecorations[idx];
-                }
+                if (rest.StartsWith("[") && rest.EndsWith("]")) rest = rest.Substring(1, rest.Length - 2);
+                if (rest.Length > 0 && (!int.TryParse(rest, out idx) || idx < 0)) return null;
+                string name = "StageDecoration" + idx;
+                return _stageDecorations.Find(go => go && go.name == name);
             }
             return null;
         }
@@ -837,30 +841,7 @@ namespace ProSek.Viewer
                     continue;
                 }
 
-                var clipList = new List<TimedAnimClip>();
-                foreach (TimelineClip tc in at.GetClips())
-                {
-                    if (tc.animationClip == null) continue;
-                    clipList.Add(new TimedAnimClip
-                    {
-                        Start = tc.start,
-                        End = tc.end,
-                        ClipIn = tc.clipIn,
-                        TimeScale = tc.timeScale > 1e-4 ? tc.timeScale : 1.0,
-                        Clip = tc.animationClip,
-                    });
-                }
-                if (clipList.Count == 0 && at.infiniteClip != null)
-                {
-                    clipList.Add(new TimedAnimClip
-                    {
-                        Start = 0.0,
-                        End = Math.Max(300.0, at.infiniteClip.length),
-                        ClipIn = 0.0,
-                        TimeScale = 1.0,
-                        Clip = at.infiniteClip,
-                    });
-                }
+                var clipList = ReadAnimations(at);
                 if (clipList.Count == 0)
                 {
                     continue;
@@ -962,14 +943,7 @@ namespace ProSek.Viewer
             };
             for (int i = 0; i < clips.Length; i++)
             {
-                var tac = new TimedAnimClip
-                {
-                    Start = 0.0,
-                    End = Math.Max(300.0, clips[i].length),
-                    ClipIn = 0.0,
-                    TimeScale = 1.0,
-                    Clip = clips[i],
-                };
+                var tac = new TimedAnimClip(clips[i]);
                 AnimationMixerPlayable clipMixer = AnimationMixerPlayable.Create(_stageGraph, 1);
                 AnimationClipPlayable cp = AnimationClipPlayable.Create(_stageGraph, tac.Clip);
                 cp.SetApplyFootIK(false);
@@ -1003,15 +977,7 @@ namespace ProSek.Viewer
                 {
                     List<TimedAnimClip> clips = binding.TrackLayers[li];
                     AnimationMixerPlayable clipMixer = binding.ClipMixers[li];
-                    int activeIdx = -1;
-                    for (int ci = 0; ci < clips.Count; ci++)
-                    {
-                        if (time >= clips[ci].Start && time <= clips[ci].End)
-                        {
-                            activeIdx = ci;
-                            break;
-                        }
-                    }
+                    int activeIdx = ActiveAnimation(clips, time);
 
                     if (activeIdx < 0)
                     {
@@ -1025,13 +991,8 @@ namespace ProSek.Viewer
                         if (ci == activeIdx)
                         {
                             TimedAnimClip tac = clips[ci];
-                            double clipTime = (time - tac.Start) * tac.TimeScale + tac.ClipIn;
-                            if (tac.Clip != null && tac.Clip.length > 0f)
-                            {
-                                clipTime = Math.Max(0.0, Math.Min(clipTime, tac.Clip.length));
-                            }
                             clipMixer.SetInputWeight(ci, 1f);
-                            tac.Playable.SetTime(clipTime);
+                            tac.Playable.SetTime(tac.Local(time));
                         }
                         else
                         {
@@ -1052,20 +1013,10 @@ namespace ProSek.Viewer
                 for (int li = 0; li < binding.TrackLayers.Count; li++)
                 {
                     List<TimedAnimClip> clips = binding.TrackLayers[li];
-                    for (int ci = 0; ci < clips.Count; ci++)
-                    {
-                        TimedAnimClip tac = clips[ci];
-                        if (tac.Clip != null && time >= tac.Start && time <= tac.End)
-                        {
-                            double clipTime = (time - tac.Start) * tac.TimeScale + tac.ClipIn;
-                            if (tac.Clip.length > 0f)
-                            {
-                                clipTime = Math.Max(0.0, Math.Min(clipTime, tac.Clip.length));
-                            }
-                            tac.Clip.SampleAnimation(binding.Target, (float)clipTime);
-                            break;
-                        }
-                    }
+                    int active = ActiveAnimation(clips, time);
+                    if (active < 0) continue;
+                    var tac = clips[active];
+                    tac.Clip.SampleAnimation(binding.Target, (float)tac.Local(time));
                 }
             }
 
@@ -1075,9 +1026,26 @@ namespace ProSek.Viewer
 
         // -------------------------------------------------------------- effects
 
+        private void ReleaseEffectInstances(bool retainTimeline = false)
+        {
+            ClearEffectRoutes();
+            foreach (var effect in _effectClips)
+            {
+                if (effect.Instance)
+                {
+                    effect.Instance.SetActive(false);
+                    if (Application.isPlaying) Destroy(effect.Instance); else DestroyImmediate(effect.Instance);
+                }
+                effect.Instance = effect.AnimTarget = null;
+                effect.Particles = null;
+                effect.ParticleTime = -1;
+            }
+            if (!retainTimeline) _effectClips.Clear();
+        }
+
         public bool LoadEffectTimeline(int musicId)
         {
-            _effectClips.Clear();
+            ReleaseEffectInstances();
             _effectReport = "none";
             try
             {
@@ -1152,36 +1120,25 @@ namespace ProSek.Viewer
                         {
                             continue;
                         }
+                        clip.BindParticles();
                     }
                     else if (!clip.Instance.activeSelf)
                     {
                         clip.Instance.SetActive(true);
-                        foreach (ParticleSystem ps in clip.Instance.GetComponentsInChildren<ParticleSystem>(true))
-                        {
-                            ps.Play(true);
-                        }
+                        clip.ParticleTime = -1;
                     }
 
-                    if (clip.Instance != null && clip.Asset?.template?.clip != null)
+                    float elapsed = Mathf.Max(0f, (float)((time - clip.Start) * clip.TimeScale + clip.ClipIn));
+                    if (clip.Asset?.template?.clip != null)
                     {
-                        float localT = (float)((time - clip.Start) * clip.TimeScale + clip.ClipIn);
+                        float localT = elapsed;
                         float len = clip.Asset.template.clip.length;
                         if (len > 0f) localT = Mathf.Clamp(localT, 0f, len);
                         GameObject animTarget = clip.AnimTarget != null ? clip.AnimTarget : clip.Instance;
                         clip.Asset.template.clip.SampleAnimation(animTarget, localT);
                     }
 
-                    if (!IsPlaying && clip.Instance != null)
-                    {
-                        float elapsed = Mathf.Max(0f, time - (float)clip.Start);
-                        foreach (ParticleSystem ps in clip.Instance.GetComponentsInChildren<ParticleSystem>(true))
-                        {
-                            if (ps.transform.parent == null || ps.transform.parent.GetComponentInParent<ParticleSystem>() == null)
-                            {
-                                ps.Simulate(elapsed, true, true);
-                            }
-                        }
-                    }
+                    clip.SampleParticles(elapsed);
                 }
                 else if (clip.Instance != null && clip.Instance.activeSelf)
                 {
@@ -1282,6 +1239,7 @@ namespace ProSek.Viewer
                 PjskMaterialRemap.Apply(instance);
             }
 
+            BindSpawnedEffect(instance);
             instance.SetActive(true);
             if (asset.template.clip != null)
             {
@@ -1294,10 +1252,6 @@ namespace ProSek.Viewer
                 fxAnim.keepAnimatorStateOnDisable = true;
                 fxAnim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
                 animTarget = fxAnim.gameObject;
-            }
-            foreach (ParticleSystem ps in instance.GetComponentsInChildren<ParticleSystem>(true))
-            {
-                ps.Play(true);
             }
             return instance;
         }
@@ -1342,7 +1296,7 @@ namespace ProSek.Viewer
 
                 if (timeline != null && BuildLightGraphFromTimeline(timeline))
                 {
-                    _lightReport = $"{_lightPlayables.Count} tracks, {_partsAmbientBySlot.Count} parts tracks";
+                    _lightReport = $"{_lightChannels.Count} tracks, {_partsAmbientBySlot.Count} parts tracks";
                     return true;
                 }
 
@@ -1410,6 +1364,7 @@ namespace ProSek.Viewer
             }
             _lightRigs.Clear();
             _lightPlayables.Clear();
+            _lightChannels.Clear();
             _lightClips.Clear();
             _ambientLight = null;
             _dirLight = null;
@@ -1460,7 +1415,9 @@ namespace ProSek.Viewer
                 {
                     continue;
                 }
-                AnimationClip clip = at.GetClips().Select(c => c.animationClip).FirstOrDefault(c => c != null) ?? at.infiniteClip;
+                var channel = new ClipChannel();
+                channel.Clips.AddRange(ReadAnimations(at));
+                AnimationClip clip = channel.First;
                 if (clip == null)
                 {
                     continue;
@@ -1480,12 +1437,9 @@ namespace ProSek.Viewer
                 Sekai.Core.SekaiCharacterRimLight charRim = rig.AddComponent<Sekai.Core.SekaiCharacterRimLight>();
                 InitLightRigDefaults(ambient, dir, charDir, charAmb, charRim);
 
-                AnimationClipPlayable playable = AnimationClipPlayable.Create(_lightGraph, clip);
-                playable.SetApplyFootIK(false);
-                AnimationPlayableOutput.Create(_lightGraph, at.name, animator).SetSourcePlayable(playable);
-
-                _lightPlayables.Add(playable);
-                _lightClips.Add(clip);
+                channel.Connect(_lightGraph);
+                AnimationPlayableOutput.Create(_lightGraph, at.name, animator).SetSourcePlayable(channel.Mixer);
+                _lightChannels.Add(channel);
                 _lightRigs.Add(rig);
 
                 string tname = at.name ?? string.Empty;
@@ -1518,7 +1472,7 @@ namespace ProSek.Viewer
                 }
             }
 
-            if (_lightPlayables.Count == 0 && _partsAmbientBySlot.Count == 0)
+            if (_lightChannels.Count == 0 && _lightPlayables.Count == 0 && _partsAmbientBySlot.Count == 0)
             {
                 _lightGraph.Destroy();
                 return false;
@@ -1540,6 +1494,7 @@ namespace ProSek.Viewer
             }
             _lightRigs.Clear();
             _lightPlayables.Clear();
+            _lightChannels.Clear();
             _ambientLight = null;
             _dirLight = null;
             _charDirLight = null;
@@ -1591,6 +1546,7 @@ namespace ProSek.Viewer
             {
                 return;
             }
+            foreach (var channel in _lightChannels) channel.Sample(time);
             for (int i = 0; i < _lightPlayables.Count; i++)
             {
                 float length = _lightClips[i].length;
@@ -1731,7 +1687,7 @@ namespace ProSek.Viewer
 
         private void SampleLights(float time)
         {
-            if (_lightRig == null || (_lightPlayables.Count == 0 && _partsAmbientBySlot.Count == 0))
+            if (_lightRig == null || (_lightChannels.Count == 0 && _lightPlayables.Count == 0 && _partsAmbientBySlot.Count == 0))
             {
                 return;
             }
@@ -2075,19 +2031,8 @@ namespace ProSek.Viewer
 
                 string bundleName = PjskPaths.Timeline(musicId, "camera");
                 AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                _cameraClip = bundle.LoadAllAssets<AnimationClip>()
-                    .FirstOrDefault(c => c.name == $"main_camera_{musicId:0000}");
-                if (_cameraClip == null)
-                {
-                    _cameraClip = bundle.LoadAllAssets<AnimationClip>()
-                        .Where(c => c.name.StartsWith("main_camera", StringComparison.Ordinal))
-                        .OrderByDescending(c => c.length)
-                        .FirstOrDefault();
-                }
-                if (_cameraClip == null)
-                {
-                    throw new InvalidOperationException($"no main_camera clip in '{bundleName}'");
-                }
+                var cameraTimeline = LoadMainTimeline(bundle);
+                BindDirector(cameraTimeline, bundle.LoadAllAssets<AnimationClip>(), musicId);
 
                 if (_postProcess != null)
                 {
@@ -2138,59 +2083,58 @@ namespace ProSek.Viewer
                         _saturationBlurType = camMvData.postEffectInfo.SaturationBlurType;
                     }
                     _postProcess.SaturationBlurMode = _saturationBlurType;
-                    _postProcess.LoadFromTimeline(LoadMainTimeline(bundle), flareTextures);
+                    _postProcess.LoadFromTimeline(cameraTimeline, flareTextures);
                 }
 
-                _cameraAdjustClip = bundle.LoadAllAssets<AnimationClip>()
-                    .FirstOrDefault(c => c.name == $"camera_adjustment_{musicId:0000}")
-                    ?? bundle.LoadAllAssets<AnimationClip>()
-                        .FirstOrDefault(c => c.name.StartsWith("camera_adjustment", StringComparison.Ordinal));
+
                 ResetCameraAdjustmentDefaults();
 
-                _graph = PlayableGraph.Create("ProSekCamera");
-                _graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
-                _cameraPlayable = AnimationClipPlayable.Create(_graph, _cameraClip);
-                _cameraPlayable.SetApplyFootIK(false);
-                _cameraPlayable.SetApplyPlayableIK(false);
-                if (_cameraAdjustClip != null)
-                {
-                    _cameraAdjustPlayable = AnimationClipPlayable.Create(_graph, _cameraAdjustClip);
-                    _cameraAdjustPlayable.SetApplyFootIK(false);
-                    _cameraAdjustPlayable.SetApplyPlayableIK(false);
-                    _cameraMixer = AnimationLayerMixerPlayable.Create(_graph, 2);
-                    _graph.Connect(_cameraPlayable, 0, _cameraMixer, 0);
-                    _graph.Connect(_cameraAdjustPlayable, 0, _cameraMixer, 1);
-                    _cameraMixer.SetInputWeight(0, 1f);
-                    _cameraMixer.SetInputWeight(1, 1f);
-                    AnimationPlayableOutput.Create(_graph, "rig", _rigAnimator).SetSourcePlayable(_cameraMixer);
-                }
-                else
-                {
-                    AnimationPlayableOutput.Create(_graph, "rig", _rigAnimator).SetSourcePlayable(_cameraPlayable);
-                }
-                _graph.Play();
-
-                AttachCameraDecorationToCamera();
-                IsLoaded = true;
+                StartCameraGraph();
+                LoadPerformance(musicId);
                 LastError = null;
                 return true;
             }
             catch (Exception e)
             {
                 LastError = e.Message;
-                IsLoaded = false;
+                StopCamera();
                 Debug.LogError($"[ProSek] camera load failed: {e}");
                 return false;
             }
         }
 
+        private void StartCameraGraph()
+        {
+            _graph = PlayableGraph.Create("ProSekCamera");
+            _graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+            if (_director.Clips.Count == 0) _director.Clips.Add(new TimedAnimClip(_cameraClip));
+            _director.Connect(_graph);
+            _cameraPlayable = _director.Clips[0].Playable;
+            _cameraMixer = AnimationLayerMixerPlayable.Create(_graph, 2);
+            _graph.Connect(_director.Mixer, 0, _cameraMixer, 0);
+            _cameraMixer.SetInputWeight(0, 1f);
+            if (_cameraAdjustClip)
+            {
+                _adjustment.Connect(_graph);
+                _graph.Connect(_adjustment.Mixer, 0, _cameraMixer, 1);
+            }
+            AnimationPlayableOutput.Create(_graph, "rig", _rigAnimator).SetSourcePlayable(_cameraMixer);
+            _graph.Play();
+
+            AttachCameraDecorationToCamera();
+            IsLoaded = true;
+        }
+
         public void StopCamera()
         {
+            ClearPerformance();
+            FreeView = false;
             IsPlaying = false;
             if (_graph.IsValid())
             {
                 _graph.Destroy();
             }
+            ClearDirector();
             _cameraClip = null;
             _cameraAdjustClip = null;
             if (_rigRoot != null)
@@ -2220,16 +2164,17 @@ namespace ProSek.Viewer
             {
                 return;
             }
+            RestoreDirectedView();
+            _stageCues.BeforeSample();
+            _actorCues.BeforeSample();
             if (_rigRoot != null)
             {
                 _rigRoot.transform.localPosition = Vector3.zero;
             }
-            CameraTime = Mathf.Clamp(time, 0f, _cameraClip.length);
-            _cameraPlayable.SetTime(CameraTime);
-            if (_cameraAdjustClip != null && _cameraAdjustPlayable.IsValid())
-            {
-                _cameraAdjustPlayable.SetTime(Mathf.Clamp(time, 0f, _cameraAdjustClip.length));
-            }
+            CameraTime = Mathf.Clamp(time, 0f, CameraDuration);
+            _director.Sample(CameraTime, true);
+            _adjustmentActive = _cameraAdjustClip && _adjustment.Sample(CameraTime);
+            _cameraMixer.SetInputWeight(1, _adjustmentActive ? 1f : 0f);
             _graph.Evaluate(0f);
 
             if (_camParam != null)
@@ -2244,18 +2189,29 @@ namespace ProSek.Viewer
                 {
                     _camera.fieldOfView = Mathf.Clamp(rawFov, 4f, 125f);
                 }
-                _camera.nearClipPlane = 0.10f;
             }
 
             float t = (float)CameraTime;
+            _camera.nearClipPlane = 0.10f;
+            _camera.farClipPlane = 500f;
+            SampleLens(t);
             SampleStage(t);
-            SampleEffects(t);
+            _penlights.Sample(t);
             for (int i = 0; i < _sinks.Count; i++)
             {
-                _sinks[i].Sample(t);
+                if (_sinks[i] is CharacterPlayer cast)
+                {
+                    cast.SampleAnimation(t, t >= CameraDuration);
+                    _actorCues.Sample(t, cast, _planarReflection);
+                    cast.FinishPose(t);
+                }
+                else _sinks[i].Sample(t);
             }
             ApplyCameraAdjustment();
             SampleLights(t);
+            // Socket effects must see the current pose and activation state, not the previous sample.
+            SampleEffects(t);
+            SyncEffectRoutes();
 
             if (_postProcess != null)
             {
@@ -2270,12 +2226,9 @@ namespace ProSek.Viewer
             {
                 _planarReflection.Sample(t);
             }
-            if (_monitorUpdater != null)
-            {
-                _monitorUpdater.UpdateAll();
-            }
-
-            AttachCameraDecorationToCamera();
+            _stageCues.Sample(t);
+            ApplyViewerCamera();
+            UpdatePresentation();
         }
 
         private void ResetCameraAdjustmentDefaults()
@@ -2291,7 +2244,7 @@ namespace ProSek.Viewer
 
         private void ApplyCameraAdjustment()
         {
-            if (_rigRoot == null || _cameraAdjustment == null || !_cameraAdjustment.enabled || _cameraAdjustClip == null)
+            if (_rigRoot == null || _cameraAdjustment == null || !_cameraAdjustment.enabled || !_adjustmentActive)
             {
                 if (_rigRoot != null) _rigRoot.transform.localPosition = Vector3.zero;
                 return;
@@ -2326,6 +2279,7 @@ namespace ProSek.Viewer
             {
                 return 0f;
             }
+            ActorCues.AdjustMetrics(targetSlot, ref h, ref heelOff);
             float defH = (isSecond && adj.secondDefaultHeight != 0f) ? adj.secondDefaultHeight : adj.defaultHeight;
             if (defH <= 0.01f) return 0f;
             const float AdjustmentHeight = 0.883f; // CameraAdjustment.ADJUSTMENT_HEIGHT (VA 0x541117C)
@@ -2338,6 +2292,7 @@ namespace ProSek.Viewer
             {
                 return;
             }
+            if (CameraTime >= CameraDuration) SampleCamera(StartTime);
             IsPlaying = true;
             NotifyTransport();
         }
@@ -2382,24 +2337,26 @@ namespace ProSek.Viewer
             {
                 return;
             }
-            double next = CameraTime + deltaTime;
+            double next = CameraTime + Math.Max(0d, deltaTime) * PlaybackRate;
             bool wrapped = false;
-            if (next >= _cameraClip.length)
+            double end = CameraDuration;
+            if (next >= end)
             {
                 wrapped = true;
                 if (Loop)
                 {
-                    next = _cameraClip.length > DefaultMvStartTime + 2f
-                        ? DefaultMvStartTime
-                        : (_cameraClip.length > 0f ? next % _cameraClip.length : 0.0);
+                    double span = end - StartTime;
+                    next = span > 0 ? StartTime + (next - end) % span : 0d;
                 }
                 else
                 {
-                    next = _cameraClip.length;
+                    next = end;
                     IsPlaying = false;
                 }
             }
             SampleCamera((float)next);
+            // Accumulate in double, not rounded float samples (particularly at fractional speeds).
+            CameraTime = next;
             if (wrapped)
             {
                 NotifyTransport();
@@ -2416,20 +2373,28 @@ namespace ProSek.Viewer
                 return moved;
             }
 
+            // Only probe the camera graph. Sampling the whole MV here would also seek audio,
+            // simulate physics and render several monitor frames just to discover a binding.
+            double saved = _cameraPlayable.GetTime();
+            void Probe(double t)
+            {
+                _cameraPlayable.SetTime(t);
+                _graph.Evaluate(0f);
+            }
             var atZero = new Dictionary<Transform, (Vector3, Quaternion)>();
             foreach (Transform t in _rigLeaves)
             {
                 atZero[t] = (t.localPosition, t.localRotation);
             }
 
-            SampleCamera(0f);
+            Probe(0d);
             var atStart = new Dictionary<Transform, (Vector3, Quaternion)>();
             foreach (Transform t in _rigLeaves)
             {
                 atStart[t] = (t.localPosition, t.localRotation);
             }
 
-            SampleCamera(_cameraClip.length * 0.5f);
+            Probe(_cameraClip.length * 0.5f);
             foreach (Transform t in _rigLeaves)
             {
                 if (t.name == "CamParam") continue;
@@ -2445,7 +2410,7 @@ namespace ProSek.Viewer
                 kv.Key.localPosition = kv.Value.Item1;
                 kv.Key.localRotation = kv.Value.Item2;
             }
-            SampleCamera(0f);
+            Probe(saved);
             return moved;
         }
 
@@ -2485,6 +2450,9 @@ namespace ProSek.Viewer
 
         private void OnDestroy()
         {
+            ClearPerformance();
+            ClearDirector();
+            ReleaseEffectInstances();
             if (_graph.IsValid())
             {
                 _graph.Destroy();

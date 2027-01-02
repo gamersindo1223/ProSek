@@ -36,6 +36,13 @@ Shader "ProSek/Stage"
         _RadialSpreadSpeed ("Water Polar Spread Speed", Float) = 0
         _RotationSpeed ("Water Polar Rotation Speed", Float) = 0
         _WaterSurfaceTime ("Water Surface Time", Float) = 0
+        [HideInInspector] _StageSpecular ("Timeline specular", Float) = 0
+        [HideInInspector] _DistortionDistance ("Water Distortion Range", Float) = 0
+        [HideInInspector] _NormalNoiseSize ("Secondary Normal Size", Vector) = (1,1,0,0)
+        [HideInInspector] _NormalPower ("Normal Strength", Float) = 1
+        [HideInInspector] _UseSecondaryNormal ("Secondary Normal", Float) = 0
+        [HideInInspector] _PolarCenterMaskSize ("Center Mask", Float) = 0
+        [HideInInspector] _PolarCenterMaskFade ("Center Mask Falloff", Float) = 0
         _Cutoff ("Alpha Cutoff", Range(0,1)) = 0.5
         _Mode ("Mode (0 opaque, 1 cutout)", Float) = 0
         _Cull ("Cull Mode (0 Off, 1 Front, 2 Back)", Float) = 2
@@ -54,6 +61,7 @@ Shader "ProSek/Stage"
         {
             Tags { "LightMode"="ForwardBase" }
             CGPROGRAM
+            #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
             #pragma multi_compile_fog
@@ -98,6 +106,10 @@ Shader "ProSek/Stage"
             half _RadialSpreadSpeed;
             half _RotationSpeed;
             float _WaterSurfaceTime;
+            half _StageSpecular, _NormalPower, _UseSecondaryNormal;
+            float _DistortionDistance, _PolarCenterMaskSize, _PolarCenterMaskFade;
+            float4 _NormalNoiseSize;
+            float3 _SekaiDirectionalLight;
             half _Cutoff;
             half _Mode;
             half _VertexColor;
@@ -134,6 +146,8 @@ Shader "ProSek/Stage"
                 float2 uvCol : TEXCOORD2;
                 float2 uvSub : TEXCOORD4;
                 float4 screenPos : TEXCOORD5;
+                float3 worldNormal : TEXCOORD6;
+                float3 toCamera : TEXCOORD7;
                 UNITY_FOG_COORDS(3)
                 fixed4 color : COLOR;
             };
@@ -173,6 +187,8 @@ Shader "ProSek/Stage"
                 o.uvCol = TRANSFORM_TEX(baseUv2, _ColorTex);
                 o.uvSub = TRANSFORM_TEX(baseUv3, _SubTex);
                 o.screenPos = ComputeScreenPos(o.pos);
+                o.worldNormal = UnityObjectToWorldNormal(v.normal);
+                o.toCamera = WorldSpaceViewDir(v.vertex);
                 o.color = v.color;
                 UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
@@ -259,6 +275,15 @@ Shader "ProSek/Stage"
                 }
                 albedo.rgb += emis;
 
+                // The authored LightMap specular window is per renderer, not a global keyword.
+                if (_StageSpecular > 0.0 && dot(_SekaiDirectionalLight, _SekaiDirectionalLight) > 0.0)
+                {
+                    float3 n = normalize(i.worldNormal);
+                    float3 r = reflect(_SekaiDirectionalLight, n);
+                    half spec = pow(saturate(dot(r, normalize(i.toCamera))), exp2(1 + 10 * _Smoothness));
+                    albedo.rgb += _StageSpecular * spec * saturate(dot(n, -_SekaiDirectionalLight)) * ambInt * allInt;
+                }
+
                 // Exact Sekai/Live/Stage/LightMap-Reflection (Mirror Floor Mode 0 & Water Surface Mode 1)
                 if (_HasReflection > 0.5 && _SekaiPlanarReflectionActive > 0.5)
                 {
@@ -280,7 +305,18 @@ Shader "ProSek/Stage"
                             nUv = i.uv * _NoiseTex_ST.xy + _NoiseTex_ST.zw + float2(_MoveSpeedX, _MoveSpeedY) * tWater;
                         }
                         half3 nSample = tex2D(_NoiseTex, nUv).xyz * 2.0 - 1.0;
-                        reflUv = saturate(reflUv + nSample.xy * (_DistortionPower * 0.25));
+                        if (_UseSecondaryNormal > 0.5)
+                        {
+                            float2 normalUv = i.uv * _NormalNoiseSize.xy - float2(_MoveSpeedX, _MoveSpeedY) * tWater;
+                            nSample.xy += tex2D(_NoiseTex, normalUv).xy * 2.0 - 1.0;
+                        }
+                        nSample.xy *= _NormalPower;
+                        float mask = _DistortionDistance > 0 ? saturate(1 - length(i.toCamera) / max(0.001, _DistortionDistance)) : 1;
+                        if (_UsePolarUV > 0.5 && _PolarCenterMaskSize > 0)
+                        {
+                            mask *= smoothstep(_PolarCenterMaskSize, _PolarCenterMaskSize + max(0.0001, _PolarCenterMaskFade), length(i.uv - _CenterPos.xy));
+                        }
+                        reflUv = saturate(reflUv + nSample.xy * (_DistortionPower * 0.25 * mask));
                         float3 lDir = normalize(_LightDir.xyz + float3(0.0, 0.0001, 0.0));
                         rippleLight = saturate(dot(normalize(nSample), lDir) * 0.5 + 0.5 + _WaterBrightness);
                     }

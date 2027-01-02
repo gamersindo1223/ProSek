@@ -18,16 +18,37 @@ namespace ProSek.Viewer
     /// desktop automatically decodes CRI ACB bundles from <c>music/long/*</c> on demand
     /// via <c>vgmstream-cli</c> so every cached song plays with full audio.
     /// </summary>
-    public class PjskAudio : MonoBehaviour, IPvTimeSink, IPvTransportSink
+    public class PjskAudio : MonoBehaviour, IPvTimeSink, IPvTransportSink, IPvRateSink
     {
-        public float AudioOffset { get; set; } = 6f;
+        // All MV vocals share the same timeline origin, including after an asynchronous switch.
+        public float AudioOffset { get; set; }
+        private float _rate = 1f;
+        public float PlaybackRate
+        {
+            get => _rate;
+            set
+            {
+                _rate = Mathf.Clamp(value, 0.25f, 2f);
+                if (_source != null) _source.pitch = _rate;
+            }
+        }
         public float DriftTolerance { get; set; } = 0.12f;
 
         private AudioSource _source;
         private string _loadedFor;
         private bool _wantPlaying;
         private float _wantTime;
+        internal float RequestedTime => _wantTime;
+        internal bool WantsPlayback => _wantPlaying;
         private int _loadGeneration;
+        private bool _standalone, _loopDirect;
+
+        internal void SetListeningMode(bool loop)
+        {
+            _standalone = true;
+            _loopDirect = loop;
+            if (_source) _source.loop = loop;
+        }
 
         public bool IsReady => _source != null && _source.clip != null;
         public bool IsPlaying => _source != null && _source.isPlaying;
@@ -193,10 +214,7 @@ namespace ProSek.Viewer
             Unload();
             int gen = ++_loadGeneration;
             _wantTime = startTime;
-            if (playImmediately)
-            {
-                _wantPlaying = true;
-            }
+            _wantPlaying = playImmediately;
 
             string path = PathFor(store, bundleSuffix);
             AudioType audioType = AudioType.OGGVORBIS;
@@ -229,11 +247,11 @@ namespace ProSek.Viewer
                         {
                             yield return null;
                         }
-                        IsDecoding = false;
                         if (gen != _loadGeneration)
                         {
                             yield break;
                         }
+                        IsDecoding = false;
                         if (ok && File.Exists(wavCache) && new FileInfo(wavCache).Length > 1024)
                         {
                             path = wavCache;
@@ -255,6 +273,27 @@ namespace ProSek.Viewer
                 yield break;
             }
 
+            yield return ReadClip(path, audioType, bundleSuffix, gen);
+        }
+
+        // Standalone, user-assigned files only. Never fall back to a bundle or the normal
+        // vocal cache if an assigned file disappears or cannot be played.
+        internal IEnumerator LoadListeningFile(string suffix, string file, bool play, float at)
+        {
+            Unload();
+            _wantPlaying = play;
+            _standalone = true;
+            _wantTime = at;
+            try { file = ListeningFiles.Audio(file); }
+            catch (Exception ex) { LastError = ex.Message; }
+            if (LastError != null) yield break;
+            AudioType type = Path.GetExtension(file).Equals(".wav", StringComparison.OrdinalIgnoreCase)
+                ? AudioType.WAV : AudioType.OGGVORBIS;
+            yield return ReadClip(file, type, suffix, _loadGeneration);
+        }
+
+        private IEnumerator ReadClip(string path, AudioType audioType, string bundleSuffix, int gen)
+        {
             using (UnityWebRequest request = UnityWebRequestMultimedia.GetAudioClip(
                        new Uri(path).AbsoluteUri, audioType))
             {
@@ -276,30 +315,30 @@ namespace ProSek.Viewer
                     yield break;
                 }
 
-                if (_source == null)
-                {
-                    _source = gameObject.AddComponent<AudioSource>();
-                    _source.playOnAwake = false;
-                    _source.loop = false;
-                    _source.spatialBlend = 0f;
-                    _source.volume = _volume;
-                    _source.mute = _muted;
-                }
-                _source.clip = clip;
-                _loadedFor = bundleSuffix;
-                LoadedFilePath = path;
-                LastError = null;
-                if (_wantPlaying)
-                {
-                    float maxTime = Mathf.Max(0f, clip.length - 0.05f);
-                    float target = _wantTime + AudioOffset;
-                    if (target < maxTime)
-                    {
-                        _source.time = Mathf.Clamp(target, 0f, maxTime);
-                        _source.Play();
-                    }
-                }
+                // A shorter cut may not contain the old position. Never rewind an MV sink.
+                if (_standalone) _wantTime = ListeningFiles.SwitchTime(_wantTime, clip.length);
+                BindClip(clip, bundleSuffix, path);
             }
+        }
+
+        // Only called after verifying that the asynchronous load is still current.
+        internal void BindClip(AudioClip clip, string bundleSuffix, string path)
+        {
+            if (_source == null)
+            {
+                _source = gameObject.AddComponent<AudioSource>();
+                _source.playOnAwake = false;
+                _source.spatialBlend = 0f;
+                _source.volume = _volume;
+                _source.mute = _muted;
+            }
+            _source.pitch = _rate;
+            _source.loop = _loopDirect;
+            _source.clip = clip;
+            _loadedFor = bundleSuffix;
+            LoadedFilePath = path;
+            LastError = null;
+            OnTransportChanged(_wantPlaying, _wantTime);
         }
 
         public void SeekDirect(float time)
@@ -320,21 +359,29 @@ namespace ProSek.Viewer
         public void Unload()
         {
             _loadGeneration++;
+            _standalone = _loopDirect = false;
             IsDecoding = false;
+            LastError = null;
             if (_source != null)
             {
                 _source.Stop();
+                _source.loop = false;
+                AudioClip clip = _source.clip;
                 _source.clip = null;
+                if (clip != null) Destroy(clip);
             }
             _loadedFor = null;
             LoadedFilePath = null;
             _wantPlaying = false;
+            _wantTime = 0f;
         }
 
         public string LoadedFor => _loadedFor;
 
         public void Sample(float time)
         {
+            // Decoding can take seconds; cue the new clip at the latest sample, not the click.
+            _wantTime = time;
             if (!IsReady || !_source.isPlaying)
             {
                 return;
@@ -364,28 +411,11 @@ namespace ProSek.Viewer
 
             float maxTime = Mathf.Max(0f, _source.clip.length - 0.05f);
             float want = time + AudioOffset;
-            if (playing)
-            {
-                if (want < maxTime)
-                {
-                    if (!_source.isPlaying || Mathf.Abs(_source.time - want) > DriftTolerance)
-                    {
-                        _source.time = Mathf.Clamp(want, 0f, maxTime);
-                    }
-                    if (!_source.isPlaying)
-                    {
-                        _source.Play();
-                    }
-                }
-                else if (_source.isPlaying)
-                {
-                    _source.Pause();
-                }
-            }
-            else if (_source.isPlaying)
-            {
-                _source.Pause();
-            }
+            bool run = playing && want < maxTime;
+            if (!run && _source.isPlaying) _source.Pause();
+            // A transport event is an explicit seek, even if it is less than DriftTolerance.
+            _source.time = Mathf.Clamp(want, 0f, maxTime);
+            if (run && !_source.isPlaying) _source.Play();
         }
     }
 }

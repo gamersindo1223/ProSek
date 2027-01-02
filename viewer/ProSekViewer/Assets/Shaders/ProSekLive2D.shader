@@ -19,6 +19,10 @@ Shader "ProSek/Live2D"
         _MultiplyColor ("Multiply Color", Color) = (1,1,1,1)
         _ScreenColor ("Screen Color", Color) = (0,0,0,0)
         _Opacity ("Opacity", Range(0,1)) = 1
+        [HideInInspector] _MaskTex ("Clip atlas", 2D) = "white" {}
+        [HideInInspector] _MaskMode ("0 off, 1 normal, -1 inverted, 2 write", Float) = 0
+        [HideInInspector] _MaskUV ("Local XY to tile UV", Vector) = (1,1,0,0)
+        [HideInInspector] _MaskTile ("Tile UV to atlas", Vector) = (1,1,0,0)
         [Enum(UnityEngine.Rendering.BlendMode)] _SrcBlend ("Src Blend", Float) = 1
         [Enum(UnityEngine.Rendering.BlendMode)] _DstBlend ("Dst Blend", Float) = 10
     }
@@ -31,6 +35,7 @@ Shader "ProSek/Live2D"
             "RenderType"="Transparent"
             "IgnoreProjector"="True"
             "PreviewType"="Plane"
+            "DisableBatching"="True" // mask coordinates use the original mesh space
         }
         Blend [_SrcBlend] [_DstBlend]
         Cull Off
@@ -41,6 +46,7 @@ Shader "ProSek/Live2D"
         Pass
         {
             CGPROGRAM
+            #pragma target 3.0
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
@@ -51,6 +57,9 @@ Shader "ProSek/Live2D"
             fixed4 _MultiplyColor;
             fixed4 _ScreenColor;
             half _Opacity;
+            sampler2D _MaskTex;
+            float4 _MaskUV, _MaskTile;
+            half _MaskMode;
 
             struct appdata
             {
@@ -62,12 +71,23 @@ Shader "ProSek/Live2D"
             {
                 float4 pos : SV_POSITION;
                 float2 uv : TEXCOORD0;
+                float2 maskUV : TEXCOORD1;
             };
 
             v2f vert (appdata v)
             {
                 v2f o;
+                o.maskUV = v.vertex.xy * _MaskUV.xy + _MaskUV.zw;
                 o.pos = UnityObjectToClipPos(v.vertex);
+                if (_MaskMode > 1.5)
+                {
+                    // Direct clip coordinates, independent of the viewing/capture camera.
+                    float2 p = (o.maskUV * _MaskTile.xy + _MaskTile.zw) * 2.0 - 1.0;
+                    #if UNITY_UV_STARTS_AT_TOP
+                        p.y = -p.y;
+                    #endif
+                    o.pos = float4(p, 0.5, 1.0);
+                }
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 return o;
             }
@@ -75,6 +95,22 @@ Shader "ProSek/Live2D"
             fixed4 frag (v2f i) : SV_Target
             {
                 fixed4 c = tex2D(_MainTex, i.uv);
+                // One/OneMinusSrcAlpha accumulates the union of overlapping sources.
+                // Mask art can be hidden as ordinary artwork: use its texture alpha.
+                if (_MaskMode > 1.5)
+                {
+                    // Projection fits the visible target/source intersection. A
+                    // larger source must never spill into another group's tile.
+                    clip(min(i.maskUV, 1.0 - i.maskUV));
+                    return c.aaaa;
+                }
+                if (_MaskMode != 0)
+                {
+                    float2 uv = saturate(i.maskUV) * _MaskTile.xy + _MaskTile.zw;
+                    half coverage = tex2D(_MaskTex, uv).r;
+                    if (any(i.maskUV < 0) || any(i.maskUV > 1)) coverage = 0;
+                    c.a *= _MaskMode < 0 ? 1 - coverage : coverage;
+                }
                 c.rgb *= _MultiplyColor.rgb;
                 // Screen blend, the same expression the Core's sample renderer
                 // uses: result = a + b - a*b.

@@ -1,0 +1,7 @@
+{
+    "name": "ThirdParty.SpringBone",
+    "rootNamespace": "UTJ",
+    "references": [],
+    "autoReferenced": true,
+    "noEngineReferences": false
+}

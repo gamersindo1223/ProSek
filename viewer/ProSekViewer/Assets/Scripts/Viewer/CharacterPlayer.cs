@@ -20,16 +20,25 @@ namespace ProSek.Viewer
     /// <see cref="Sekai.Core.Live.CharacterOverrideClip"/> sub-stage placement,
     /// and per-character lighting via <see cref="MaterialPropertyBlock"/>.
     /// </summary>
-    public class CharacterPlayer : MonoBehaviour, IPvTimeSink
+    public partial class CharacterPlayer : MonoBehaviour, IPvTimeSink
     {
         private sealed class TimedAnimClip
         {
-            public double Start;
-            public double End;
-            public double ClipIn;
-            public double TimeScale;
+            public TimelineClip Timing;
             public AnimationClip Clip;
             public AnimationClipPlayable Playable;
+
+            public double Local(double time)
+            {
+                double sample = Timing?.ToLocalTime(time) ?? time;
+                double length = Clip.length;
+                if (length <= 0) return 0;
+                if (Timing?.asset is AnimationPlayableAsset asset &&
+                    (asset.loop == AnimationPlayableAsset.LoopMode.On ||
+                     (asset.loop == AnimationPlayableAsset.LoopMode.UseSourceAsset && Clip.isLooping)))
+                    return sample - Math.Floor(sample / length) * length;
+                return Math.Max(0, Math.Min(sample, length));
+            }
         }
 
         private sealed class TrackLayer
@@ -37,6 +46,29 @@ namespace ProSek.Viewer
             public readonly List<TimedAnimClip> Clips = new List<TimedAnimClip>();
             public AnimationMixerPlayable ClipMixer;
             public int LayerIndex;
+            public MotionRole Role;
+            public bool Direct;
+            public int PreviousDirect = -1;
+
+            // Resolve actual clips before extrapolations; incoming wins at a common edge.
+            public int Active(double time)
+            {
+                int hold = -1;
+                for (int i = Clips.Count - 1; i >= 0; --i)
+                {
+                    var tc = Clips[i].Timing;
+                    if (tc == null || (time >= tc.start && time <= tc.end)) return i;
+                    if (hold < 0 && tc.IsExtrapolatedTime(time)) hold = i;
+                }
+                return hold;
+            }
+
+            public int DirectIndex(double time)
+            {
+                int active = Active(time);
+                return active >= 0 && Role == MotionRole.Transition && Clips[active].Timing == null &&
+                    time > Clips[active].Clip.length ? -1 : active;
+            }
         }
 
         private sealed class OverrideWindow
@@ -98,6 +130,9 @@ namespace ProSek.Viewer
             public AnimationLayerMixerPlayable LayerMixer;
             public readonly List<TrackLayer> Layers = new List<TrackLayer>();
             public readonly List<OverrideWindow> Overrides = new List<OverrideWindow>();
+            public ActivationBinding Activation;
+            public bool InitialActive;
+            public Vector3 InitialPosition;
             public readonly List<(double start, double end)> WaterEyeWindows = new List<(double start, double end)>();
             public float CurrentWaterEyeWeight;
             public Renderer[] Renderers = Array.Empty<Renderer>();
@@ -135,7 +170,7 @@ namespace ProSek.Viewer
         private bool _standaloneMode;
 
         public bool HasDancer => _dancers.Count > 0;
-        public float MotionDuration => _motion != null ? _motion.length : 0f;
+        public float MotionDuration => CurrentMotionSet?.Duration ?? (_motion != null ? _motion.length : 0f);
         public AnimationClip ActiveClip => _motion;
         public IReadOnlyList<AnimationClip> AvailableClips => _availableClips;
         public int SelectedClipIndex => _selectedClipIndex;
@@ -193,6 +228,10 @@ namespace ProSek.Viewer
         }
 
         public int LoadDancers(int musicId, IReadOnlyList<int> characterIds, bool withMotion)
+            => LoadDancers(musicId, characterIds, withMotion, null);
+
+        internal int LoadDancers(int musicId, IReadOnlyList<int> characterIds, bool withMotion, ModelCast wardrobe,
+            ModelCast.Pick previewImport = null)
         {
             Clear();
             if (!withMotion) Cast = null;
@@ -208,16 +247,27 @@ namespace ProSek.Viewer
                 int loadedStandalone = 0;
                 for (int i = 0; i < characterIds.Count; i++)
                 {
-                    GameObject dancer = LoadDancerModel(characterIds[i], default, false, i, characterIds.Count, false);
+                    int id = characterIds[i];
+                    Sekai.Core.CharacterInfo info = default;
+                    bool styled = false;
+                    wardrobe?.Dress(i, true, ref id, ref info, ref styled);
+                    GameObject dancer = LoadDancerModel(id, info, styled, i, characterIds.Count, false);
                     if (dancer != null)
                     {
+                        if (i == 0 && wardrobe != null && previewImport != null)
+                        {
+                            var imported = ImportedDancer.Attach(dancer, wardrobe, previewImport);
+                            if (imported) _imports.Add(imported);
+                            else LastError = wardrobe.Error;
+                        }
                         loadedStandalone++;
                     }
                 }
+                if (loadedStandalone > 0) Sample(0f);
                 return loadedStandalone;
             }
 
-            Sekai.Core.MusicVideoData mvData = LoadMvData(musicId);
+            Sekai.Core.MusicVideoData mvData = _loader?.LoadMvData(musicId);
             TimelineAsset timeline = LoadCharacterTimeline(musicId, out AnimationClip[] allClips);
             _motion = PickDefaultMotion(allClips);
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
@@ -253,7 +303,9 @@ namespace ProSek.Viewer
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
                 if (forceFallback) Debug.Log($"[ProSek] fallback slot {i + 1}: motion={motion?.name} face={face?.name}");
 #endif
-                var dancer = LoadDancerModel(id, mvChar, hasMvChar, i, count, hasPerSlotMotion && motion != null);
+                bool hasInfo = hasMvChar;
+                Cast?.Dress(i, false, ref id, ref mvChar, ref hasInfo);
+                var dancer = LoadDancerModel(id, mvChar, hasInfo, i, count, hasPerSlotMotion && motion != null);
                 if (dancer == null) continue;
                 BindCast(dancer, i);
                 loaded++;
@@ -261,29 +313,6 @@ namespace ProSek.Viewer
             }
             Sample(0f);
             return loaded;
-        }
-
-        private Sekai.Core.MusicVideoData LoadMvData(int musicId)
-        {
-            if (musicId <= 0 || _loader == null)
-            {
-                return null;
-            }
-            string bundleName = PjskPaths.MvData(musicId);
-            if (!_loader.Store.Exists(bundleName))
-            {
-                return null;
-            }
-            try
-            {
-                AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                return bundle.LoadAllAssets<Sekai.Core.MusicVideoData>().FirstOrDefault();
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning($"[ProSek] mv_data '{bundleName}' load warning: {e.Message}");
-                return null;
-            }
         }
 
         private TimelineAsset LoadCharacterTimeline(int musicId, out AnimationClip[] allClips)
@@ -316,11 +345,12 @@ namespace ProSek.Viewer
         {
             isInsert = false;
             slotIndex = -1;
-            if (string.IsNullOrEmpty(trackName) || !trackName.StartsWith("Character", StringComparison.Ordinal))
+            if (string.IsNullOrEmpty(trackName) || !trackName.StartsWith("Character", StringComparison.OrdinalIgnoreCase))
             {
                 return false;
             }
             int pos = "Character".Length;
+            while (pos < trackName.Length && (trackName[pos] == '_' || trackName[pos] == ' ')) pos++;
             int numStart = pos;
             while (pos < trackName.Length && char.IsDigit(trackName[pos]))
             {
@@ -338,6 +368,7 @@ namespace ProSek.Viewer
                 return true;
             }
             if (rest.Length == 0 || string.Equals(rest, "Override", StringComparison.OrdinalIgnoreCase) ||
+                rest.TrimStart('_').Equals("Activation", StringComparison.OrdinalIgnoreCase) ||
                 rest.Equals("_Female", StringComparison.OrdinalIgnoreCase) || rest.Equals("_Male", StringComparison.OrdinalIgnoreCase))
             {
                 isInsert = false;
@@ -352,6 +383,7 @@ namespace ProSek.Viewer
             Sekai.Core.MusicVideoData mvData,
             TimelineAsset timeline)
         {
+            var activations = ReadActivations(timeline);
             var animTracksByActor = new Dictionary<(bool isInsert, int slot), List<AnimationTrack>>();
             var overridesByActor = new Dictionary<(bool isInsert, int slot), List<OverrideWindow>>();
             var waterEyesByActor = new Dictionary<(bool isInsert, int slot), List<(double start, double end)>>();
@@ -362,16 +394,7 @@ namespace ProSek.Viewer
 
             bool ResolveActorTrackKey(TrackAsset tr, ref int fallbackSlot, out (bool isInsert, int slot) resolvedKey)
             {
-                if (TryParseActorTrackName(tr.name, out bool ins, out int sl))
-                {
-                    resolvedKey = (ins, sl);
-                    return true;
-                }
-                if (tr.parent != null && TryParseActorTrackName(tr.parent.name, out ins, out sl))
-                {
-                    resolvedKey = (ins, sl);
-                    return true;
-                }
+                if (TryActorBinding(tr, out resolvedKey)) return true;
                 resolvedKey = (false, fallbackSlot++);
                 return true;
             }
@@ -384,6 +407,7 @@ namespace ProSek.Viewer
                 }
             }
 
+            foreach (var key in activations.Keys) EnsureKey(key);
             foreach (TrackAsset track in timeline.GetOutputTracks())
             {
                 if (track == null || track.mutedInHierarchy)
@@ -395,11 +419,8 @@ namespace ProSek.Viewer
                 {
                     bool isIns = cot._isInsertCharacter;
                     int slot = cot._characterIndex;
-                    if (slot < 0 && TryParseActorTrackName(cot.name, out bool parsedIns, out int parsedSlot))
-                    {
-                        isIns = parsedIns;
-                        slot = parsedSlot;
-                    }
+                    if (slot < 0 && TryActorBinding(cot, out var parsed))
+                        (isIns, slot) = parsed;
                     if (slot < 0) continue;
 
                     var key = (isIns, slot);
@@ -427,16 +448,12 @@ namespace ProSek.Viewer
                 }
                 else if (track is AnimationTrack at)
                 {
-                    if (!TryParseActorTrackName(at.name, out bool isIns, out int slot))
-                    {
-                        continue;
-                    }
+                    if (!TryActorBinding(at, out var key)) continue;
                     bool hasClips = at.GetClips().Any(c => c.animationClip != null) || at.infiniteClip != null;
                     if (!hasClips)
                     {
                         continue;
                     }
-                    var key = (isIns, slot);
                     EnsureKey(key);
                     if (!animTracksByActor.TryGetValue(key, out List<AnimationTrack> list))
                     {
@@ -547,7 +564,8 @@ namespace ProSek.Viewer
             {
                 overridesByActor.TryGetValue(key, out List<OverrideWindow> ovList);
                 animTracksByActor.TryGetValue(key, out List<AnimationTrack> atList);
-                if ((atList == null || atList.Count == 0) && (ovList == null || ovList.Count == 0))
+                activations.TryGetValue(key, out var activation);
+                if (activation == null && (atList == null || atList.Count == 0) && (ovList == null || ovList.Count == 0))
                 {
                     continue;
                 }
@@ -598,6 +616,15 @@ namespace ProSek.Viewer
                     continue;
                 }
 
+                // Match inserts by the authored performer BEFORE replacing the visible actor.
+                int castSlot = key.slot;
+                if (!key.isInsert) MapCharSlot(charId, key.slot);
+                else if (!mainSlotByCharId.TryGetValue(charId, out castSlot) &&
+                         !mainSlotByCharId.TryGetValue(_master?.ResolveBaseCharacterId(charId) ?? charId, out castSlot))
+                    castSlot = -1;
+                float originalHeel = hasMvChar && mvChar.isHeelOffset ? mvChar.defaultHeelOffset : 0f;
+                if (castSlot >= 0) Cast?.Dress(castSlot, false, ref charId, ref mvChar, ref hasMvChar);
+
                 // Some songs have parallel motion and face layers for different native rig sizes.
                 // Keep shared layers and the one matching the driver, never blend both variants.
                 if (atList != null && atList.Any(t => t.name.EndsWith("_Female", StringComparison.OrdinalIgnoreCase)) &&
@@ -635,21 +662,7 @@ namespace ProSek.Viewer
                     continue;
                 }
 
-                if (!key.isInsert)
-                {
-                    MapCharSlot(charId, key.slot);
-                    BindCast(dancer, key.slot);
-                }
-                else if (Cast != null)
-                {
-                    int baseCid = _master != null ? _master.ResolveBaseCharacterId(charId) : charId;
-                    if ((mainSlotByCharId.TryGetValue(charId, out int insertMappedSlot) ||
-                         mainSlotByCharId.TryGetValue(baseCid, out insertMappedSlot)) &&
-                        Cast.Get(insertMappedSlot) != null)
-                    {
-                        BindCast(dancer, insertMappedSlot);
-                    }
-                }
+                if (castSlot >= 0) BindCast(dancer, castSlot);
                 Renderer[] actorRenderers = dancer.GetComponentsInChildren<Renderer>(true);
                 var actorParts = new ActorPartKind[actorRenderers.Length];
                 for (int ri = 0; ri < actorRenderers.Length; ri++)
@@ -665,9 +678,12 @@ namespace ProSek.Viewer
                     CharacterId = charId,
                     HeightMeters = actorHeight,
                     HeelOffset = actorHeelOffset,
-                    DefaultHeelOffset = (hasMvChar && mvChar.isHeelOffset) ? mvChar.defaultHeelOffset : 0f,
+                    DefaultHeelOffset = originalHeel,
                     Root = dancer,
-                    Animator = dancer.GetComponent<Animator>() ?? dancer.GetComponentInChildren<Animator>(),
+                    Activation = activation,
+                    InitialActive = dancer.activeSelf,
+                    InitialPosition = dancer.transform.position,
+                    Animator = dancer.GetComponent<Animator>() ?? dancer.GetComponentInChildren<Animator>(true),
                     HeadTransform = FindHeadTransform(dancer.transform),
                     Renderers = actorRenderers,
                     RendererParts = actorParts,
@@ -723,83 +739,85 @@ namespace ProSek.Viewer
                 })
                 .ToList();
 
+            foreach (var track in sortedTracks)
+            {
+                var layer = ReadLayer(track);
+                if (layer.Clips.Count != 0) actor.Layers.Add(layer);
+            }
+            ConnectActorLayers(actor);
+        }
+
+        private static TrackLayer ReadLayer(AnimationTrack track)
+        {
+            _ = track.duration; // Let Timeline calculate gaps and extrapolation ranges.
+            var layer = new TrackLayer();
+            foreach (var tc in track.GetClips().OrderBy(c => c.start))
+                if (tc.animationClip && tc.duration > 0)
+                    layer.Clips.Add(new TimedAnimClip { Timing = tc, Clip = tc.animationClip });
+            if (layer.Clips.Count == 0 && track.infiniteClip)
+                layer.Clips.Add(new TimedAnimClip { Clip = track.infiniteClip });
+            return layer;
+        }
+
+        private void ConnectActorLayers(ActorState actor)
+        {
+            int inputs = actor.Layers.Count(l => !l.Direct);
+            if (inputs == 0) return;
             actor.Animator.applyRootMotion = false;
             actor.Animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-
-            PlayableGraph graph = PlayableGraph.Create($"ProSekActor_{actor.Root.name}");
+            var graph = PlayableGraph.Create($"ProSekActor_{actor.Root.name}");
             graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
-
-            var validTrackSpecs = new List<List<TimedAnimClip>>();
-            foreach (AnimationTrack at in sortedTracks)
-            {
-                var clips = new List<TimedAnimClip>();
-                foreach (TimelineClip tc in at.GetClips())
-                {
-                    if (tc.animationClip == null) continue;
-                    clips.Add(new TimedAnimClip
-                    {
-                        Start = tc.start,
-                        End = tc.end,
-                        ClipIn = tc.clipIn,
-                        TimeScale = tc.timeScale > 1e-4 ? tc.timeScale : 1.0,
-                        Clip = tc.animationClip,
-                    });
-                }
-                if (clips.Count == 0 && at.infiniteClip != null)
-                {
-                    clips.Add(new TimedAnimClip
-                    {
-                        Start = 0.0,
-                        End = Math.Max(300.0, at.infiniteClip.length),
-                        ClipIn = 0.0,
-                        TimeScale = 1.0,
-                        Clip = at.infiniteClip,
-                    });
-                }
-                if (clips.Count > 0)
-                {
-                    validTrackSpecs.Add(clips);
-                }
-            }
-
-            if (validTrackSpecs.Count == 0)
-            {
-                graph.Destroy();
-                return;
-            }
-
-            AnimationLayerMixerPlayable layerMixer = AnimationLayerMixerPlayable.Create(graph, validTrackSpecs.Count);
-            for (int li = 0; li < validTrackSpecs.Count; li++)
-            {
-                List<TimedAnimClip> clipList = validTrackSpecs[li];
-                var layer = new TrackLayer { LayerIndex = li };
-                AnimationMixerPlayable clipMixer = AnimationMixerPlayable.Create(graph, clipList.Count);
-                layer.ClipMixer = clipMixer;
-
-                for (int ci = 0; ci < clipList.Count; ci++)
-                {
-                    TimedAnimClip tac = clipList[ci];
-                    AnimationClipPlayable cp = AnimationClipPlayable.Create(graph, tac.Clip);
-                    cp.SetApplyFootIK(false);
-                    cp.SetApplyPlayableIK(false);
-                    tac.Playable = cp;
-                    graph.Connect(cp, 0, clipMixer, ci);
-                    clipMixer.SetInputWeight(ci, ci == 0 ? 1f : 0f);
-                    layer.Clips.Add(tac);
-                }
-
-                graph.Connect(clipMixer, 0, layerMixer, li);
-                layerMixer.SetInputWeight(li, 1f);
-                actor.Layers.Add(layer);
-            }
-
-            AnimationPlayableOutput output = AnimationPlayableOutput.Create(graph, "actor", actor.Animator);
-            output.SetSourcePlayable(layerMixer);
-            graph.Play();
-
             actor.Graph = graph;
-            actor.LayerMixer = layerMixer;
             _graphs.Add(graph);
+            var mixer = AnimationLayerMixerPlayable.Create(graph, inputs);
+            actor.LayerMixer = mixer;
+            int index = 0;
+            foreach (var layer in actor.Layers)
+            {
+                if (layer.Direct) continue;
+                layer.LayerIndex = index;
+                layer.ClipMixer = AnimationMixerPlayable.Create(graph, layer.Clips.Count);
+                for (int i = 0; i < layer.Clips.Count; i++)
+                {
+                    var item = layer.Clips[i];
+                    var clip = AnimationClipPlayable.Create(graph, item.Clip);
+                    clip.SetApplyFootIK(false);
+                    clip.SetApplyPlayableIK(false);
+                    item.Playable = clip;
+                    graph.Connect(clip, 0, layer.ClipMixer, i);
+                }
+                graph.Connect(layer.ClipMixer, 0, mixer, index);
+                if (layer.Role == MotionRole.Additive) mixer.SetLayerAdditive((uint)index, true);
+                index++;
+            }
+            var output = AnimationPlayableOutput.Create(graph, "actor", actor.Animator);
+            output.SetSourcePlayable(mixer);
+            graph.Play();
+        }
+
+        private static void SampleActorLayers(ActorState actor, double time)
+        {
+            foreach (var layer in actor.Layers)
+            {
+                if (layer.Direct) continue;
+                int active = layer.Active(time);
+                float weight = active < 0 ? 0 : 1;
+                for (int i = 0; i < layer.Clips.Count; ++i)
+                {
+                    layer.ClipMixer.SetInputWeight(i, i == active ? 1 : 0);
+                    if (i != active) continue;
+                    var item = layer.Clips[i];
+                    item.Playable.SetTime(item.Local(time));
+                    if (layer.Role == MotionRole.Transition)
+                    {
+                        var tc = item.Timing;
+                        if (tc != null) weight = tc.EvaluateMixIn(time) * tc.EvaluateMixOut(time);
+                        else if (time > item.Clip.length) weight = 0;
+                    }
+                }
+                actor.LayerMixer.SetInputWeight(layer.LayerIndex, weight);
+            }
+            if (actor.Graph.IsValid()) actor.Graph.Evaluate(0f);
         }
 
         private static AnimationClip PickDefaultMotion(AnimationClip[] clips)
@@ -1740,13 +1758,35 @@ namespace ProSek.Viewer
         /// <summary>Evaluate every dancer at an absolute time, shared with the camera.</summary>
         public void Sample(float time)
         {
-            SampleNative(time);
+            SampleAnimation(time);
+            FinishPose(time);
+        }
+
+        internal readonly NativeSprings Springs = new NativeSprings();
+        internal readonly PoseStudio Studio = new PoseStudio();
+
+        internal void SampleAnimation(float time, bool atEnd = false)
+        {
+            Studio.BeforeSample();
+            Springs.BeforeSample();
+            SampleNative(time, atEnd);
             foreach (var imported in _imports)
                 if (imported && imported.isActiveAndEnabled) imported.Sample(time);
         }
 
-        private void SampleNative(float time)
+        internal void FinishPose(float time)
         {
+            Springs.Sample(this, time);
+            Studio.Apply();
+        }
+
+        private void SampleNative(float time, bool atEnd)
+        {
+            if (_standaloneMode)
+            {
+                SamplePreview(time);
+                return;
+            }
             float local = Mathf.Max(0f, time - StartOffset);
 
             if (_actors.Count > 0)
@@ -1756,34 +1796,7 @@ namespace ProSek.Viewer
                     ActorState actor = _actors[ai];
                     if (actor.Root == null) continue;
 
-                    bool visible = true;
-                    if (actor.Overrides.Count > 0)
-                    {
-                        OverrideWindow activeOv = null;
-                        for (int oi = 0; oi < actor.Overrides.Count; oi++)
-                        {
-                            OverrideWindow w = actor.Overrides[oi];
-                            if (local >= w.Start && local <= w.End)
-                            {
-                                activeOv = w;
-                                break;
-                            }
-                        }
-                        if (activeOv == null || activeOv.Hide)
-                        {
-                            visible = false;
-                        }
-                        else
-                        {
-                            actor.Root.transform.position = activeOv.Position;
-                        }
-                    }
-
-                    if (actor.Root.activeSelf != visible)
-                    {
-                        actor.Root.SetActive(visible);
-                    }
-                    if (!visible)
+                    if (!ApplyActivation(actor, local, atEnd))
                     {
                         _shadowRig.UpdateActor(actor.Root, false, local);
                         continue;
@@ -1802,54 +1815,7 @@ namespace ProSek.Viewer
                     }
                     actor.CurrentWaterEyeWeight = weWeight;
 
-                    if (!actor.Graph.IsValid())
-                    {
-                        _shadowRig.UpdateActor(actor.Root, true, local);
-                        continue;
-                    }
-
-                    for (int li = 0; li < actor.Layers.Count; li++)
-                    {
-                        TrackLayer layer = actor.Layers[li];
-                        int activeClipIdx = -1;
-                        for (int ci = 0; ci < layer.Clips.Count; ci++)
-                        {
-                            TimedAnimClip tac = layer.Clips[ci];
-                            if (local >= tac.Start && local <= tac.End)
-                            {
-                                activeClipIdx = ci;
-                                break;
-                            }
-                        }
-
-                        if (activeClipIdx < 0)
-                        {
-                            actor.LayerMixer.SetInputWeight(layer.LayerIndex, 0f);
-                            continue;
-                        }
-
-                        actor.LayerMixer.SetInputWeight(layer.LayerIndex, 1f);
-                        for (int ci = 0; ci < layer.Clips.Count; ci++)
-                        {
-                            if (ci == activeClipIdx)
-                            {
-                                TimedAnimClip tac = layer.Clips[ci];
-                                double clipTime = (local - tac.Start) * tac.TimeScale + tac.ClipIn;
-                                if (tac.Clip != null && tac.Clip.length > 0f)
-                                {
-                                    clipTime = Math.Max(0.0, Math.Min(clipTime, tac.Clip.length));
-                                }
-                                layer.ClipMixer.SetInputWeight(ci, 1f);
-                                tac.Playable.SetTime(clipTime);
-                            }
-                            else
-                            {
-                                layer.ClipMixer.SetInputWeight(ci, 0f);
-                            }
-                        }
-                    }
-
-                    actor.Graph.Evaluate(0f);
+                    SampleActorLayers(actor, local);
                     _shadowRig.UpdateActor(actor.Root, true, local);
                 }
                 return;
@@ -1928,6 +1894,7 @@ namespace ProSek.Viewer
                     Debug.LogWarning($"[ProSek] model '{bundleName}' still has {broken}/{totalMats} broken shader(s)");
                 }
                 _dancers.Add(root);
+                Sample(0f);
                 LastError = null;
                 return true;
             }
@@ -1938,54 +1905,10 @@ namespace ProSek.Viewer
             }
         }
 
-        public int LoadAnimationBundle(string bundleName)
-        {
-            _availableClips.Clear();
-            _selectedClipIndex = -1;
-            try
-            {
-                AssetBundle bundle = _loader.LoadWithDependencies(bundleName);
-                AnimationClip[] clips = bundle.LoadAllAssets<AnimationClip>()
-                    .OrderByDescending(c => c.name.StartsWith("motion_", StringComparison.Ordinal) ? 1 : 0)
-                    .ThenByDescending(c => c.length)
-                    .ToArray();
-                _availableClips.AddRange(clips);
-                if (_availableClips.Count > 0)
-                {
-                    SelectClip(0);
-                }
-                LastError = null;
-                return _availableClips.Count;
-            }
-            catch (Exception e)
-            {
-                LastError = e.Message;
-                return 0;
-            }
-        }
+        internal int RefreshWardrobe(int id, ModelCast wardrobe) =>
+            RebindPreview(id, wardrobe, PreviewImport);
 
-        public void SelectClip(int index)
-        {
-            if (index < 0 || index >= _availableClips.Count)
-            {
-                return;
-            }
-            DestroyGraphs();
-            _actors.Clear();
-            _actorByKey.Clear();
-            _selectedClipIndex = index;
-            _motion = _availableClips[index];
-            _standaloneMode = true;
-            StandaloneTime = 0f;
-            foreach (GameObject dancer in _dancers)
-            {
-                if (dancer != null && _motion != null)
-                {
-                    PlayClips(dancer, _motion);
-                }
-            }
-            StandalonePlaying = true;
-        }
+        public void SelectClip(int index) => SelectPreview(index, null);
 
         public void SeekStandalone(float time)
         {
@@ -1996,12 +1919,14 @@ namespace ProSek.Viewer
 
         private void Update()
         {
-            if (!_standaloneMode || !StandalonePlaying || _motion == null || _graphs.Count == 0)
-            {
-                return;
-            }
-            StandaloneTime += Time.deltaTime * Mathf.Max(0f, PlaybackSpeed);
-            float dur = Mathf.Max(0.01f, _motion.length);
+            if (!_standaloneMode || !StandalonePlaying || _motion == null || _previewActors.Count == 0) return;
+            AdvancePreview(Time.deltaTime);
+        }
+
+        private void AdvancePreview(float delta)
+        {
+            StandaloneTime += delta * Mathf.Max(0f, PlaybackSpeed);
+            float dur = Mathf.Max(0.001f, MotionDuration);
             if (StandaloneTime >= dur)
             {
                 if (StandaloneLoop)
@@ -2028,17 +1953,23 @@ namespace ProSek.Viewer
             }
             _graphs.Clear();
             _playables.Clear();
+            RestoreActivations();
+            ClearPreview();
         }
 
         public void Clear()
         {
+            Studio.Clear();
+            Springs.Clear();
             DestroyGraphs();
             _shadowRig.Clear();
             _imports.Clear();
             _actors.Clear();
             _actorByKey.Clear();
             _availableClips.Clear();
+            _motionSets.Clear();
             _selectedClipIndex = -1;
+            _standaloneMode = false;
             StandalonePlaying = false;
             StandaloneTime = 0f;
 
@@ -2046,6 +1977,8 @@ namespace ProSek.Viewer
             {
                 if (dancer != null)
                 {
+                    // Destroy is deferred. A same-frame monitor capture must see only the new cast.
+                    dancer.SetActive(false);
                     Destroy(dancer);
                 }
             }

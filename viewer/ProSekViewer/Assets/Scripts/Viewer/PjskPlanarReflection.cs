@@ -31,6 +31,9 @@ namespace ProSek.Viewer
         private float _planeY;
         private readonly List<Renderer> _reflectiveRenderers = new List<Renderer>();
         private readonly List<bool> _savedEnabled = new List<bool>();
+        // Filled by the absolute-time actor sampler; never changes the main camera pass.
+        internal readonly HashSet<Renderer> ExcludedActors = new HashSet<Renderer>();
+        private readonly List<Renderer> _hiddenActors = new List<Renderer>();
         private readonly List<BlendClip> _blendClips = new List<BlendClip>();
         private bool _insideReflection;
 
@@ -55,6 +58,7 @@ namespace ProSek.Viewer
         {
             _reflectiveRenderers.Clear();
             _savedEnabled.Clear();
+            ExcludedActors.Clear();
             _blendClips.Clear();
             _hasReflectiveStage = false;
             _planeY = 0f;
@@ -66,6 +70,7 @@ namespace ProSek.Viewer
         {
             _reflectiveRenderers.Clear();
             _savedEnabled.Clear();
+            ExcludedActors.Clear();
             _hasReflectiveStage = false;
             _planeY = 0f;
 
@@ -216,11 +221,20 @@ namespace ProSek.Viewer
                 GL.invertCulling = true;
                 try
                 {
+                    foreach (var renderer in ExcludedActors)
+                    {
+                        if (!renderer || renderer.forceRenderingOff) continue;
+                        _hiddenActors.Add(renderer);
+                        renderer.forceRenderingOff = true;
+                    }
                     _reflCam.Render();
                 }
                 finally
                 {
                     GL.invertCulling = prevInvert;
+                    foreach (var renderer in _hiddenActors)
+                        if (renderer) renderer.forceRenderingOff = false;
+                    _hiddenActors.Clear();
                     Shader.SetGlobalFloat("_SekaiRenderingReflectionPass", 0f);
                     for (int i = 0; i < _reflectiveRenderers.Count; i++)
                     {
